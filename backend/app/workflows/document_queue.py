@@ -14,6 +14,9 @@ async def wait_for_document(workflow_instance, request: dict):
         result = await workflow_instance._activity("document.acquire", request, suffix=f"document-acquire-{attempt}")
         if result["status"] == "acquired":
             return
+        if result["status"] == "cancelled" and workflow.patched("document-queue-terminal-cancel-v1"):
+            workflow_instance._cancel_reason = workflow_instance._cancel_reason or "document_operation_cancelled"
+            raise asyncio.CancelledError
         if result["status"] != "waiting":
             raise ApplicationError("文档操作已失效，请读取当前版本后重新提交",
                 type=result.get("error_code", "document_operation_rejected"), non_retryable=True)

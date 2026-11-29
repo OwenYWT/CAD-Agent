@@ -17,6 +17,7 @@ from typing import Any, Awaitable, Callable, Mapping
 from uuid import UUID
 
 from app.evaluation.integration import evaluation_run_id_for_workflow
+from app.evaluation.cad_test_evidence import cad_test_observation_complete
 from app.evaluation.cad_test_observer import CAD_TEST_TERMINAL_STATUSES
 from app.evaluation.store import FileEvaluationStore
 from app.models.schemas import GenerateResponse
@@ -27,7 +28,7 @@ from app.services.durable_submission import (
 )
 from app.workflows.temporal import confirm_mcad_workflow
 from benchmark import metrics as M
-from benchmark.cad_test_gate import cad_test_delivery_passed
+from benchmark.cad_test_gate import cad_test_delivery_passed, live_execution_succeeded
 
 
 @dataclass(frozen=True)
@@ -129,7 +130,8 @@ def _process_evaluation(report: Mapping[str, Any]) -> dict[str, Any]:
     """Project live process evidence into one benchmark-row metric block."""
 
     calls = report.get("tool_calls")
-    calls = calls if isinstance(calls, list) else []
+    calls_available = isinstance(calls, list)
+    calls = calls if calls_available else []
     failed_call_count = sum(
         1
         for call in calls
@@ -163,16 +165,16 @@ def _process_evaluation(report: Mapping[str, Any]) -> dict[str, Any]:
     repair_gain = report.get("repair_gain")
     repair_gain = repair_gain if isinstance(repair_gain, Mapping) else {}
 
-    measured = bool(calls or operation or quality or resource)
+    measured = bool(calls_available or operation or quality or resource)
     return {
         "status": "measured" if measured else "unavailable",
-        "workflow_activity_count": operation.get("workflow_activity_count", 0),
-        "cad_operation_count": operation.get("cad_operation_count", 0),
-        "repair_count": operation.get("repair_count", 0),
-        "candidate_count": operation.get("candidate_count", 0),
-        "retry_call_count": retry_call_count,
-        "failed_call_count": failed_call_count,
-        "total_call_count": consistency.get("total_call_count", len(calls)),
+        "workflow_activity_count": operation.get("workflow_activity_count"),
+        "cad_operation_count": operation.get("cad_operation_count"),
+        "repair_count": operation.get("repair_count"),
+        "candidate_count": operation.get("candidate_count"),
+        "retry_call_count": retry_call_count if calls_available else None,
+        "failed_call_count": failed_call_count if calls_available else None,
+        "total_call_count": consistency.get("total_call_count", len(calls) if calls_available else None),
         "sequence_signature": consistency.get("sequence_signature"),
         "structural_signature": consistency.get("structural_signature"),
         "geometry_status": (
@@ -196,10 +198,11 @@ def _process_evaluation(report: Mapping[str, Any]) -> dict[str, Any]:
             else "unavailable"
         ),
         "total_duration_ms": resource.get(
-            "total_duration_ms", report.get("metrics", {}).get("total_duration_ms", 0)
+            "total_duration_ms", report.get("metrics", {}).get("total_duration_ms")
             if isinstance(report.get("metrics"), Mapping)
-            else 0
+            else None
         ),
+        "total_duration_status": resource.get("status") if resource else None,
         "activity_duration_ms": duration.get("activity_duration_ms"),
         "duration_status": duration.get("status", "unavailable"),
         "repair_gain_status": repair_gain.get("status", "not_applicable"),
@@ -333,6 +336,8 @@ def benchmark_row_from_live_report(
             "live_evaluation_run_id": run_id,
             "live_report_path": str(path),
             "live_report_status": status,
+            "source": dict(report.get("source") or {}),
+            "task_status": getattr(response, "task_status", None),
             "artifact_gate": artifact_gate,
             "cad_test_gate_status": cad_test_gate_status,
             "process_evaluation": _process_evaluation(report),
@@ -350,7 +355,7 @@ def benchmark_row_from_live_report(
                     row[key] = str(value)
     cad_test_required = case.get("cad_test_required", True) is True
     row["evaluation_scope"] = "cad_test" if cad_test_required else "delivery_only"
-    row["passed"] = status == "finished" and artifact_gate["passed"] and (
+    row["passed"] = live_execution_succeeded(row) and artifact_gate["passed"] and (
         not cad_test_required or cad_test_delivery_passed(row)
     )
     if status != "finished":
@@ -364,16 +369,19 @@ def benchmark_row_from_live_report(
 
 
 def _apply_live_evaluation_outcomes(row: dict[str, Any], case: Mapping[str, Any]) -> None:
+    from benchmark.cad_test_gate import current_model_verdict
+
     cad_test_required = case.get("cad_test_required", True) is True
     cad_test = row.get("cad_test")
     cad_test = cad_test if isinstance(cad_test, Mapping) else {}
     verdict = cad_test.get("verdict")
-    model_verdict = cad_test.get("model_verdict", verdict)
+    model_verdict = current_model_verdict(row)
     row["cad_test_verdict"] = verdict if isinstance(verdict, bool) else None
     row["model_verdict"] = model_verdict if isinstance(model_verdict, bool) else None
     status = str(cad_test.get("status") or "").casefold()
     row["evaluation_status"] = (
-        "scored" if isinstance(verdict, bool) and status in {"passed", "failed"}
+        "scored" if isinstance(model_verdict, bool) and status in {"passed", "failed"}
+        else "unavailable" if status in {"passed", "failed"}
         else "blocked" if status == "blocked"
         else "unavailable" if status in {"error", "unknown", "unavailable"}
         else "pending"
@@ -395,7 +403,8 @@ def _apply_live_evaluation_outcomes(row: dict[str, Any], case: Mapping[str, Any]
     )
     if cad_test_required:
         row["passed"] = (
-            bool(row["model_verdict"] and row["artifact_gate"]["passed"] and cad_test_delivery_passed(row))
+            bool(live_execution_succeeded(row) and row["model_verdict"]
+                 and row["artifact_gate"]["passed"] and cad_test_delivery_passed(row))
             if row["evaluation_status"] == "scored"
             else False
         )
@@ -425,8 +434,7 @@ async def _wait_for_report(
             }:
                 if not cad_test_required or report["status"] != "finished":
                     return report
-                score = report.get("cad_test")
-                if isinstance(score, Mapping) and score.get("status") in CAD_TEST_TERMINAL_STATUSES:
+                if cad_test_observation_complete(report):
                     return report
                 finished_report = report
         await asyncio.sleep(min(poll_seconds, max(0, deadline - time.monotonic())))

@@ -55,7 +55,7 @@ async def test_seal_succeeds_when_observation_dispatch_fails(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_dispatched_observation_survives_absent_worker_and_deduplicates(monkeypatch):
+async def test_dispatched_observation_survives_absent_worker_and_deduplicates(monkeypatch, tmp_path):
     from temporalio import activity
     from temporalio.client import Client
     from temporalio.worker import Worker
@@ -63,6 +63,7 @@ async def test_dispatched_observation_survives_absent_worker_and_deduplicates(mo
     from app.config import settings
     from app.evaluation import cad_test_observer as observer
     from app.workflows.cad_test_observation import CadTestObservationWorkflow
+    from benchmark.live import _wait_for_report
 
     target = os.getenv("CAD_TEST_TEMPORAL_TEST_TARGET")
     if not target:
@@ -84,14 +85,24 @@ async def test_dispatched_observation_survives_absent_worker_and_deduplicates(mo
     await observer.dispatch_cad_test_observation(payload, result)
     handle = client.get_workflow_handle(f"cad-test:{workflow_id}:revision")
     observed = []
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps({"status": "finished", "cad_test": {"status": "blocked"}}))
+    polling = asyncio.create_task(_wait_for_report(report_path, timeout_seconds=20,
+                                                 poll_seconds=0.01, cad_test_required=True))
+    await asyncio.sleep(0.05)
+    assert not polling.done()
 
     @activity.defn(name="evaluation.observe_sealed_candidate")
     async def record(observation: dict) -> None:
         observed.append(observation)
+        report_path.write_text(json.dumps({"status": "finished", "cad_test": {
+            "status": "passed", "case": {"scorer_image": "sha256:" + "b" * 64},
+        }}))
 
     async with Worker(client, task_queue=queue, workflows=[CadTestObservationWorkflow], activities=[record]):
         await asyncio.wait_for(handle.result(), 20)
         await observer.dispatch_cad_test_observation(payload, result)
+        assert (await polling)["cad_test"]["status"] == "passed"
 
     assert [item["payload"] for item in observed] == [payload]
     assert observed[0]["result"]["candidate_revision_id"] == "revision"
@@ -107,7 +118,9 @@ async def test_strict_wait_ignores_finished_business_report_until_scored(tmp_pat
     polling = asyncio.create_task(_wait_for_report(path, timeout_seconds=1, poll_seconds=0.001, cad_test_required=True))
     await asyncio.sleep(0.01)
     assert not polling.done()
-    path.write_text(json.dumps({"status": "finished", "cad_test": {"status": score_status}}))
+    path.write_text(json.dumps({"status": "finished", "cad_test": {
+        "status": score_status, "case": {"scorer_image": "sha256:" + "b" * 64},
+    }}))
     assert (await polling)["cad_test"]["status"] == score_status
 
 
@@ -173,7 +186,7 @@ def test_legacy_live_uses_shared_root_without_requiring_cadtest(tmp_path, monkey
         ("3d", True, "passed", True, True),
     ],
 )
-def test_html_and_json_share_route_aware_cadtest_verdict(tmp_path, route, native, score, verdict, expected):
+def test_html_and_json_share_route_aware_cadtest_verdict(tmp_path, route, native, score, verdict, expected, current_reference_evidence):
     from benchmark.cad_test_report import _strict_run_passed
     from benchmark.live import benchmark_row_from_live_report
 
@@ -182,13 +195,17 @@ def test_html_and_json_share_route_aware_cadtest_verdict(tmp_path, route, native
         {"format": "stl", "parseable": True},
     ]
     cad_test = {"status": score}
+    cad_test.update(current_reference_evidence("test", passed=verdict is True))
+    if route == "2d":
+        cad_test["checks"] = [{"id": "dxf.reference_geometry.v1", "role": "required",
+                               "status": "pass" if verdict else "fail"}]
     if verdict is not None:
         cad_test["verdict"] = verdict
     if native is not None:
         cad_test["delivery"] = {"status": "passed" if native else "failed"}
     row = benchmark_row_from_live_report(
         case={"id": "test", "path": route}, response=SimpleNamespace(success=True),
-        live_report={"status": "finished", "cad_test": cad_test,
+        live_report={"status": "finished", "cad_test": cad_test, "source": {"modeling_path": route},
                      "evidence": [{"source_kind": "agent_v2.validate_geometry", "observed": {"artifacts": geometry}}],
                      "timeline": [{"event_type": "visual_validation_finished", "payload": {"status": "rendered"}}]},
         report_path=tmp_path / "report.json",
@@ -217,6 +234,6 @@ def test_internal_step_scorer_requires_its_own_artifact_hash(tmp_path, monkeypat
     monkeypatch.setattr(runner, "_run_internal_scorer", scorer)
     result = runner.run_cad_test(
         case_id="case", artifact_path=artifact, workflow_id="workflow", candidate_revision_id="rev",
-        config=runner.CadTestRunnerConfig(root=tmp_path, scorer_image="test"),
+        config=runner.CadTestRunnerConfig(root=tmp_path, scorer_image="sha256:" + "b" * 64),
     )
     assert result["status"] == expected

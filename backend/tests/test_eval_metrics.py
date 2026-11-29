@@ -284,6 +284,48 @@ def test_aggregate_case_all_pass():
     assert agg["pass^k"] is True
 
 
+@pytest.mark.parametrize("include_success", [False, True])
+def test_ordinary_execution_failure_remains_in_pass_denominator(include_success):
+    failure = M.extract_metrics(None, {"path": "extrude_cut"}, wall_time_ms=50)
+    runs = [{**_row(True), "executed": True}, failure] if include_success else [failure]
+
+    aggregate = M.aggregate_case(runs)
+    overall = M.aggregate_summary([{"id": "ordinary", "agg": aggregate}])["overall"]
+
+    assert aggregate["pass@1"]["mean"] == (0.5 if include_success else 0.0)
+    assert aggregate["pass@1"]["n"] == len(runs)
+    assert aggregate["pass@1"]["total"] == len(runs)
+    assert aggregate["pass@k"] is include_success
+    assert aggregate["pass^k"] is False
+    assert overall["pass@1"]["mean"] == aggregate["pass@1"]["mean"]
+    assert overall["pass^k"] == 0.0
+
+
+@pytest.mark.parametrize("explicit_scope", [False, True])
+def test_cad_test_unexecuted_claim_preserves_scoring_coverage(current_reference_evidence, explicit_scope):
+    def row(passed, executed):
+        evidence = current_reference_evidence(passed=passed)
+        evidence.update(status="passed" if passed else "failed", model_verdict=passed, verdict=passed)
+        result = {**_row(passed), "executed": executed, "cad_test": evidence, "evaluation_status": "scored"}
+        if explicit_scope:
+            result["evaluation_scope"] = "cad_test"
+        return result
+
+    runs = [row(True, True), row(False, True), row(True, False)]
+    aggregate = M.aggregate_case(runs)
+    overall = M.aggregate_summary([{"id": "cad-test", "agg": aggregate}])["overall"]
+
+    assert aggregate["pass@1"]["mean"] == 0.5
+    assert aggregate["pass@1"]["n"] == 2
+    assert aggregate["pass@1"]["total"] == 3
+    assert aggregate["model_verdict_status"] == {"passed": 1, "failed": 1, "unavailable": 1, "total": 3}
+    assert aggregate["candidate_counts"]["scored"] == 2
+    assert aggregate["candidate_counts"]["terminal_scored"] == 2
+    assert overall["pass@1"]["mean"] == 0.5
+    assert overall["pass_metric_coverage"]["run_coverage"] == pytest.approx(2 / 3)
+    assert M.aggregate_case([runs[2]])["pass@1"]["mean"] is None
+
+
 def test_aggregate_case_accepts_a_failed_batch_run_without_response_attempts():
     run = {
         "executed": False,
@@ -377,19 +419,38 @@ def test_aggregate_process_evaluation_metrics_are_reported():
     aggregate = M.aggregate_case(runs)
 
     assert aggregate["process_evaluation"] == {
+        "schema_version": "cad-agent-process-metrics.v2",
+        "aggregation": "measured_run_micro_average",
         "measured_rate": 1.0,
         "avg_workflow_activity_count": 9.0,
         "avg_cad_operation_count": 3.5,
         "avg_repair_count": 1.5,
         "avg_retry_call_count": 1.5,
         "avg_failed_call_count": 0.5,
-        "avg_total_call_count": 0.0,
-        "avg_activity_duration_ms": 0.0,
+        "avg_total_call_count": None,
+        "avg_total_duration_ms": None,
+        "avg_activity_duration_ms": None,
         "geometry_pass_rate": 0.5,
-        "dfm_pass_rate": 0.5,
-        "visual_pass_rate": 0.5,
+        "dfm_pass_rate": 1.0,
+        "visual_pass_rate": 1.0,
         "duration_measured_rate": 0.0,
         "repair_gain_measured_rate": 0.0,
+        "metric_stats": {
+            "avg_workflow_activity_count": {"sum": 18.0, "n": 2, "total": 2},
+            "avg_cad_operation_count": {"sum": 7.0, "n": 2, "total": 2},
+            "avg_repair_count": {"sum": 3.0, "n": 2, "total": 2},
+            "avg_retry_call_count": {"sum": 3.0, "n": 2, "total": 2},
+            "avg_failed_call_count": {"sum": 1.0, "n": 2, "total": 2},
+            "avg_total_call_count": {"sum": 0, "n": 0, "total": 2},
+            "avg_activity_duration_ms": {"sum": 0, "n": 0, "total": 2},
+            "avg_total_duration_ms": {"sum": 0, "n": 0, "total": 2},
+            "geometry_pass_rate": {"sum": 1.0, "n": 2, "total": 2},
+            "dfm_pass_rate": {"sum": 1.0, "n": 1, "total": 2},
+            "visual_pass_rate": {"sum": 1.0, "n": 1, "total": 2},
+            "measured_rate": {"sum": 2.0, "n": 2, "total": 2},
+            "duration_measured_rate": {"sum": 0, "n": 2, "total": 2},
+            "repair_gain_measured_rate": {"sum": 0, "n": 2, "total": 2},
+        },
     }
 
 
@@ -424,16 +485,16 @@ def test_aggregate_missing_legacy_metrics_are_unavailable_not_failed():
         assert aggregate[metric]["total"] == 1
 
     assert aggregate["final_gate_status"] == {
-        "passed": 1,
+        "passed": 0,
         "failed": 0,
         "blocked": 0,
-        "unavailable": 0,
+        "unavailable": 1,
         "pending": 0,
         "not_applicable": 0,
         "total": 1,
     }
-    assert aggregate["cad_test_status"]["passed"] == 1
-    assert aggregate["cad_test_status"]["unavailable"] == 0
+    assert aggregate["cad_test_status"]["passed"] == 0
+    assert aggregate["cad_test_status"]["unavailable"] == 1
     assert aggregate["process_evaluation_status"]["measured"] == 1
 
 

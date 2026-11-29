@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .reference_contract import load_reference_contract
+
 
 def _digest(path: Path) -> str:
     digest = hashlib.sha256()
@@ -115,5 +117,14 @@ def load_dataset(root: Path, *, verify_files: bool = True) -> CadTestDataset:
                 path = dataset_root / relative
                 if not path.is_file() or _digest(path) != expected_hash:
                     raise ValueError(f"CADTest dataset integrity mismatch: {relative}")
+            if case.get("path") != "2d":
+                contract = load_reference_contract(case_root)
+                if contract["case_id"] != case_id:
+                    raise ValueError(f"CADTest reference contract case identity mismatch: {case_id}")
+                required = {"prompt.txt", "checks.json", "reference.step"}
+                bindings = case.get("file_hashes") or {}
+                if any(bindings.get(f"data/cases/{case_id}/{name}") != _digest(case_root / name)
+                       for name in required):
+                    raise ValueError(f"CADTest reference contract is not bound to dataset: {case_id}")
 
     return CadTestDataset(root=dataset_root, manifest=manifest)

@@ -16,6 +16,8 @@ from typing import Any, Mapping
 
 from app.object_store import download_object
 from benchmark.cad_test_engine.dataset import load_dataset, resolve_dataset_root
+from benchmark.cad_test_engine.reference_contract import has_current_reference_evidence, requires_reference_contract
+from .cad_test_evidence import cad_test_observation_complete
 
 from .cad_test_runner import CadTestRunnerConfig, run_native_delivery_check
 from .integration import attach_cad_test_artifacts, attach_cad_test_observation
@@ -97,9 +99,10 @@ def cad_test_observation_recorded(payload: Mapping[str, Any], result: Mapping[st
     identity = score.get("identity") if isinstance(score, Mapping) else None
     return (
         isinstance(score, Mapping)
-        and score.get("status") in CAD_TEST_TERMINAL_STATUSES
+        and cad_test_observation_complete(report)
         and isinstance(identity, Mapping)
         and identity.get("candidate_revision_id") == str(result["candidate_revision_id"])
+        and (not requires_reference_contract(report) or has_current_reference_evidence(score))
     )
 
 
@@ -266,7 +269,10 @@ def _record_benchmark_observer_failure(
         "workflow_id": str(workflow_id),
         "candidate_revision_id": str(candidate_revision_id),
         "expected_worker_build_id": source.get("expected_worker_build_id"),
-        "worker_build_id": temporal_worker_build_id(),
+        "worker_build_id": FileEvaluationStore(root).cad_test_seal(
+            evaluation_run_id_for_workflow(workflow_id)
+        ).get("worker_build_id"),
+        "evaluator_build_id": temporal_worker_build_id(),
     }
     if artifact_kind is not None:
         result["artifact_kind"] = artifact_kind
@@ -392,6 +398,7 @@ async def observe_sealed_candidate(
                 kind: {"sha256": item.get("sha256"), "size_bytes": item.get("size_bytes")}
                 for kind, item in rows.items()
             },
+            worker_build_id=str(result.get("worker_build_id") or "").strip() or None,
         )
 
     if config is None:

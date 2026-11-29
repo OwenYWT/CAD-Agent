@@ -63,60 +63,91 @@ def _drawing(path, tolerance):
         edges = tuple(_primitive(edge, tolerance) for edge in entity.virtual_entities())
         if not edges:
             raise UnsupportedDrawing("empty polyline")
-        groups[kind].append((entity.closed, edges))
+        for edge in edges:
+            groups[edge[0]].append(edge)
     if not groups:
         raise UnsupportedDrawing("empty drawing")
     return groups
 
 
-def _primitive_matches(actual, reference, tolerance):
-    kind, first, second, *angles = actual
-    reference_kind, reference_first, reference_second, *reference_angles = reference
-    if kind != reference_kind:
-        return False
-    if kind == "LINE":
-        return any(
-            math.dist(first, start) <= tolerance and math.dist(second, end) <= tolerance
-            for start, end in ((reference_first, reference_second), (reference_second, reference_first))
-        )
-    if math.dist(first, reference_first) > tolerance or abs(second - reference_second) > tolerance:
-        return False
-    if kind == "CIRCLE":
-        return True
-    start, sweep = angles
-    ref_start, ref_sweep = reference_angles
-    degree_tolerance = math.degrees(tolerance / max(second, reference_second))
-    return (abs((start - ref_start + 180) % 360 - 180) <= degree_tolerance
-            and abs(sweep - ref_sweep) <= degree_tolerance)
-
-
-def _polyline_matches(actual, reference, tolerance):
-    closed, edges = actual
-    reference_closed, reference_edges = reference
-    if closed != reference_closed or len(edges) != len(reference_edges):
-        return False
-    return any(
-        all(_primitive_matches(edge, ordered[(index + offset) % len(edges)], tolerance)
-            for index, edge in enumerate(edges))
-        for ordered in (reference_edges, reference_edges[::-1])
-        for offset in (range(len(edges)) if closed else (0,))
+def _support_matches(primitive, support, tolerance):
+    if primitive[0] == "LINE" and support[0] == "LINE":
+        origin, end = support[1:3]
+        length = math.dist(origin, end)
+        direction = ((end[0] - origin[0]) / length, (end[1] - origin[1]) / length)
+        return all(abs((point[0] - origin[0]) * direction[1]
+                       - (point[1] - origin[1]) * direction[0]) <= tolerance
+                   for point in primitive[1:3])
+    return primitive[0] != "LINE" and support[0] != "LINE" and (
+        math.dist(primitive[1], support[1]) <= tolerance
+        and abs(primitive[2] - support[2]) <= tolerance
     )
 
 
-def _matches_bijectively(actual, references, matches, tolerance):
-    assigned = {}
+def _intervals(primitive, support):
+    if primitive[0] == "LINE":
+        origin, end = support[1:3]
+        length = math.dist(origin, end)
+        direction = ((end[0] - origin[0]) / length, (end[1] - origin[1]) / length)
+        values = sorted((point[0] - origin[0]) * direction[0]
+                        + (point[1] - origin[1]) * direction[1] for point in primitive[1:3])
+        return [tuple(values)]
+    circumference = 2 * math.pi * support[2]
+    if primitive[0] == "CIRCLE":
+        return [(0, circumference)]
+    start, sweep = (math.radians(value) * support[2] for value in primitive[3:5])
+    end = start + sweep
+    if end <= circumference:
+        return [(start, end)]
+    return [(start, circumference), (0, end - circumference)]
 
-    def assign(index, visited):
-        for ref_index, reference in enumerate(references):
-            if ref_index in visited or not matches(actual[index], reference, tolerance):
-                continue
-            visited.add(ref_index)
-            if ref_index not in assigned or assign(assigned[ref_index], visited):
-                assigned[ref_index] = index
-                return True
-        return False
 
-    return all(assign(index, set()) for index in range(len(actual)))
+def _coverage_matches(actual, reference, tolerance):
+    for intervals, other in ((actual, reference), (reference, actual)):
+        expanded = sorted((start - tolerance, end + tolerance) for start, end in other)
+        for start, end in intervals:
+            covered_until = start
+            matched = False
+            for other_start, other_end in expanded:
+                if other_end < covered_until:
+                    continue
+                if other_start > covered_until:
+                    break
+                covered_until = max(covered_until, other_end)
+                if covered_until >= end:
+                    matched = True
+                    break
+            if not matched:
+                return False
+    events = []
+    for intervals, sign in ((actual, 1), (reference, -1)):
+        for start, end in intervals:
+            events.extend(((start, sign), (end, -sign)))
+    events.sort()
+    balance = 0
+    index = 0
+    while index < len(events):
+        boundary = events[index][0]
+        while index < len(events) and events[index][0] - boundary <= tolerance:
+            balance += events[index][1]
+            index += 1
+        if balance:
+            return False
+    return True
+
+
+def _geometry_matches(actual, reference, tolerance):
+    groups = []
+    for drawing, side in ((reference, "reference"), (actual, "actual")):
+        for primitives in drawing.values():
+            for primitive in primitives:
+                group = next((item for item in groups
+                              if _support_matches(primitive, item["support"], tolerance)), None)
+                if group is None:
+                    group = {"support": primitive, "reference": [], "actual": []}
+                    groups.append(group)
+                group[side].extend(_intervals(primitive, group["support"]))
+    return all(_coverage_matches(group["actual"], group["reference"], tolerance) for group in groups)
 
 
 def score(dxf: Path, case: Path) -> dict:
@@ -137,12 +168,7 @@ def score(dxf: Path, case: Path) -> dict:
         actual = {}
         problem = str(exc)
     actual_counts = Counter({kind: len(entities) for kind, entities in actual.items()})
-    matched = actual_counts == expected_counts and all(
-        _matches_bijectively(actual[kind], entities,
-                             _polyline_matches if kind == "LWPOLYLINE" else _primitive_matches,
-                             tolerance)
-        for kind, entities in reference.items()
-    )
+    matched = problem is None and _geometry_matches(actual, reference, tolerance)
     return {
         "schema_version": "cad-eval-score.v1",
         "passed": matched,

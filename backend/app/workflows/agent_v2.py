@@ -1710,6 +1710,10 @@ class McadAgentWorkflowV2:
         except Exception as exc:
             if self._provider_streaming_v1 and self._cancel_reason is not None:
                 return await self._record_cancel(request)
+            if (
+                self._cancel_reason is not None or is_cancelled_exception(exc)
+            ) and workflow.patched("agent-v2-terminal-cancellation-v1"):
+                return await self._record_cancel(request)
             self._phase = "failed"
             error_code = "agent_v2_workflow_failed"
             error_message = str(exc)[:4000]

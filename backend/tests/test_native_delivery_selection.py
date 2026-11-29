@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ast
+from pathlib import Path
 from types import SimpleNamespace
 
 
@@ -51,10 +53,10 @@ def test_native_selection_keeps_independent_visible_assembly_bodies():
 
 
 def test_native_delivery_script_returns_nonzero_for_failed_verdict():
-    script = (
-        __file__
-        .replace("tests\\test_native_delivery_selection.py", "benchmark\\cad_test_engine\\check_native_delivery.py")
-    )
-    source = open(script, encoding="utf-8").read()
-
-    assert "raise SystemExit(0 if result['passed'] else 1)" in source
+    script = Path(__file__).resolve().parents[1] / "benchmark/cad_test_engine/check_native_delivery.py"
+    tree = ast.parse(script.read_text(encoding="utf-8"))
+    statement = tree.body[-1]
+    assert isinstance(statement, ast.Raise)
+    expression = ast.Expression(statement.exc.args[0])
+    for passed, expected in ((True, 0), (False, 1)):
+        assert eval(compile(expression, str(script), "eval"), {"result": {"passed": passed}}) == expected

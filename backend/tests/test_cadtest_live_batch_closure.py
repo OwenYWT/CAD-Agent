@@ -9,6 +9,84 @@ import pytest
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["blocked", "error"])
+async def test_diagnostic_attachment_does_not_finish_observation_wait(tmp_path, status):
+    from benchmark.live import _wait_for_report
+
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps({"status": "finished", "cad_test": {"status": status}}))
+
+    async def finish():
+        await asyncio.sleep(0.02)
+        path.write_text(json.dumps({"status": "finished", "cad_test": {
+            "status": "passed", "case": {"scorer_image": "sha256:" + "b" * 64},
+        }}))
+
+    writer = asyncio.create_task(finish())
+    try:
+        report = await _wait_for_report(path, timeout_seconds=1, poll_seconds=0.001, cad_test_required=True)
+        assert report["cad_test"]["status"] == "passed"
+    finally:
+        await writer
+
+
+def test_production_exception_row_is_unscored_not_model_failure():
+    from benchmark.metrics import aggregate_case
+
+    row = {"evaluation_scope": "cad_test", "executed": False, "passed": False, "attempts": 0, "wall_time_ms": 0,
+           "error": "TemporalWorkerUnavailable", "process_evaluation": {"status": "unavailable"}}
+    summary = aggregate_case([row])
+    assert summary["candidate_counts"] == {
+        "generated": 0, "scored": 0, "terminal_scored": 0, "blocked_or_unavailable": 1,
+    }
+    assert summary["pass@1"]["mean"] is None
+    assert summary["model_verdict_status"]["failed"] == 0
+
+
+def test_historical_model_verdict_requires_current_evidence():
+    from benchmark.metrics import aggregate_case
+
+    row = {"evaluation_scope": "cad_test", "executed": True, "passed": True,
+           "model_verdict": True, "evaluation_status": "scored", "wall_time_ms": 0,
+           "cad_test": {"status": "passed", "model_verdict": True}}
+    summary = aggregate_case([row])
+    assert summary["pass@1"]["mean"] is None
+    assert summary["candidate_counts"]["scored"] == 0
+    assert summary["final_gate_status"]["passed"] == 0
+    assert summary["cad_test_status"]["passed"] == 0
+
+
+@pytest.mark.asyncio
+async def test_batch_submission_exception_keeps_json_and_jsonl_unscored(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.evaluation import cad_test_observer
+    from benchmark import cad_test_batch, eval as benchmark_eval
+
+    args = cad_test_batch._parser().parse_args(["live", "--cases", "all", "--limit", "1", "--repeat", "2",
+                                              "--document-id", str(uuid4()), "--report-root", str(tmp_path)])
+    monkeypatch.setattr(cad_test_observer, "cad_test_required_from_environment", lambda: True)
+    monkeypatch.setattr(cad_test_observer, "require_temporal_worker_build_id", lambda: "test-build")
+    monkeypatch.setattr(cad_test_observer, "validate_cad_test_worker_config", lambda: "dataset")
+    monkeypatch.setattr(benchmark_eval, "_resolve_live_workspace", AsyncMock(return_value=(uuid4(), uuid4(), uuid4())))
+    monkeypatch.setattr(cad_test_batch, "_select_cases", lambda *args: [{
+        "id": "case", "difficulty": "basic", "path": "extrude_cut", "description": "a solid",
+    }])
+    monkeypatch.setattr(cad_test_batch, "run_live_case", AsyncMock(side_effect=RuntimeError("no active poller")))
+    assert await cad_test_batch._live(args, SimpleNamespace(dataset_hash="dataset")) == 1
+    report_path = next(tmp_path.glob("cad_test/*/report.json"))
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    rows = [json.loads(line) for line in report_path.with_name("results.jsonl").read_text().splitlines()]
+    assert rows == report["cases"][0]["runs"]
+    assert all(row["evaluation_scope"] == "cad_test" for row in rows)
+    assert all(row["model_verdict"] is None and row["evaluation_status"] == "unavailable" for row in rows)
+    assert report["summary"]["overall"]["candidate_counts"] == {
+        "generated": 0, "scored": 0, "terminal_scored": 0, "blocked_or_unavailable": 2,
+    }
+    assert report["summary"]["overall"]["pass@1"]["mean"] is None
+    assert report_path.with_suffix(".html").is_file()
+
+
+@pytest.mark.asyncio
 async def test_live_3d_requests_full_native_delivery_bundle(tmp_path):
     from benchmark.live import LiveBenchmarkContext, run_live_case
     calls = []

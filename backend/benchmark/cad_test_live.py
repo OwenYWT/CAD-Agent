@@ -9,7 +9,7 @@ from pathlib import Path
 
 from app.evaluation.cad_test_observer import resolve_live_cli_config
 from app.evaluation.integration import attach_cad_test_artifacts, attach_cad_test_result
-from app.evaluation.store import FileEvaluationStore
+from app.evaluation.store import CadTestAttachmentReceipt
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -58,6 +58,7 @@ def main(argv: list[str] | None = None) -> int:
             case_id=args.case_id,
             root=report_root,
             config=config,
+            return_receipt=True,
         )
     else:
         result = attach_cad_test_result(
@@ -66,6 +67,7 @@ def main(argv: list[str] | None = None) -> int:
             case_id=args.case_id,
             root=report_root,
             config=config,
+            return_receipt=True,
         )
     if result is None:
         print(
@@ -78,23 +80,18 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 2
-    report_path = FileEvaluationStore(report_root).path_for(result)
-    try:
-        report = json.loads(report_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        report = None
-    observation = report.get("cad_test") if isinstance(report, dict) else None
-    if not isinstance(observation, dict):
-        observation = {
-            "status": "unavailable",
-            "reason": "cad_test_result_missing" if isinstance(report, dict) else "live_report_unavailable",
-        }
+    if not isinstance(result, CadTestAttachmentReceipt):
+        print(json.dumps({"status": "error", "reason": "cad_test_attachment_receipt_missing"}))
+        return 1
+    observation = result.observation
     print(
         json.dumps(
             {
-                "evaluation_run_id": result,
-                "report_path": str(report_path),
+                "evaluation_run_id": result.evaluation_run_id,
+                "report_path": str(result.report_path),
                 "cad_test": observation,
+                "canonical_cad_test": result.canonical,
+                "attachment": {**result.attempt, "replayed": result.replayed},
             },
             ensure_ascii=False,
             indent=2,

@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
+import hashlib
+import json
 from typing import Any
 
-from .contracts import validate_payload
+from .contracts import validate_payload, utc_now
+from benchmark.cad_test_engine.reference_contract import has_current_reference_evidence, requires_reference_contract
+from benchmark.cad_test_gate import has_immutable_scorer_identity
 
 
 _PASS_STATUSES = {"pass", "passed", "verified"}
@@ -151,6 +155,7 @@ def normalize_cad_test_result(
         "candidate_revision_id": candidate_revision_id,
         "expected_worker_build_id": _text(result.get("expected_worker_build_id")),
         "worker_build_id": _text(result.get("worker_build_id")),
+        "evaluator_build_id": _text(result.get("evaluator_build_id")),
         "workflow_match": workflow_match,
         "candidate_revision_match": revision_match,
         "artifact_sha256": artifact_sha256,
@@ -172,6 +177,10 @@ def normalize_cad_test_result(
         if expected_worker_build_id is None
         else worker_build_id == expected_worker_build_id
     )
+    identity["evaluator_build_match"] = (
+        None if expected_worker_build_id is None
+        else identity["evaluator_build_id"] == expected_worker_build_id
+    )
 
     model_verdict = None
     if case_match is False:
@@ -186,6 +195,10 @@ def normalize_cad_test_result(
         status = "blocked"
         verdict = None
         reason = "cad_test_worker_identity_mismatch"
+    elif identity["evaluator_build_match"] is False:
+        status = "blocked"
+        verdict = None
+        reason = "cad_test_evaluator_identity_mismatch"
     elif workflow_match is False or revision_match is False:
         status = "blocked"
         verdict = None
@@ -292,6 +305,18 @@ def normalize_cad_test_result(
             "step_solids": _non_negative_int(native.get("step_solids")),
             "stl_facets": _non_negative_int(native.get("stl_facets")),
             "stl_bounds_match": _bool(native.get("stl_bounds_match")),
+            "stl_watertight": _bool(native.get("stl_watertight")),
+            "stl_self_intersections": _bool(native.get("stl_self_intersections")),
+            "stl_geometry_match": _bool(native.get("stl_geometry_match")),
+            "stl_symmetric_difference_volume_mm3": _number(native.get("stl_symmetric_difference_volume_mm3")),
+            "stl_tolerance_mm3": _number(native.get("stl_tolerance_mm3")),
+            "stl_to_step_max_surface_deviation_mm": _number(
+                native.get("stl_to_step_max_surface_deviation_mm")
+            ),
+            "step_to_stl_max_surface_deviation_mm": _number(
+                native.get("step_to_stl_max_surface_deviation_mm")
+            ),
+            "stl_surface_tolerance_mm": _number(native.get("stl_surface_tolerance_mm")),
         },
     }
     validate_payload(normalized)
@@ -312,6 +337,23 @@ def merge_cad_test_result(
 ) -> dict[str, Any]:
     """Attach normalized CADTest evidence without changing business status."""
 
+    merged, _, _ = merge_cad_test_attempt(
+        report, result, expected_artifact_sha256=expected_artifact_sha256,
+        expected_case_id=expected_case_id, expected_dataset_hash=expected_dataset_hash,
+    )
+    return merged
+
+
+def merge_cad_test_attempt(
+    report: Mapping[str, Any],
+    result: Mapping[str, Any] | None,
+    *,
+    expected_artifact_sha256: str | None = None,
+    expected_case_id: str | None = None,
+    expected_dataset_hash: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], bool]:
+    """Return the merged snapshot and the exact attempt, including replays."""
+
     expected_workflow_id = _text(report.get("workflow_id"))
     expected_revision_id = _text(report.get("candidate_revision_id"))
     normalized = normalize_cad_test_result(
@@ -322,9 +364,88 @@ def merge_cad_test_result(
         expected_case_id=expected_case_id,
         expected_dataset_hash=expected_dataset_hash,
     )
+    reference_required = requires_reference_contract(report)
+    if (reference_required and normalized.get("status") in {"passed", "failed"}
+            and not has_current_reference_evidence(normalized)):
+        normalized.update(status="blocked", verdict=None, model_verdict=None,
+                          reason="cad_test_reference_evidence_unavailable")
+    if normalized.get("status") in {"passed", "failed"} and not has_immutable_scorer_identity(normalized):
+        normalized.update(status="blocked", verdict=None, model_verdict=None,
+                          reason="cad_test_scorer_identity_unavailable")
     merged = dict(report)
+    history = deepcopy(report.get("cad_test_history") or [])
+    previous = _mapping(report.get("cad_test"))
+    if previous and not history:
+        history.append(_history_entry(previous, 1, True))
+    attempt_id = _evidence_digest(normalized)
+    current_attempt = next((attempt for attempt in history if attempt.get("attempt_id") == attempt_id), None)
+    replayed = current_attempt is not None
+    scored = [item["evidence"] for item in history if is_current_cad_test_score(report, item["evidence"])]
+    if current_attempt is None:
+        applied = not scored or (
+            is_current_cad_test_score(report, normalized)
+            and _scored_outcome(normalized) != _scored_outcome(scored[0])
+        )
+        current_attempt = _history_entry(normalized, len(history) + 1, applied)
+        history.append(current_attempt)
+        if is_current_cad_test_score(report, normalized):
+            scored.append(normalized)
+    if scored:
+        normalized = deepcopy(scored[0])
+        if any(_scored_outcome(score) != _scored_outcome(scored[0]) for score in scored[1:]):
+            normalized.update(status="blocked", verdict=None, model_verdict=None,
+                              reason="cad_test_conflicting_scored_results")
+    merged["cad_test_history"] = history
     merged["cad_test"] = normalized
     matrix = deepcopy(_mapping(report.get("quality_matrix")) or {})
     matrix["cad_test"] = cad_test_quality_projection(normalized)
     merged["quality_matrix"] = matrix
-    return merged
+    return merged, deepcopy(current_attempt), replayed
+
+
+def is_current_cad_test_score(report: Mapping[str, Any], evidence: Mapping[str, Any]) -> bool:
+    return (
+        evidence.get("status") in {"passed", "failed"}
+        and has_immutable_scorer_identity(evidence)
+        and (not requires_reference_contract(report) or has_current_reference_evidence(evidence))
+    )
+
+
+def has_current_cad_test_conflict(report: Mapping[str, Any]) -> bool:
+    scored = [item["evidence"] for item in report.get("cad_test_history") or []
+              if is_current_cad_test_score(report, item["evidence"])]
+    return bool(scored) and any(
+        _scored_outcome(score) != _scored_outcome(scored[0]) for score in scored[1:]
+    )
+
+
+def cad_test_observation_complete(report: Mapping[str, Any]) -> bool:
+    score = report.get("cad_test")
+    return isinstance(score, Mapping) and (
+        is_current_cad_test_score(report, score) or score.get("status") == "not_applicable"
+        or (score.get("status") == "blocked"
+            and score.get("reason") == "cad_test_conflicting_scored_results"
+            and has_current_cad_test_conflict(report))
+    )
+
+
+def _evidence_digest(evidence: Mapping[str, Any]) -> str:
+    encoded = json.dumps(dict(evidence), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _scored_outcome(evidence: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        **{key: evidence.get(key) for key in (
+            "status", "verdict", "model_verdict", "authority", "identity", "case", "requirements",
+        )},
+        "delivery_status": (evidence.get("delivery") or {}).get("status"),
+        "checks": [{key: check.get(key) for key in (
+            "id", "test_id", "requirement_id", "status", "role", "expected",
+        )} for check in evidence.get("checks", [])],
+    }
+
+
+def _history_entry(evidence: Mapping[str, Any], sequence: int, applied: bool) -> dict[str, Any]:
+    return {"attempt_id": _evidence_digest(evidence), "sequence": sequence,
+            "recorded_at": utc_now(), "applied": applied, "evidence": deepcopy(evidence)}

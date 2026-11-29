@@ -121,11 +121,12 @@ def test_render_html_uses_utf8_status_labels_without_mojibake():
     assert "鏈褰" not in rendered
 
 
-def test_summary_shows_case_success_coverage_for_repeated_runs():
+def test_summary_shows_case_success_coverage_for_repeated_runs(current_reference_evidence):
     from benchmark.cad_test_report import render_html
 
     report = _report()
     successful_case = report["cases"][0]
+    successful_case["runs"][0]["cad_test"].update(current_reference_evidence(successful_case["id"]))
     successful_case["agg"] = {"pass@k": True}
     report["manifest"]["repeat"] = 2
     successful_case["runs"].append(copy.deepcopy(successful_case["runs"][0]))
@@ -258,10 +259,12 @@ def test_case_table_contains_valid_detail_link():
     assert '<td><a href="#case-0">查看</a></td>' in table
 
 
-def test_summary_shows_stable_success_and_cadtest_observation_coverage():
+def test_summary_shows_stable_success_and_cadtest_observation_coverage(current_reference_evidence):
     from benchmark.cad_test_report import render_html
 
-    rendered = render_html(_report())
+    report = _report()
+    report["cases"][0]["runs"][0]["cad_test"].update(current_reference_evidence("ctb-00000007"))
+    rendered = render_html(report)
 
     assert "稳定成功率" in rendered
     assert "所有重复运行均通过" in rendered
@@ -324,3 +327,20 @@ def test_batch_report_writer_emits_json_and_html(tmp_path):
     assert html_path == tmp_path / "report.html"
     assert json.loads(report_path.read_text(encoding="utf-8")) == report
     assert html_path.is_file()
+
+
+def test_semantic_block_remains_a_distinct_reported_state():
+    from benchmark.cad_test_report import _cad_test_run_status, _final_run_status, render_html
+
+    report = _report()
+    run = report["cases"][0]["runs"][0]
+    run["cad_test"] = {"status": "blocked", "reason": "semantic_review_unavailable"}
+    run["artifact_gate"]["cad_test_status"] = "blocked"
+    run["artifact_gate"]["native_delivery_verified"] = False
+
+    rendered = render_html(report)
+
+    assert _cad_test_run_status(run) == "blocked"
+    assert _final_run_status(run) == "blocked"
+    assert "1 / 1" in rendered
+    assert "CADTest 楠屾敹澶辫触" not in rendered

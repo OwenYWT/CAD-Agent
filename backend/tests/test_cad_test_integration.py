@@ -51,7 +51,7 @@ def _config(root: Path) -> CadTestRunnerConfig:
     return CadTestRunnerConfig(
         root=root,
         scorer_script=root / "CAD_test" / "run.py",
-        scorer_image="test-image",
+        scorer_image="sha256:" + "b" * 64,
     )
 
 
@@ -348,7 +348,8 @@ def test_stale_worker_build_is_blocked_before_scorer_invocation(tmp_path, monkey
     assert scored == []
     assert report["cad_test"]["status"] == "blocked"
     assert report["cad_test"]["reason"] == "cad_test_worker_identity_mismatch"
-    assert report["cad_test"]["identity"]["worker_build_id"] == "build-stale"
+    assert report["cad_test"]["identity"]["worker_build_id"] is None
+    assert report["cad_test"]["identity"]["evaluator_build_id"] == "build-stale"
 
 
 def test_observed_cad_test_bundle_propagates_recording_failure(tmp_path, monkeypatch):

@@ -96,6 +96,8 @@ def test_default_runner_mounts_repository_engine_for_scoring(tmp_path, monkeypat
     commands = []
 
     def fake_run(command, **kwargs):
+        if command[1:3] == ["image", "inspect"]:
+            return subprocess.CompletedProcess(command, 0, "sha256:" + "b" * 64, "")
         commands.append(command)
         output_mount = next(
             item
@@ -212,6 +214,7 @@ def test_live_benchmark_row_contains_process_evaluation_metrics():
         "visual_status": "passed",
         "lifecycle_status": "succeeded",
         "total_duration_ms": 1200,
+        "total_duration_status": "measured",
         "activity_duration_ms": None,
         "duration_status": "unavailable",
         "repair_gain_status": "measured",

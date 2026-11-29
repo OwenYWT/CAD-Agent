@@ -923,11 +923,16 @@ def _compatibility_response(
     success = status == "succeeded"
     error = None
     if not success and not waiting_for_source:
+        default_type, default_message = {
+            "cancelled": ("WorkflowCancelled", "任务已取消。"),
+            "timed_out": ("WorkflowTimedOut", "任务执行超时。"),
+            "failed": ("WorkflowFailed", "任务执行失败。"),
+        }.get(status, ("WorkflowPending", "持久任务仍在运行，请通过任务状态接口继续查询。"))
         error = {
-            "type": str(workflow.get("error_code") or "WorkflowPending"),
+            "type": str(workflow.get("error_code") or default_type),
             "message": str(
                 workflow.get("error_message")
-                or "持久任务仍在运行，请通过任务状态接口继续查询。"
+                or default_message
             ),
         }
     return GenerateResponse(

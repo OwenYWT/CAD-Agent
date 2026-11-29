@@ -137,9 +137,12 @@ def test_live_2d_benchmark_row_passes_without_3d_native_delivery():
         response=SimpleNamespace(success=True, files={"dxf": "result.dxf"}),
         live_report={
             "status": "finished",
+            "source": {"modeling_path": "2d"},
             "cad_test": {
                 "status": "passed",
                 "verdict": True,
+                "checks": [{"id": "dxf.reference_geometry.v1", "role": "required", "status": "pass"}],
+                "case": {"scorer_image": "sha256:" + "b" * 64},
             },
             "evidence": [
                 {
@@ -267,7 +270,7 @@ def test_live_benchmark_row_projects_sealed_candidate_and_worker_identity():
     assert row["worker_build_id"] == "build-1"
 
 
-def test_live_benchmark_row_uses_authoritative_gate_when_response_has_no_legacy_metrics():
+def test_live_benchmark_row_uses_authoritative_gate_when_response_has_no_legacy_metrics(current_reference_evidence):
     from benchmark.live import benchmark_row_from_live_report
 
     row = benchmark_row_from_live_report(
@@ -281,6 +284,7 @@ def test_live_benchmark_row_uses_authoritative_gate_when_response_has_no_legacy_
         live_report={
             "status": "finished",
             "cad_test": {
+                **current_reference_evidence("ctb-00000007"),
                 "status": "passed",
                 "verdict": True,
                 "delivery": {"status": "passed"},

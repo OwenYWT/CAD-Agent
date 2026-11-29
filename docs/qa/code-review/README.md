@@ -2,6 +2,13 @@
 
 本目录保存仓库共享 `cad-agent-review` Skill 生成的审阅报告。完整调用方式见 [`USAGE.md`](USAGE.md)。
 
+## CADTest 持久验收入口
+
+- [可信评测验收矩阵](cadtest-acceptance-matrix.md)：历次问题的固定 ID、正反例、结果出口、证据要求、已知缺口及合并门槛；这是规范，不是全部通过的证明。
+- [验收执行记录模板](templates/cadtest-acceptance-run.md)：每次复验按 ID 留下可重放证据和结论，不能用对话记忆或历史“闭环”结论代替。
+
+涉及 CADTest、live evaluation、评分器、交付、报告指标或相关状态/身份变更时，在共享 Skill 流程中使用此矩阵选取控制，并说明未覆盖项。矩阵仅在本目录维护，不复制到各 Agent 目录；当前尚未实现自动 CI 门禁。
+
 一份报告只代表特定 Git 范围和工作区状态下的证据，不替代当前源码、实时部署检查或完整产品验收。
 
 报告必须：

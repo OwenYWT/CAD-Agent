@@ -1,0 +1,386 @@
+{
+  "scoped_verdict": "PASS",
+  "overall_verdict": "PASS_WITH_LIMITATIONS",
+  "source_fingerprint": "c2ece01cf1271e6e32a7418402fa650084ad31f0b0c6d8238c92d9a9a3d0ed30",
+  "source_unchanged_during_review": true,
+  "changed_since_previous_real_acceptance": [
+    "app/services/durable_submission.py",
+    "app/workflows/agent_v2.py",
+    "app/workflows/handlers/lifecycle.py",
+    "benchmark/cad_test_report.py"
+  ],
+  "terminal_controls": [
+    {
+      "variant": "cancelled",
+      "workflow_id": "47086352-cd98-4e7f-a302-954d2fafa515",
+      "database_status": "cancelled",
+      "task_status": "cancelled",
+      "live_status": "cancelled",
+      "passed": false,
+      "exit_code": 1,
+      "report_path": "D:\\project\\projectcad\\CAD-Agent\\docs\\qa\\code-review\\2026-11-29-codex-terminal-fix-closure\\terminal-two\\live-reports\\cad_test\\20261129T114459Z_9acbca04\\report.json",
+      "expected": "failed/cancelled must not count as success",
+      "no_false_pass": true,
+      "terminal_consistent": true,
+      "status": "PASS",
+      "classification_verified": true,
+      "scheduled": [
+        "document.acquire",
+        "mcad.record_failure",
+        "document.release"
+      ]
+    },
+    {
+      "variant": "failed",
+      "workflow_id": "c63a64c3-a022-46c6-a0ff-20fdb16be9df",
+      "database_status": "failed",
+      "task_status": "failed",
+      "live_status": "failed",
+      "passed": false,
+      "exit_code": 1,
+      "report_path": "D:\\project\\projectcad\\CAD-Agent\\docs\\qa\\code-review\\2026-11-29-codex-terminal-fix-closure\\terminal-two\\live-reports\\cad_test\\20261129T114503Z_980576af\\report.json",
+      "expected": "failed/cancelled must not count as success",
+      "no_false_pass": true,
+      "terminal_consistent": true,
+      "status": "PASS",
+      "classification_verified": true,
+      "scheduled": [
+        "document.acquire",
+        "mcad.record_failure",
+        "document.release"
+      ]
+    },
+    {
+      "variant": "cancelled",
+      "workflow_id": "531d70fe-b200-46ea-9392-0e9558c8656b",
+      "database_status": "cancelled",
+      "task_status": "cancelled",
+      "live_status": "cancelled",
+      "passed": false,
+      "exit_code": 1,
+      "report_path": "D:\\project\\projectcad\\CAD-Agent\\docs\\qa\\code-review\\2026-11-29-codex-terminal-fix-closure\\terminal-three\\live-reports\\cad_test\\20261129T114600Z_2e3c4ef1\\report.json",
+      "expected": "failed/cancelled must not count as success",
+      "no_false_pass": true,
+      "terminal_consistent": true,
+      "status": "PASS",
+      "classification_verified": true,
+      "scheduled": [
+        "document.acquire",
+        "mcad.record_failure",
+        "document.release"
+      ]
+    },
+    {
+      "variant": "failed",
+      "workflow_id": "8ff36a95-a889-4395-beb6-d280295589b0",
+      "database_status": "failed",
+      "task_status": "failed",
+      "live_status": "failed",
+      "passed": false,
+      "exit_code": 1,
+      "report_path": "D:\\project\\projectcad\\CAD-Agent\\docs\\qa\\code-review\\2026-11-29-codex-terminal-fix-closure\\terminal-three\\live-reports\\cad_test\\20261129T114604Z_ad2addec\\report.json",
+      "expected": "failed/cancelled must not count as success",
+      "no_false_pass": true,
+      "terminal_consistent": true,
+      "status": "PASS",
+      "classification_verified": true,
+      "scheduled": [
+        "document.acquire",
+        "mcad.record_failure",
+        "document.release"
+      ]
+    },
+    {
+      "variant": "cancelled",
+      "workflow_id": "d936b936-c084-4313-a1cd-c10208b532c7",
+      "database_status": "cancelled",
+      "task_status": "cancelled",
+      "live_status": "cancelled",
+      "passed": false,
+      "exit_code": 1,
+      "report_path": "D:\\project\\projectcad\\CAD-Agent\\docs\\qa\\code-review\\2026-11-29-codex-terminal-fix-closure\\terminal-four\\live-reports\\cad_test\\20261129T114715Z_ba1d64c6\\report.json",
+      "expected": "failed/cancelled must not count as success",
+      "no_false_pass": true,
+      "terminal_consistent": true,
+      "status": "PASS",
+      "classification_verified": true,
+      "scheduled": [
+        "document.acquire",
+        "mcad.record_failure",
+        "document.release"
+      ]
+    },
+    {
+      "variant": "failed",
+      "workflow_id": "7c8a0f9f-b23d-406d-917a-773cc793607e",
+      "database_status": "failed",
+      "task_status": "failed",
+      "live_status": "failed",
+      "passed": false,
+      "exit_code": 1,
+      "report_path": "D:\\project\\projectcad\\CAD-Agent\\docs\\qa\\code-review\\2026-11-29-codex-terminal-fix-closure\\terminal-four\\live-reports\\cad_test\\20261129T114718Z_41edb976\\report.json",
+      "expected": "failed/cancelled must not count as success",
+      "no_false_pass": true,
+      "terminal_consistent": true,
+      "status": "PASS",
+      "classification_verified": true,
+      "scheduled": [
+        "document.acquire",
+        "mcad.record_failure",
+        "document.release"
+      ]
+    },
+    {
+      "variant": "cancelled",
+      "workflow_id": "b2601ae7-d1d6-4eb1-a295-434af53d58e1",
+      "database_status": "cancelled",
+      "task_status": "cancelled",
+      "live_status": "cancelled",
+      "passed": false,
+      "exit_code": 1,
+      "report_path": "D:\\project\\projectcad\\CAD-Agent\\docs\\qa\\code-review\\2026-11-29-codex-terminal-fix-closure\\terminal-final\\live-reports\\cad_test\\20261129T114907Z_7b6bcb42\\report.json",
+      "expected": "failed/cancelled must not count as success",
+      "no_false_pass": true,
+      "terminal_consistent": true,
+      "status": "PASS",
+      "classification_verified": true,
+      "scheduled": [
+        "document.acquire",
+        "mcad.record_failure",
+        "document.release"
+      ]
+    },
+    {
+      "variant": "failed",
+      "workflow_id": "92dbab09-e263-43e2-8e3f-ab98eaca314c",
+      "database_status": "failed",
+      "task_status": "failed",
+      "live_status": "failed",
+      "passed": false,
+      "exit_code": 1,
+      "report_path": "D:\\project\\projectcad\\CAD-Agent\\docs\\qa\\code-review\\2026-11-29-codex-terminal-fix-closure\\terminal-final\\live-reports\\cad_test\\20261129T114911Z_4448a577\\report.json",
+      "expected": "failed/cancelled must not count as success",
+      "no_false_pass": true,
+      "terminal_consistent": true,
+      "status": "PASS",
+      "classification_verified": true,
+      "scheduled": [
+        "document.acquire",
+        "mcad.record_failure",
+        "document.release"
+      ]
+    },
+    {
+      "variant": "cancelled",
+      "workflow_id": "097c7185-3f11-4db4-b6ad-4394d654c3d7",
+      "database_status": "cancelled",
+      "task_status": "cancelled",
+      "live_status": "cancelled",
+      "passed": false,
+      "exit_code": 1,
+      "report_path": "D:\\project\\projectcad\\CAD-Agent\\docs\\qa\\code-review\\2026-11-29-codex-terminal-fix-closure\\terminal-active-final\\live-reports\\cad_test\\20261129T115629Z_02132ec0\\report.json",
+      "expected": "failed/cancelled must not count as success",
+      "no_false_pass": true,
+      "terminal_consistent": true,
+      "status": "PASS",
+      "classification_verified": true,
+      "scheduled": [
+        "document.acquire",
+        "mcad.record_cancel",
+        "document.release"
+      ]
+    },
+    {
+      "variant": "failed",
+      "workflow_id": "7244829d-cff2-4567-8a18-5564cb0a2030",
+      "database_status": "failed",
+      "task_status": "failed",
+      "live_status": "failed",
+      "passed": false,
+      "exit_code": 1,
+      "report_path": "D:\\project\\projectcad\\CAD-Agent\\docs\\qa\\code-review\\2026-11-29-codex-terminal-fix-closure\\terminal-active-final\\live-reports\\cad_test\\20261129T115633Z_0f59b2d5\\report.json",
+      "expected": "failed/cancelled must not count as success",
+      "no_false_pass": true,
+      "terminal_consistent": true,
+      "status": "PASS",
+      "classification_verified": true,
+      "scheduled": [
+        "document.acquire",
+        "mcad.record_failure",
+        "document.release"
+      ]
+    }
+  ],
+  "late_terminal_controls": [
+    {
+      "terminal": "succeeded",
+      "first": {
+        "status": "succeeded",
+        "replayed": true
+      },
+      "second": {
+        "status": "succeeded",
+        "replayed": true
+      },
+      "database_unchanged": true,
+      "live_status": "finished",
+      "workflow_id": "96b4498c-5a77-42a0-b87c-45bd98076768",
+      "classification": "SERVICE: actual database/activity adapter, not generated workflow"
+    },
+    {
+      "terminal": "failed",
+      "first": {
+        "status": "failed",
+        "replayed": true
+      },
+      "second": {
+        "status": "failed",
+        "replayed": true
+      },
+      "database_unchanged": true,
+      "live_status": "failed",
+      "workflow_id": "edf2421a-670b-443c-94ff-2959a521c6ba",
+      "classification": "SERVICE: actual database/activity adapter, not generated workflow"
+    },
+    {
+      "terminal": "cancelled",
+      "first": {
+        "status": "cancelled",
+        "replayed": true
+      },
+      "second": {
+        "status": "cancelled",
+        "replayed": true
+      },
+      "database_unchanged": true,
+      "live_status": "cancelled",
+      "workflow_id": "2bd4c789-fec6-45f0-b7e0-c4a8c8fa3fcb",
+      "classification": "SERVICE: actual database/activity adapter, not generated workflow"
+    },
+    {
+      "terminal": "timed_out",
+      "first": {
+        "status": "timed_out",
+        "replayed": true
+      },
+      "second": {
+        "status": "timed_out",
+        "replayed": true
+      },
+      "database_unchanged": true,
+      "live_status": "failed",
+      "workflow_id": "4d10194d-7cd0-4a03-bfab-291e021d3fea",
+      "classification": "SERVICE: actual database/activity adapter, not generated workflow"
+    }
+  ],
+  "generation_outcome": {
+    "passed": 1,
+    "failed_planning": 1,
+    "batch_exit": 1,
+    "audit_exit": 0
+  },
+  "positive_seal_bindings": [
+    {
+      "case_id": "ctb-00000007",
+      "producer_identity": "37096@6308025SA00494",
+      "build_id": "cad-qa-closure-f66e0f0807-c2ece01cf127",
+      "actual_artifact_bindings": true
+    }
+  ],
+  "attachments": [
+    {
+      "variant": "correct_replay",
+      "exit_code": 0,
+      "status": "passed",
+      "reason": "cad_test_verified",
+      "canonical_status": "passed"
+    },
+    {
+      "variant": "wrong_case",
+      "exit_code": 1,
+      "status": "blocked",
+      "reason": "cad_test_case_identity_mismatch",
+      "canonical_status": "passed"
+    },
+    {
+      "variant": "wrong_dataset",
+      "exit_code": 1,
+      "status": "blocked",
+      "reason": "cad_test_dataset_identity_mismatch",
+      "canonical_status": "passed"
+    },
+    {
+      "variant": "stale_evaluator",
+      "exit_code": 1,
+      "status": "blocked",
+      "reason": "cad_test_evaluator_identity_mismatch",
+      "canonical_status": "passed"
+    },
+    {
+      "variant": "tampered_stl",
+      "exit_code": 1,
+      "status": "blocked",
+      "reason": "cad_test_artifact_identity_mismatch",
+      "canonical_status": "passed"
+    }
+  ],
+  "native_controls": 13,
+  "store_race_rounds": 32,
+  "workflow_replays": 10,
+  "tests": {
+    "focused": {
+      "name": "pytest",
+      "errors": "0",
+      "failures": "0",
+      "skipped": "0",
+      "tests": "114",
+      "time": "10.753",
+      "timestamp": "2026-11-29T19:44:07.355161+08:00",
+      "hostname": "6308025SA00494",
+      "skips": []
+    },
+    "wide": {
+      "name": "pytest",
+      "errors": "0",
+      "failures": "0",
+      "skipped": "1",
+      "tests": "429",
+      "time": "56.892",
+      "timestamp": "2026-11-29T19:47:51.485024+08:00",
+      "hostname": "6308025SA00494",
+      "skips": [
+        {
+          "type": "pytest.skip",
+          "message": "set CAD_TEST_TEMPORAL_TEST_TARGET to a test Temporal endpoint"
+        }
+      ]
+    }
+  },
+  "original_dataset_hash": "77c6c137722f3b2fe57059f587aaba7c0d4f37c7f8e06d3180e8553646c089c9",
+  "original_semantic_reviews": {
+    "unreviewed": 100
+  },
+  "subset_dataset_hash": "c5b9118c2899de207186669ed3723a3a0343d827fa3f66beb7032b24ffdc38c6",
+  "owned_databases_stopped": [
+    "cad-qa-closure-f66e0f0807",
+    "cad-qa-closure-2559b37329",
+    "cad-qa-closure-702fb24775",
+    "cad-qa-closure-992b714e72",
+    "cad-qa-closure-31b03c85f9",
+    "cad-qa-closure-eeeedabb62",
+    "cad-qa-closure-44f70f8dec",
+    "cad-qa-closure-8b82645415"
+  ],
+  "remaining_containers": [
+    "cad-agent-postgres",
+    "cad-agent-temporal",
+    "cad-agent-minio"
+  ],
+  "historical_fault_evidence": "D:\\project\\projectcad\\CAD-Agent\\docs\\qa\\code-review\\2026-11-29-codex-fault-closure\\RESULT.md",
+  "historical_not_rerun": [
+    "10-minute crash recovery",
+    "storage outage explicit redrive",
+    "producer mismatch",
+    "preseal attach race"
+  ]
+}

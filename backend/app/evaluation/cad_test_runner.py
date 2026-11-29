@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
@@ -61,6 +62,20 @@ class CadTestRunnerConfig:
             return settings.sandbox_image
         except Exception:
             return _DEFAULT_SCORER_IMAGE
+
+    def pinned(self) -> CadTestRunnerConfig:
+        image = self.resolved_image()
+        if re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+            return replace(self, scorer_image=image)
+        completed = subprocess.run(
+            ["podman", "image", "inspect", "--format", "{{.Id}}", image],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=min(30, self.timeout_seconds), check=False,
+        )
+        identity = completed.stdout.strip().removeprefix("sha256:")
+        if completed.returncode != 0 or not re.fullmatch(r"[a-f0-9]{64}", identity):
+            raise OSError(f"Cannot resolve CADTest image identity: {image}")
+        return replace(self, scorer_image=f"sha256:{identity}")
 
     def resolved_dataset_hash(self) -> str | None:
         if self.dataset_root is None:
@@ -205,6 +220,7 @@ def run_cad_test(
             reason="dataset_case_not_found",
         )
     try:
+        config = config.pinned()
         if config.scorer_script is not None:
             command = [
                 config.python_executable,
@@ -283,9 +299,10 @@ def run_cad_test(
         or completed.returncode != 0
         or artifact_identity_mismatch
     )
+    blocked = score.get("blocked") is True and not scorer_error
     passed = score.get("passed") is True and not scorer_error
     return {
-        "status": "evaluation_error" if scorer_error else ("pass" if passed else "fail"),
+        "status": "evaluation_error" if scorer_error else ("blocked" if blocked else ("pass" if passed else "fail")),
         "case_id": case_id,
         "workflow_id": workflow_id,
         "candidate_revision_id": candidate_revision_id,
@@ -297,6 +314,8 @@ def run_cad_test(
         **(
             {"reason": "artifact_identity_mismatch"}
             if artifact_identity_mismatch
+            else {"reason": str(score.get("reason") or "cad_test_blocked")}
+            if blocked
             else {}
         ),
         "scorer_image": config.resolved_image(),
@@ -329,6 +348,11 @@ def run_native_delivery_check(
     script = config.resolved_delivery_script()
     if not script.is_file():
         return {"status": "error", "reason": "scorer_not_found"}
+    try:
+        config = config.pinned()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"status": "error", "reason": "native_delivery_verifier_failed",
+                "error": f"{type(exc).__name__}: {str(exc)[:1000]}"}
 
     output = config.root / "cad_test" / f"delivery-{uuid4()}"
     output.mkdir(parents=True, exist_ok=True)
@@ -468,6 +492,7 @@ def run_cad_test_2d(
     else:
         dataset_hash = config.resolved_dataset_hash()
     try:
+        config = config.pinned()
         if config.scorer_script is not None:
             command = [
                 config.python_executable,
@@ -563,6 +588,7 @@ def run_cad_test_2d(
             str(scorer_artifact_sha256) if scorer_artifact_sha256 is not None else None
         ),
         "dataset_hash": dataset_hash,
+        "scorer_image": config.resolved_image(),
         "delivery_verified": not scorer_error and score.get("geometry_valid") is True,
         "score": score,
     }
@@ -619,12 +645,13 @@ def run_cad_test_bundle(
     )
     if result is None:
         return None
-    if result["status"] not in {"pass", "passed", "fail"}:
+    if result["status"] not in {"pass", "passed", "fail", "blocked"}:
         return result
-    native = run_native_delivery_check(artifacts=artifacts, config=config)
+    native_config = replace(config, scorer_image=result["scorer_image"]) if result.get("scorer_image") else config
+    native = run_native_delivery_check(artifacts=artifacts, config=native_config)
     result["native_delivery"] = native
     result["delivery_verified"] = native.get("status") == "passed" and native.get("passed") is True
-    if not result["delivery_verified"] and result["status"] != "fail":
+    if not result["delivery_verified"] and result["status"] not in {"fail", "blocked"}:
         status = "fail" if native.get("status") == "failed" else "error"
         result.update(status=status, reason=native.get("reason") or "native_delivery_not_verified")
     return result

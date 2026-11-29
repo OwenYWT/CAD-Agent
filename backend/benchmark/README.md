@@ -264,3 +264,82 @@ Live cases are serialized because one benchmark workspace has one expected
 branch head. The existing direct `benchmark.eval` path remains the default, and
 `benchmark.cad_eval` remains available for compatibility fixtures and existing
 reports.
+
+### Semantic approval and report compatibility
+
+STEP scoring requires `case.json.semantic_review.schema_version` to be
+`cad-test-semantic-review.v2`. In addition to the reviewer, review ID, mode and
+the exact prompt/reference/checks SHA-256 values, the approval must contain
+`case_id` and the reviewed numeric `linear_scale_mm_per_source_unit`. Both must
+match the case metadata. For example, an approval for case `cube-20mm` with
+checks expressed in source units of 10 mm includes:
+
+```json
+{
+  "schema_version": "cad-test-semantic-review.v2",
+  "case_id": "cube-20mm",
+  "linear_scale_mm_per_source_unit": 10
+}
+```
+
+This fragment is not an approval on its own. A reviewer must verify the physical
+dimensions, source-unit checks, reference and prompt together before recording
+an approved review. V1 approvals are deliberately blocked, not automatically
+upgraded. Changing a valid scale also invalidates an existing V2 approval.
+After a reviewed dataset change, rebuild its case/manifest hashes using the
+dataset's publication process and use the same dataset in the CLI and Worker.
+Synthetic approvals are test fixtures, not human-reviewed benchmark truth.
+When `test_only` is present it must be the JSON boolean `false`; `true`, `null`,
+numbers, strings, and other types are blocked. Existing V2 reviews without this
+field remain compatible. The `reviewer`, `review_note`, `source`, and `provenance`
+strings are also checked for explicit test declarations, such as `test only`,
+`test-only`, `synthetic pipeline`, `synthetic review`, `generated approval`, or
+`not human reviewed` (case insensitive, with spaces, underscores, or hyphens
+between words). A standalone mention of synthetic geometry does not block a review.
+These rules apply both before scoring and when reading historical score evidence.
+Removing `test_only` does not override a remaining test declaration. This validation
+does not authenticate the reviewer; published approvals still require a trusted
+dataset review process. Contract fixtures in automated tests simulate the approved
+format and do not approve any benchmark dataset.
+
+Current HTML and model metrics require current scoring evidence even when a
+historical report omitted source metadata. Old reports remain readable but
+cannot contribute trusted passes without rescoring. CADTest submission/worker errors
+are unscored (`model_verdict: null`), not model failures; accuracy is unavailable
+when no attempts were scored. Final delivery success remains a separate gate.
+
+This model-accuracy rule applies to rows identified by `evaluation_scope: cad_test`
+or a `cad_test` evidence field. Ordinary benchmark execution failures and product
+deadline timeouts remain failed attempts in `pass@1` and `pass^k`; one success and
+one timeout therefore produce 50% `pass@1`, not 100%.
+
+Process metrics use per-metric measured samples. An unavailable, partial, unknown,
+or missing geometry/DFM/visual status is excluded from that metric's pass-rate
+denominator and remains visible in its coverage count. Explicit measured failures
+remain in the denominator. Numeric process means use finite non-negative measured
+values, preserve measured zero, and report `null` when no value was measured.
+Batch summaries carry `cad-agent-process-metrics.v2` statistics and combine raw
+measured sums and counts, so a case with no process measurement cannot lower the
+average of cases that were measured.
+
+The batch waits past provisional blocked/error attachments until an actual
+score, a score conflict, or the configured evaluation deadline. A deadline
+snapshot is not a promise that a later Worker result cannot arrive. Increasing
+the deadline or rerunning evaluation does not silently rewrite old snapshots.
+
+The scoring runner resolves image tags to immutable local image IDs before
+execution. STEP and native-delivery checks use the same pinned ID, and DXF
+records it too. Equivalent tag/ID spellings no longer create score conflicts;
+different actual images remain distinct. Image resolution failures stay
+evaluation errors rather than producing scores.
+
+Historical scores without a full immutable `sha256:<64 lowercase hex>` scorer
+image ID remain in the audit history, but do not contribute to current model
+metrics or participate in score-conflict comparisons. Tags are never resolved
+retroactively to invent the image used by an old attempt. Rescoring the sealed
+candidate produces current evidence and can replace that legacy projection.
+Replaying an already recorded current attempt also rebuilds the projection, so
+an old conflict caused only by incomplete image provenance can recover without
+duplicating score history. Conflicts between complete current scores remain
+blocked, including on replay; Worker deduplication and batch waiting use the
+same completion rule.

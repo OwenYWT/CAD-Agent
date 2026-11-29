@@ -90,6 +90,7 @@ case "$command" in
     export CAD_CI_RETAIN_FAILURE_PLANS=1
     cd "$root/backend"
     suite durable-core durable-core.xml \
+      tests/test_terminal_status_contract.py::test_queue_cancellation_completes_real_temporal_workflow \
       tests/test_cad_test_external_recheck.py::test_dispatched_observation_survives_absent_worker_and_deduplicates \
       tests/integration/test_temporal_mcadd_workflow.py tests/integration/test_websocket_replay.py \
       tests/integration/test_change_set_api.py tests/integration/test_postgres_project_files.py \

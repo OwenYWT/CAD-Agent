@@ -30,7 +30,7 @@ def _result(**overrides):
         },
         "dataset_hash": "dataset-1",
         "scorer_hash": "scorer-1",
-        "scorer_image": "image-1",
+        "scorer_image": "sha256:" + "b" * 64,
     }
     value.update(overrides)
     return value
@@ -52,6 +52,21 @@ def test_normalize_cad_test_result_preserves_independent_measurements():
     assert normalized["delivery"]["status"] == "passed"
     assert normalized["model_verdict"] is True
     assert normalized["identity"]["workflow_match"] is True
+
+
+def test_normalize_cad_test_result_preserves_stl_surface_measurements():
+    normalized = normalize_cad_test_result(
+        _result(native_delivery={
+            "passed": True,
+            "stl_to_step_max_surface_deviation_mm": 0.012,
+            "step_to_stl_max_surface_deviation_mm": 0.018,
+            "stl_surface_tolerance_mm": 0.05,
+        })
+    )
+
+    assert normalized["delivery"]["stl_to_step_max_surface_deviation_mm"] == 0.012
+    assert normalized["delivery"]["step_to_stl_max_surface_deviation_mm"] == 0.018
+    assert normalized["delivery"]["stl_surface_tolerance_mm"] == 0.05
 
 
 def test_normalize_cad_test_result_preserves_scorer_script_digest():

@@ -11,6 +11,9 @@ import pytest
         ("record_cancel", "record_cancel", "mcad.record_cancel", {"status": "cancelled"}),
         ("record_timeout", "record_timeout", "mcad.record_timeout", {"status": "timed_out"}),
         ("record_failure", "record_failure", "mcad.record_failure", {"status": "failed"}),
+        ("record_failure", "record_failure", "mcad.record_failure", {"status": "succeeded", "replayed": True}),
+        ("record_failure", "record_failure", "mcad.record_failure", {"status": "cancelled", "replayed": True}),
+        ("record_failure", "record_failure", "mcad.record_failure", {"status": "timed_out", "replayed": True}),
     ],
 )
 async def test_terminal_activity_finishes_live_report_after_business_success(

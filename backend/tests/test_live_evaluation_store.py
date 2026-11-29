@@ -526,6 +526,7 @@ def test_file_store_attaches_cad_test_evidence_without_changing_business_status(
                 "requirements_total": 1,
             },
             "delivery_verified": True,
+            "scorer_image": "sha256:" + "b" * 64,
         },
     )
 

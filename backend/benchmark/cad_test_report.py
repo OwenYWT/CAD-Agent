@@ -8,7 +8,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from benchmark.cad_test_gate import cad_test_delivery_passed
+from benchmark.cad_test_gate import cad_test_delivery_passed, current_model_verdict, live_execution_succeeded
+from benchmark.metrics import process_metric_value
 
 _STATUS_LABELS = {
     "passed": "通过",
@@ -162,9 +163,26 @@ def _process_value(run: Mapping[str, Any], key: str) -> Any:
 
 
 def _average(rows: Sequence[Mapping[str, Any]], key: str) -> float | None:
-    values = [_number(_process_value(item["run"], key)) for item in rows]
+    values = [_process_measurement(item["run"], key) for item in rows]
     values = [value for value in values if value is not None]
     return sum(values) / len(values) if values else None
+
+
+def _process_measurement(run: Mapping[str, Any], key: str) -> float | None:
+    process = run.get("process_evaluation")
+    return process_metric_value(process, key) if isinstance(process, Mapping) else None
+
+
+def _process_ratio(runs: Sequence[Mapping[str, Any]], key: str) -> str:
+    values = [_process_measurement(run, key) for run in runs]
+    measured = [value for value in values if value is not None]
+    ratio = f"{int(sum(measured))} / {len(measured)}" if measured else "未记录"
+    return f"{ratio}（测量覆盖 {len(measured)} / {len(runs)}）"
+
+
+def _process_average_text(rows: Sequence[Mapping[str, Any]], key: str, formatter) -> str:
+    count = sum(_process_measurement(item["run"], key) is not None for item in rows)
+    return f"{formatter(_average(rows, key))}（测量覆盖 {count} / {len(rows)}）"
 
 
 def _status_metric(
@@ -211,10 +229,14 @@ def _cad_test_run_status(run: Mapping[str, Any]) -> str:
     if not isinstance(cad_test, Mapping):
         return "unavailable"
     status = str(cad_test.get("status") or "").casefold()
+    if status in {"passed", "pass", "succeeded", "failed", "fail", "error"} and current_model_verdict(run) is None:
+        return "unavailable"
     if status in {"passed", "pass", "succeeded"}:
         return "passed"
     if status in {"failed", "fail", "error"}:
         return "failed"
+    if status == "blocked":
+        return "blocked"
     if status in {"not_applicable", "not applicable", "skipped"}:
         return "not_applicable"
     return "unavailable"
@@ -247,7 +269,7 @@ def _delivery_ready(run: Mapping[str, Any]) -> bool:
 
 def _strict_run_passed(run: Mapping[str, Any]) -> bool:
     return (
-        _live_report_status(run) == "finished"
+        live_execution_succeeded(run)
         and _delivery_ready(run)
         and cad_test_delivery_passed(run)
     )
@@ -267,6 +289,8 @@ def _final_run_status(run: Mapping[str, Any]) -> str:
     cad_test_status = _cad_test_run_status(run)
     if cad_test_status == "unavailable":
         return "unavailable"
+    if cad_test_status == "blocked":
+        return "blocked"
     if cad_test_status == "failed" or not cad_test_delivery_passed(run):
         return "failed"
     if run.get("executed") is True:
@@ -319,7 +343,7 @@ def _summary_cards(report: Mapping[str, Any]) -> str:
     cad_test_value = _status_metric(
         rows,
         _cad_test_run_status,
-        measured={"passed", "failed", "not_applicable"},
+        measured={"passed", "failed", "blocked", "not_applicable"},
         success={"passed"},
     )
     live_value = _status_metric(
@@ -328,20 +352,10 @@ def _summary_cards(report: Mapping[str, Any]) -> str:
         measured={"measured", "partial"},
         success={"measured"},
     )
-    geometry_value = _status_metric(
-        rows,
-        lambda run: _process_value(run, "geometry_status"),
-        measured={"passed", "failed"},
-        success={"passed"},
-    )
-    dfm_value = _status_metric(
-        rows,
-        lambda run: _process_value(run, "dfm_status"),
-        measured={"passed", "failed"},
-        success={"passed"},
-    )
-    average_calls = _average(rows, "total_call_count")
-    average_duration = _average(rows, "total_duration_ms")
+    geometry_value = _process_ratio([item["run"] for item in rows], "geometry_status")
+    dfm_value = _process_ratio([item["run"] for item in rows], "dfm_status")
+    average_calls = _process_average_text(rows, "total_call_count", _format_count)
+    average_duration = _process_average_text(rows, "total_duration_ms", _format_duration)
     cards = (
         ("最终通过", f"{passed} / {total}", "CADTest 与交付 gate"),
         ("Case 成功覆盖率", case_coverage, "至少一次运行通过"),
@@ -351,8 +365,8 @@ def _summary_cards(report: Mapping[str, Any]) -> str:
         ("Live 过程记录", live_value, "真实执行过程"),
         ("几何验证通过", geometry_value, "Live 几何检查"),
         ("DFM 验证通过", dfm_value, "Live DFM 检查"),
-        ("平均工具调用", _format_count(average_calls), "每个 run"),
-        ("平均执行耗时", _format_duration(average_duration), "活动耗时"),
+        ("平均工具调用", average_calls, "已测运行"),
+        ("平均执行耗时", average_duration, "已测总耗时"),
     )
     return "\n".join(
         f'<div class="metric"><div class="metric-label">{html.escape(label)}</div>'
@@ -365,13 +379,20 @@ def _summary_cards(report: Mapping[str, Any]) -> str:
 def _failure_category(run: Mapping[str, Any]) -> str:
     if _strict_run_passed(run):
         return "通过"
+    task_status = run.get("task_status")
+    if task_status == "cancelled":
+        return "任务已取消"
+    if task_status == "timed_out":
+        return "任务执行超时"
     error = run.get("error")
     if isinstance(error, Mapping):
         error_text = f"{error.get('type', '')} {error.get('message', '')}"
     else:
         error_text = str(error or "")
     lowered = error_text.lower()
-    if "workflowpending" in lowered or "workflow pending" in lowered:
+    if task_status != "failed" and (
+        "workflowpending" in lowered or "workflow pending" in lowered
+    ):
         return "执行超时或仍在运行"
     snapshot = run.get("live_evaluation")
     tool_calls = snapshot.get("tool_calls") if isinstance(snapshot, Mapping) else None
@@ -410,6 +431,8 @@ def _failure_category(run: Mapping[str, Any]) -> str:
         return "FreeCAD 修复无进展"
     if "acceptance_scope_invalid" in lowered:
         return "验收范围无效"
+    if task_status == "failed":
+        return "任务执行失败"
     cad_test = run.get("cad_test")
     if isinstance(cad_test, Mapping) and cad_test.get("status") in {"failed", "error"}:
         return "CADTest 验收失败"
@@ -441,8 +464,8 @@ def _case_table(report: Mapping[str, Any]) -> str:
     body: list[str] = []
     for case_index, case, runs in _case_entries(report):
         run_items = [{"run": run} for run in runs]
-        average_calls = _average(run_items, "total_call_count")
-        average_duration = _average(run_items, "total_duration_ms")
+        average_calls = _process_average_text(run_items, "total_call_count", _format_count)
+        average_duration = _process_average_text(run_items, "total_duration_ms", _format_duration)
         final_result = _run_ratio(
             runs,
             _final_run_status,
@@ -452,7 +475,7 @@ def _case_table(report: Mapping[str, Any]) -> str:
         cad_result = _run_ratio(
             runs,
             _run_cad_test_status,
-            measured={"passed", "failed", "not_applicable"},
+            measured={"passed", "failed", "blocked", "not_applicable"},
             success={"passed"},
         )
         artifact_result = _run_ratio(
@@ -467,18 +490,8 @@ def _case_table(report: Mapping[str, Any]) -> str:
             measured={"measured", "partial"},
             success={"measured"},
         )
-        geometry_result = _run_ratio(
-            runs,
-            lambda run: _run_quality_status(run, "geometry_status"),
-            measured={"passed", "failed"},
-            success={"passed"},
-        )
-        dfm_result = _run_ratio(
-            runs,
-            lambda run: _run_quality_status(run, "dfm_status"),
-            measured={"passed", "failed"},
-            success={"passed"},
-        )
+        geometry_result = _process_ratio(runs, "geometry_status")
+        dfm_result = _process_ratio(runs, "dfm_status")
         body.append(
             "<tr>"
             f"<td><code>{_escape(case.get('id'))}</code></td>"
@@ -490,7 +503,7 @@ def _case_table(report: Mapping[str, Any]) -> str:
             f"<td>{_escape(process_result)}</td>"
             f"<td>{_escape(geometry_result)}</td>"
             f"<td>{_escape(dfm_result)}</td>"
-            f"<td>{_format_count(average_calls)} / {_format_duration(average_duration)}</td>"
+            f"<td>{_escape(average_calls)} / {_escape(average_duration)}</td>"
             f'<td><a href="#case-{case_index}">查看</a></td>'
             "</tr>"
         )

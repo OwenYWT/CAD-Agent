@@ -5,12 +5,79 @@ import json
 import subprocess
 from pathlib import Path
 
+
 from app.evaluation.cad_test_runner import (
     CadTestRunnerConfig,
     run_cad_test,
     run_cad_test_bundle,
     run_native_delivery_check,
 )
+
+
+def test_image_aliases_execute_and_record_one_immutable_identity(tmp_path, monkeypatch):
+    from app.evaluation.cad_test_evidence import merge_cad_test_result
+
+    monkeypatch.setenv("CAD_EVALUATION_MODE", "observe")
+    artifact = tmp_path / "part.step"
+    artifact.write_bytes(b"step")
+    (tmp_path / "data" / "cases" / "case-1").mkdir(parents=True)
+    image_id = "sha256:" + "a" * 64
+    executed = []
+
+    def run(command, **kwargs):
+        if command[1:3] == ["image", "inspect"]:
+            return subprocess.CompletedProcess(command, 0, image_id + "\n", "")
+        executed.append(command)
+        output_mount = next(item for item in command if ",destination=/out" in item)
+        output = Path(output_mount.split("source=", 1)[1].split(",destination=", 1)[0])
+        (output / "score.json").write_text(json.dumps({
+            "passed": True, "geometry_valid": True, "requirements_passed": 1,
+            "requirements_total": 1, "artifact_sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
+        }))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    report = {"workflow_id": "workflow", "candidate_revision_id": "revision"}
+    for alias in ("test:latest", image_id, "test:latest"):
+        result = run_cad_test(
+            artifact_path=artifact, case_id="case-1", workflow_id="workflow",
+            candidate_revision_id="revision", config=CadTestRunnerConfig(
+                root=tmp_path, dataset_root=tmp_path, scorer_image=alias,
+            ),
+        )
+        assert result["scorer_image"] == image_id
+        assert image_id in executed[-1]
+        result["delivery_verified"] = True
+        report = merge_cad_test_result(report, result)
+        assert report["cad_test"]["status"] == "passed"
+    assert len(report["cad_test_history"]) == 1
+    result["scorer_image"] = "sha256:" + "c" * 64
+    conflicting = merge_cad_test_result(report, result)
+    assert conflicting["cad_test"]["status"] == "blocked"
+    assert conflicting["cad_test"]["reason"] == "cad_test_conflicting_scored_results"
+
+
+def test_unresolvable_image_cannot_score(tmp_path, monkeypatch):
+    monkeypatch.setenv("CAD_EVALUATION_MODE", "observe")
+    artifact = tmp_path / "part.step"
+    artifact.write_bytes(b"step")
+    (tmp_path / "data" / "cases" / "case-1").mkdir(parents=True)
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 1, "", "image missing")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    result = run_cad_test(
+        artifact_path=artifact, case_id="case-1", workflow_id="workflow",
+        candidate_revision_id="revision", config=CadTestRunnerConfig(
+            root=tmp_path, dataset_root=tmp_path, scorer_image="missing:latest",
+        ),
+    )
+    assert result["status"] == "evaluation_error"
+    assert result["reason"] == "scorer_execution_failed"
+    assert all(command[1:3] == ["image", "inspect"] for command in commands)
 
 
 def _write_fake_cad_test(root: Path, *, score: dict) -> None:
@@ -41,7 +108,7 @@ def _config(root: Path) -> CadTestRunnerConfig:
     return CadTestRunnerConfig(
         root=root,
         scorer_script=root / "CAD_test" / "run.py",
-        scorer_image="test-image",
+        scorer_image="sha256:" + "b" * 64,
         timeout_seconds=5,
     )
 
@@ -94,7 +161,7 @@ def test_observe_mode_runs_external_scorer_and_binds_real_artifact(tmp_path, mon
     assert result["candidate_revision_id"] == "revision-1"
     assert result["artifact_sha256"]
     assert result["score"]["passed"] is True
-    assert result["scorer_image"] == "test-image"
+    assert result["scorer_image"] == "sha256:" + "b" * 64
 
 
 def test_scorer_failure_is_reported_without_raising(tmp_path, monkeypatch):
@@ -122,6 +189,30 @@ def test_scorer_failure_is_reported_without_raising(tmp_path, monkeypatch):
     assert result["status"] == "evaluation_error"
     assert result["score"]["scorer_error"] is True
     assert result["artifact_sha256"]
+
+
+def test_unadjudicated_semantic_case_is_blocked_not_failed(tmp_path, monkeypatch):
+    monkeypatch.setenv("CAD_EVALUATION_MODE", "observe")
+    _write_fake_cad_test(
+        tmp_path,
+        score={"passed": False, "blocked": True, "scorer_error": False,
+               "reason": "semantic_review_unavailable"},
+    )
+    artifact = tmp_path / "result.step"
+    artifact.write_bytes(b"step")
+    monkeypatch.setattr(CadTestRunnerConfig, "resolved_case", lambda self, case_id: tmp_path)
+    monkeypatch.setattr("app.evaluation.cad_test_runner._run_internal_scorer",
+                        lambda **kwargs: (0, "", ""))
+
+    result = run_cad_test(
+        artifact_path=artifact, case_id="case-1", workflow_id="workflow-1",
+        candidate_revision_id="revision-1", config=_config(tmp_path),
+    )
+
+    assert result["status"] == "blocked"
+    assert result["reason"] == "semantic_review_unavailable"
+    assert result["score"]["passed"] is False
+    assert result["score"]["scorer_error"] is False
 
 
 def test_missing_artifact_is_evaluation_error(tmp_path, monkeypatch):
@@ -209,7 +300,14 @@ def _write_verified_dataset(root: Path) -> Path:
     case_root.mkdir(parents=True)
     (case_root / "prompt.txt").write_text("Create a test solid.", encoding="utf-8")
     case_json = case_root / "case.json"
-    case_json.write_text("{}", encoding="utf-8")
+    (case_root / "reference.step").write_bytes(b"reference STEP fixture")
+    (case_root / "checks.json").write_text(json.dumps([{
+        "cadtest_id": 1, "requirement_id": "fixture", "requirement_type": "geometry",
+    }]), encoding="utf-8")
+    bindings = {f"data/cases/case-1/{name}": hashlib.sha256((case_root / name).read_bytes()).hexdigest()
+                for name in ("prompt.txt", "checks.json", "reference.step")}
+    case_json.write_text(json.dumps({"id": "case-1", "linear_scale_mm_per_source_unit": 1,
+                                    "file_hashes": bindings}), encoding="utf-8")
     controls = dataset_root / "reports" / "controls-validation.json"
     controls.parent.mkdir(parents=True)
     controls.write_text("{}", encoding="utf-8")
@@ -223,7 +321,7 @@ def _write_verified_dataset(root: Path) -> Path:
                 "id": "case-1",
                 "difficulty": "basic",
                 "case_json_sha256": case_hash,
-                "file_hashes": {},
+                "file_hashes": bindings,
             }
         ],
     }
@@ -375,7 +473,7 @@ def test_internal_scorer_uses_mount_syntax_for_windows_host_paths(tmp_path, monk
         artifact=artifact,
         case=case,
         output=output,
-        config=CadTestRunnerConfig(root=tmp_path, scorer_image="cad-agent-local"),
+        config=CadTestRunnerConfig(root=tmp_path, scorer_image="sha256:" + "b" * 64),
     )
 
     command = commands[0]

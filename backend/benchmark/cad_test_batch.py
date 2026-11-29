@@ -234,6 +234,11 @@ async def _live(args: argparse.Namespace, dataset: CadTestDataset) -> int:
                 row = {
                     "executed": False,
                     "passed": False,
+                    "evaluation_scope": "cad_test",
+                    "model_verdict": None,
+                    "cad_test_verdict": None,
+                    "evaluation_status": "unavailable",
+                    "delivery_status": "unavailable",
                     "case_id": case["id"],
                     "repeat": repeat,
                     "attempts": 0,

@@ -4,18 +4,49 @@ from __future__ import annotations
 
 import json
 import os
+from copy import deepcopy
+from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
 
+from filelock import FileLock
 from .contracts import EvaluationEvidence, LiveEventStatus, validate_payload, utc_now
 from .consistency import summarize_tool_calls
 from .complexity_profile import build_complexity_profile, build_quality_matrix
-from .cad_test_evidence import cad_test_quality_projection, merge_cad_test_result
+from .cad_test_evidence import cad_test_quality_projection, merge_cad_test_attempt
 from .repair_gain import build_repair_gain
 from .resource_cost import build_resource_cost
 from .session import EvaluationSession
 from .writer import markdown_path_for_json, report_path, write_report_payload
+
+
+@dataclass(frozen=True)
+class CadTestAttachmentReceipt:
+    evaluation_run_id: str
+    report_path: Path
+    attempt: dict[str, Any]
+    canonical: dict[str, Any]
+    replayed: bool
+
+    @property
+    def observation(self) -> dict[str, Any]:
+        if self.canonical.get("reason") == "cad_test_conflicting_scored_results":
+            return deepcopy(self.canonical)
+        return deepcopy(self.attempt["evidence"])
+
+
+def _report_transaction(method):
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        identity = args[0] if args else kwargs.get("evaluation_run_id", kwargs.get("session"))
+        run_id = identity.evaluation_run_id if isinstance(identity, EvaluationSession) else identity
+        target = self.path_for(run_id)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(target) + ".lock", timeout=60):
+            return method(self, *args, **kwargs)
+    return locked
 
 
 class FileEvaluationStore:
@@ -25,6 +56,7 @@ class FileEvaluationStore:
     def path_for(self, evaluation_run_id: str) -> Path:
         return report_path(self.root, evaluation_run_id)
 
+    @_report_transaction
     def create(self, session: EvaluationSession) -> Path:
         target = self.path_for(session.evaluation_run_id)
         if target.exists():
@@ -33,6 +65,7 @@ class FileEvaluationStore:
             return target
         return self._write(target, session.to_report())
 
+    @_report_transaction
     def append_event(
         self,
         evaluation_run_id: str,
@@ -77,6 +110,7 @@ class FileEvaluationStore:
             )
         return self._write(target, report)
 
+    @_report_transaction
     def add_evidence(self, evaluation_run_id: str, evidence: EvaluationEvidence) -> Path:
         target = self.path_for(evaluation_run_id)
         report = self._read(target)
@@ -86,6 +120,7 @@ class FileEvaluationStore:
             return self._write(target, report)
         return target
 
+    @_report_transaction
     def attach_cad_test_result(
         self,
         evaluation_run_id: str,
@@ -94,34 +129,62 @@ class FileEvaluationStore:
         expected_artifact_sha256: str | None = None,
         expected_case_id: str | None = None,
         expected_dataset_hash: str | None = None,
-    ) -> Path:
+        return_receipt: bool = False,
+    ) -> Path | CadTestAttachmentReceipt:
         """Attach independent CADTest evidence without changing business state."""
         target = self.path_for(evaluation_run_id)
         report = self._read(target)
-        return self._write(
-            target,
-            merge_cad_test_result(
-                report,
-                result,
-                expected_artifact_sha256=expected_artifact_sha256,
-                expected_case_id=expected_case_id,
-                expected_dataset_hash=expected_dataset_hash,
-            ),
+        merged, current_attempt, replayed = merge_cad_test_attempt(
+            report, result,
+            expected_artifact_sha256=expected_artifact_sha256,
+            expected_case_id=expected_case_id,
+            expected_dataset_hash=expected_dataset_hash,
         )
+        history = merged.get("cad_test_history") or []
+        if history != report.get("cad_test_history", []) or merged.get("cad_test") != report.get("cad_test"):
+            attempt = current_attempt
+            active = merged["cad_test"]
+            events = merged.setdefault("timeline", [])
+            events.append({
+                "event_id": (f"{evaluation_run_id}:cad-test:{attempt['attempt_id']}"
+                             + (f":projection:{len(events) + 1}" if replayed else "")),
+                "event_type": "cad_test_finished", "occurred_at": utc_now() if replayed else attempt["recorded_at"],
+                "sequence": len(events) + 1,
+                **{key: merged.get(key) for key in (
+                    "request_id", "task_id", "workflow_id", "base_revision_id",
+                    "source_revision_id", "candidate_build_id", "candidate_revision_id", "change_set_id",
+                )},
+                "status": {"passed": "pass", "failed": "fail", "not_applicable": "skipped",
+                           "error": "error", "blocked": "blocked"}.get(active["status"], "unknown"),
+                "evidence_ids": [],
+                "payload": {"case_id": active.get("case", {}).get("id"),
+                            "status": active["status"], "reason": active.get("reason"),
+                            "attempt_id": attempt["attempt_id"], "applied": attempt["applied"],
+                            "attempt_status": attempt["evidence"]["status"]},
+            })
+        self._write(target, merged)
+        if return_receipt:
+            return CadTestAttachmentReceipt(
+                evaluation_run_id, target, current_attempt, deepcopy(merged["cad_test"]), replayed,
+            )
+        return target
 
+    @_report_transaction
     def record_cad_test_seal(
         self,
         evaluation_run_id: str,
         *,
         candidate_revision_id: str,
         artifacts: Mapping[str, Mapping[str, Any]],
+        worker_build_id: str | None = None,
     ) -> None:
         """Persist the worker's bounded projection of the committed seal."""
         target = self.path_for(evaluation_run_id)
         report = self._read(target)
         if report.get("candidate_revision_id") not in (None, candidate_revision_id):
             raise ValueError("CADTest seal disagrees with report candidate")
-        seal = {"candidate_revision_id": candidate_revision_id, "artifacts": dict(artifacts)}
+        seal = {"candidate_revision_id": candidate_revision_id, "artifacts": dict(artifacts),
+                "worker_build_id": worker_build_id}
         previous = report.get("cad_test_seal")
         if previous is not None and previous != seal:
             raise ValueError("CADTest seal facts cannot be replaced")
@@ -138,6 +201,7 @@ class FileEvaluationStore:
             return {}
         return seal
 
+    @_report_transaction
     def append_tool_call(
         self,
         evaluation_run_id: str,
@@ -171,6 +235,7 @@ class FileEvaluationStore:
         report["consistency"] = summarize_tool_calls(calls)
         return self._write(target, report)
 
+    @_report_transaction
     def update_identity(self, evaluation_run_id: str, **identity: str | None) -> Path:
         target = self.path_for(evaluation_run_id)
         report = self._read(target)
@@ -192,6 +257,7 @@ class FileEvaluationStore:
                 report[key] = value
         return self._write(target, report)
 
+    @_report_transaction
     def finish(self, evaluation_run_id: str, status: str = "finished") -> Path:
         target = self.path_for(evaluation_run_id)
         report = self._read(target)

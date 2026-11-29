@@ -18,11 +18,10 @@ from typing import Any, Awaitable, Callable, Mapping
 from app.model_job_context import model_job_context
 
 from .contracts import EvaluationEvidence, EvaluationMode, EvaluationStatus, LiveEventStatus, utc_now
-from .cad_test_evidence import normalize_cad_test_result
 from .cad_test_runner import CadTestRunnerConfig, run_cad_test, run_cad_test_bundle
 from .mode import resolve_mode
 from .session import EvaluationSession
-from .store import FileEvaluationStore
+from .store import CadTestAttachmentReceipt, FileEvaluationStore
 
 logger = logging.getLogger(__name__)
 
@@ -709,6 +708,7 @@ def _cad_test_identity_block(
     dataset_hash: str | None,
     dataset_configured: bool,
     worker_build_id: str | None = None,
+    evaluator_build_id: str | None = None,
 ) -> dict[str, Any] | None:
     reason = None
     if source.get("kind") != "benchmark":
@@ -725,6 +725,10 @@ def _cad_test_identity_block(
         worker_build_id != source.get("expected_worker_build_id")
     ):
         reason = "cad_test_worker_identity_mismatch"
+    elif source.get("expected_worker_build_id") and (
+        evaluator_build_id != source.get("expected_worker_build_id")
+    ):
+        reason = "cad_test_evaluator_identity_mismatch"
     if reason is None:
         return None
     return {
@@ -736,37 +740,8 @@ def _cad_test_identity_block(
         "candidate_revision_id": candidate_revision_id,
         "expected_worker_build_id": source.get("expected_worker_build_id"),
         "worker_build_id": worker_build_id,
+        "evaluator_build_id": evaluator_build_id,
     }
-
-
-def _record_blocked_cad_test_result(
-    store: FileEvaluationStore,
-    run_id: str,
-    result: Mapping[str, Any],
-    *,
-    source: Mapping[str, Any],
-) -> None:
-    store.attach_cad_test_result(
-        run_id,
-        result,
-        expected_case_id=str(source.get("id") or "") or None,
-        expected_dataset_hash=(
-            str(source.get("dataset_hash") or "") or None
-            if result.get("dataset_hash") is not None
-            else None
-        ),
-    )
-    store.append_event(
-        run_id,
-        event_id=f"{run_id}:cad-test:{result.get('case_id')}",
-        event_type="cad_test_finished",
-        status=LiveEventStatus.BLOCKED,
-        payload={
-            "case_id": result.get("case_id"),
-            "status": "blocked",
-            "reason": result.get("reason"),
-        },
-    )
 
 
 def _score_sealed_artifacts(
@@ -786,13 +761,9 @@ def _score_sealed_artifacts(
     identity = dict(case_id=case_id, workflow_id=workflow_id,
                     candidate_revision_id=candidate_revision_id)
 
-    def blocked(reason: str) -> tuple[None, None]:
-        _record_blocked_cad_test_result(
-            store, run_id,
-            {**identity, "status": "blocked", "reason": reason, "dataset_hash": dataset_hash},
-            source=source,
-        )
-        return None, None
+    def blocked(reason: str) -> tuple[dict[str, Any], None]:
+        return {**identity, "status": "blocked", "reason": reason,
+                "dataset_hash": dataset_hash}, None
 
     route = str(source.get("modeling_path") or "extrude_cut")
     if modeling_path is not None and modeling_path != route:
@@ -853,7 +824,8 @@ def attach_cad_test_result(
     case_id: str,
     root: Path | None = None,
     config: CadTestRunnerConfig,
-) -> str | None:
+    return_receipt: bool = False,
+) -> str | CadTestAttachmentReceipt | None:
     """Score an authoritative artifact and attach only bounded evidence."""
 
     run_id = ensure_live_session(payload, root=root)
@@ -871,66 +843,44 @@ def attach_cad_test_result(
         candidate_revision_id=candidate_revision_id,
         dataset_hash=dataset_hash,
         dataset_configured=config.dataset_root is not None,
-        worker_build_id=os.environ.get("TEMPORAL_WORKER_BUILD_ID") or None,
+        worker_build_id=store.cad_test_seal(run_id).get("worker_build_id"),
+        evaluator_build_id=os.environ.get("TEMPORAL_WORKER_BUILD_ID") or None,
     )
+    expected_artifact_sha256 = None
     if blocked is not None:
-        _record_blocked_cad_test_result(store, run_id, blocked, source=source)
-        return run_id
-    primary = "dxf" if source.get("modeling_path") == "2d" else "step"
-    result, expected_artifact_sha256 = _score_sealed_artifacts(
-        store=store, run_id=run_id, source=source, dataset_hash=dataset_hash,
-        artifacts={primary: artifact_path}, bundle=False,
-        case_id=case_id,
-        workflow_id=workflow_id,
-        candidate_revision_id=candidate_revision_id,
-        config=config,
-    )
-    if result is None:
-        return run_id
+        result = blocked
+    else:
+        primary = "dxf" if source.get("modeling_path") == "2d" else "step"
+        result, expected_artifact_sha256 = _score_sealed_artifacts(
+            store=store, run_id=run_id, source=source, dataset_hash=dataset_hash,
+            artifacts={primary: artifact_path}, bundle=False,
+            case_id=case_id,
+            workflow_id=workflow_id,
+            candidate_revision_id=candidate_revision_id,
+            config=config,
+        )
     result = {
-        **result,
+        **(result or {"status": "unavailable", "reason": "cad_test_result_missing"}),
         "expected_worker_build_id": source.get("expected_worker_build_id"),
-        "worker_build_id": os.environ.get("TEMPORAL_WORKER_BUILD_ID") or None,
+        "worker_build_id": store.cad_test_seal(run_id).get("worker_build_id"),
+        "evaluator_build_id": os.environ.get("TEMPORAL_WORKER_BUILD_ID") or None,
     }
-    normalized = normalize_cad_test_result(
-        result,
-        expected_workflow_id=workflow_id,
-        expected_candidate_revision_id=(candidate_revision_id or None),
-        expected_artifact_sha256=expected_artifact_sha256,
-        expected_case_id=str(source.get("id") or "") or None,
-        expected_dataset_hash=str(source.get("dataset_hash") or "") or None,
-    )
     try:
-        store.attach_cad_test_result(
+        receipt = store.attach_cad_test_result(
             run_id,
             result,
             expected_artifact_sha256=expected_artifact_sha256,
             expected_case_id=str(source.get("id") or "") or None,
-            expected_dataset_hash=str(source.get("dataset_hash") or "") or None,
-        )
-        status = {
-            "passed": LiveEventStatus.PASS,
-            "failed": LiveEventStatus.FAIL,
-            "error": LiveEventStatus.ERROR,
-            "blocked": LiveEventStatus.BLOCKED,
-            "unknown": LiveEventStatus.UNKNOWN,
-            "unavailable": LiveEventStatus.UNKNOWN,
-        }.get(str(normalized["status"]), LiveEventStatus.UNKNOWN)
-        store.append_event(
-            run_id,
-            event_id=f"{run_id}:cad-test:{case_id}",
-            event_type="cad_test_finished",
-            status=status,
-            payload={
-                "case_id": case_id,
-                "status": normalized["status"],
-                "reason": normalized["reason"],
-            },
+            expected_dataset_hash=(
+                None if result.get("status") == "blocked" and result.get("dataset_hash") is None
+                else str(source.get("dataset_hash") or "") or None
+            ),
+            return_receipt=return_receipt,
         )
     except Exception as exc:
         logger.warning("live evaluation CADTest recording failed: %s", type(exc).__name__)
         raise
-    return run_id
+    return receipt if return_receipt else run_id
 
 
 def attach_cad_test_artifacts(
@@ -941,7 +891,8 @@ def attach_cad_test_artifacts(
     modeling_path: str | None = None,
     root: Path | None = None,
     config: CadTestRunnerConfig,
-) -> str | None:
+    return_receipt: bool = False,
+) -> str | CadTestAttachmentReceipt | None:
     """Attach independent scoring and native-delivery evidence for one bundle."""
 
     run_id = ensure_live_session(payload, root=root)
@@ -959,66 +910,44 @@ def attach_cad_test_artifacts(
         candidate_revision_id=candidate_revision_id,
         dataset_hash=dataset_hash,
         dataset_configured=config.dataset_root is not None,
-        worker_build_id=os.environ.get("TEMPORAL_WORKER_BUILD_ID") or None,
+        worker_build_id=store.cad_test_seal(run_id).get("worker_build_id"),
+        evaluator_build_id=os.environ.get("TEMPORAL_WORKER_BUILD_ID") or None,
     )
+    expected_artifact_sha256 = None
     if blocked is not None:
-        _record_blocked_cad_test_result(store, run_id, blocked, source=source)
-        return run_id
-    result, expected_artifact_sha256 = _score_sealed_artifacts(
-        store=store, run_id=run_id, source=source, dataset_hash=dataset_hash, bundle=True,
-        artifacts=artifacts,
-        case_id=case_id,
-        workflow_id=workflow_id,
-        candidate_revision_id=candidate_revision_id,
-        config=config,
-        modeling_path=modeling_path,
-    )
-    if result is None:
-        return run_id
+        result = blocked
+    else:
+        result, expected_artifact_sha256 = _score_sealed_artifacts(
+            store=store, run_id=run_id, source=source, dataset_hash=dataset_hash, bundle=True,
+            artifacts=artifacts,
+            case_id=case_id,
+            workflow_id=workflow_id,
+            candidate_revision_id=candidate_revision_id,
+            config=config,
+            modeling_path=modeling_path,
+        )
     result = {
-        **result,
+        **(result or {"status": "unavailable", "reason": "cad_test_result_missing"}),
         "expected_worker_build_id": source.get("expected_worker_build_id"),
-        "worker_build_id": os.environ.get("TEMPORAL_WORKER_BUILD_ID") or None,
+        "worker_build_id": store.cad_test_seal(run_id).get("worker_build_id"),
+        "evaluator_build_id": os.environ.get("TEMPORAL_WORKER_BUILD_ID") or None,
     }
-    normalized = normalize_cad_test_result(
-        result,
-        expected_workflow_id=workflow_id,
-        expected_candidate_revision_id=(candidate_revision_id or None),
-        expected_artifact_sha256=expected_artifact_sha256,
-        expected_case_id=str(source.get("id") or "") or None,
-        expected_dataset_hash=str(source.get("dataset_hash") or "") or None,
-    )
     try:
-        store.attach_cad_test_result(
+        receipt = store.attach_cad_test_result(
             run_id,
             result,
             expected_artifact_sha256=expected_artifact_sha256,
             expected_case_id=str(source.get("id") or "") or None,
-            expected_dataset_hash=str(source.get("dataset_hash") or "") or None,
-        )
-        status = {
-            "passed": LiveEventStatus.PASS,
-            "failed": LiveEventStatus.FAIL,
-            "error": LiveEventStatus.ERROR,
-            "blocked": LiveEventStatus.BLOCKED,
-            "unknown": LiveEventStatus.UNKNOWN,
-            "unavailable": LiveEventStatus.UNKNOWN,
-        }.get(str(normalized["status"]), LiveEventStatus.UNKNOWN)
-        store.append_event(
-            run_id,
-            event_id=f"{run_id}:cad-test:{case_id}",
-            event_type="cad_test_finished",
-            status=status,
-            payload={
-                "case_id": case_id,
-                "status": normalized["status"],
-                "reason": normalized["reason"],
-            },
+            expected_dataset_hash=(
+                None if result.get("status") == "blocked" and result.get("dataset_hash") is None
+                else str(source.get("dataset_hash") or "") or None
+            ),
+            return_receipt=return_receipt,
         )
     except Exception as exc:
         logger.warning("live evaluation CADTest bundle recording failed: %s", type(exc).__name__)
         raise
-    return run_id
+    return receipt if return_receipt else run_id
 
 
 def attach_cad_test_observation(
@@ -1032,8 +961,6 @@ def attach_cad_test_observation(
     run_id = ensure_live_session(payload, root=root)
     if run_id is None:
         return None
-    workflow_id = _workflow_id(payload) or ""
-    candidate_revision_id = str(payload.get("candidate_revision_id") or "")
     store = FileEvaluationStore(root or default_report_root())
     try:
         source = _cad_test_source_identity(store, run_id)
@@ -1045,40 +972,14 @@ def attach_cad_test_observation(
                 "case_id": result.get("case_id"),
                 "expected_worker_build_id": result.get("expected_worker_build_id"),
                 "worker_build_id": result.get("worker_build_id"),
+                "evaluator_build_id": result.get("evaluator_build_id"),
                 "status": status if status in ("blocked", "error") else "blocked",
                 "reason": (
                     result.get("reason") if status in ("blocked", "error")
                     else "cad_test_trusted_scorer_required"
                 ),
             }
-        normalized = normalize_cad_test_result(
-            result,
-            expected_workflow_id=workflow_id,
-            expected_candidate_revision_id=(candidate_revision_id or None),
-        )
         store.attach_cad_test_result(run_id, result)
-        status = {
-            "passed": LiveEventStatus.PASS,
-            "failed": LiveEventStatus.FAIL,
-            "error": LiveEventStatus.ERROR,
-            "blocked": LiveEventStatus.BLOCKED,
-            "unknown": LiveEventStatus.UNKNOWN,
-            "unavailable": LiveEventStatus.UNKNOWN,
-            "not_applicable": LiveEventStatus.SKIPPED,
-        }.get(str(normalized["status"]), LiveEventStatus.UNKNOWN)
-        case = result.get("case_id")
-        event_case = str(case) if case else "not-applicable"
-        store.append_event(
-            run_id,
-            event_id=f"{run_id}:cad-test:{event_case}",
-            event_type="cad_test_finished",
-            status=status,
-            payload={
-                "case_id": case,
-                "status": normalized["status"],
-                "reason": normalized["reason"],
-            },
-        )
     except Exception as exc:
         logger.warning("live evaluation CADTest observation recording failed: %s", type(exc).__name__)
         raise
