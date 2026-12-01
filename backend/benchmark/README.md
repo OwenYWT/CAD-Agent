@@ -52,12 +52,13 @@ python -m benchmark.eval --n 3 --no-rag
 
 人工复核：每次运行保存 4 视角渲染图于 `reports/<run_id>/renders/<case>_run<n>/`，自动指标抓不到的「尺寸对但形状错」靠看图兜底。
 
-> 已知口径差异：复杂件走 multi-step 路径时只填 `validation` 不填 `inspect_report`（见 `multi_step.py`），所以这些 case 的 `verdict_pass` 恒为 False，但 `printable`/`passed` 仍从 `validation` 正确取到。读 `verdict_pass_rate` 时按 `by_path` 分组看，别把 multi-step 的低 verdict 误读为质量差。
+> 已知口径差异：复杂件走 multi-step 路径时只填 `validation` 不填 `inspect_report`（见 `multi_step.py`），所以这些 case 的 `verdict_pass` 可能不可用，但 `printable`/`passed` 仍从 `validation` 正确取到。读 `verdict_pass_rate` 时按 `by_path` 分组看；`unavailable` 表示没有权威字段，不等于失败。
 
 ## 怎么读 compare 结果
 
 - **pass@1**：单次成功率（日常主看）。delta 超过基线 std 才标 `*significant*`，否则是 LLM 噪声。
 - **pass@k**：k 次里≥1 次过（能力上限）。**pass^k**：k 次全过（稳定性）。
+- `overall.pass_metric_coverage` reports scored cases/runs against all cases/runs. Pass rates remain calculated only from scored samples; check coverage before interpreting a rate as representative of the full batch.
 - **逐 case 清单**：`FIXED` / `BROKE` / `hard regressions`（曾 100% 过现在不过）。这是最有价值的——抓 prompt 改动的副作用。
 - 退出码：净回归（broke > fixed）或任何 hard regression → 非零，可作 gate。
 
@@ -157,6 +158,94 @@ enters durable admission, then links each row to the corresponding
 `benchmark/reports/live/live_<workflow-id>.json` report. A missing or unfinished
 live report is recorded as a failed benchmark row and cannot become a pass.
 
+The built-in cases in `benchmark.eval --live-observe` report business delivery
+only (`evaluation_scope=delivery_only`); they are not CADTest cases. The CLI
+reads live reports from the same `CAD_EVALUATION_REPORT_ROOT` as the API and
+Worker. Use the CADTest batch command below for independent scoring.
+
+## CADTest batch evaluation
+
+The batch entry point is part of CAD-Agent and does not call the external
+project's `run.py`. The dataset is read-only input data; all scoring code,
+native delivery checks, batch aggregation, and live-report integration are in
+this repository.
+
+Set `CAD_TEST_REQUIRED=true`, `TEMPORAL_WORKER_BUILD_ID`, and
+`CAD_TEST_DATASET_ROOT` in both the CLI and evaluator Worker environments.
+The build ID must be the same immutable deployment revision in both processes;
+Temporal Workers use build-ID versioning and scoring rejects missing or
+mismatched Worker identity before invoking the scorer. In Docker Compose, set
+`CAD_TEST_DATASET_HOST_ROOT` in the repository-root `.env` to the host dataset
+directory; the Worker mounts it read-only at `/app/cad-test-dataset`. A required
+evaluator Worker fails startup if the dataset, scorer image, FreeCAD runtime, or
+build ID is unavailable. Ordinary Workers keep `CAD_TEST_REQUIRED=false` and do
+not require CADTest assets. If using a custom report directory, set
+`CAD_EVALUATION_REPORT_ROOT` for the CLI, Worker, and API to the same shared
+directory. `CAD_TEST_OUTPUT_ROOT` only changes the scorer's working directory,
+not the live report store. `live` path flags assert the configured paths; they
+cannot configure a separately running Worker. A missing shared report or a
+Worker dataset whose hash differs from the admitted dataset cannot pass.
+
+The sealed candidate becomes available before independent CADTest scoring
+finishes. Strict batch runs wait separately for the scoring result; if the
+scoring wait expires, the row retains the business report but does not pass.
+
+```powershell
+$env:CAD_TEST_DATASET_ROOT = 'D:\project\projectcad\CAD_test'
+$env:CAD_TEST_REQUIRED = 'true'
+$env:TEMPORAL_WORKER_BUILD_ID = '20ea31b5d0d5faf766be2b178c33c374e7559154'
+# For Docker Compose, set the same host path in the repository-root .env:
+# CAD_TEST_DATASET_HOST_ROOT=D:\project\projectcad\CAD_test
+
+python -m benchmark.cad_test_batch dataset-check
+
+python -m benchmark.cad_test_batch live `
+  --cases ctb-00000007,ctb-00001411 `
+  --repeat 1 `
+  --evaluation-timeout-seconds 420 `
+  --document-id <benchmark-document-uuid>
+```
+
+The live batch preflights the dataset, scorer image, report-root write access,
+and FreeCAD native-delivery runtime before submitting any model. Its generation
+timeout and independent CADTest evaluation timeout are separate; unavailable
+or pending scores are excluded from model-verdict pass-rate denominators.
+
+The live batch report is written under
+`backend/benchmark/reports/cad_test/<run-id>/report.json`. Each case includes
+the CADTest checks, native delivery facts, the live workflow report path, and
+the process evaluation block containing activity count, CAD operation count,
+repair count, retries, failures, geometry/DFM/visual statuses, lifecycle
+status, and measured duration. The batch summary aggregates those process
+metrics in addition to pass rates. The same directory also contains
+`report.html`, a developer-only static readable view of the JSON report. It
+shows the final CADTest gate separately from Live process metrics and expands
+each case to show stage durations, tool calls, timeline events, and failure
+evidence. It does not run another scorer or infer missing values.
+
+For an already downloaded STEP artifact, score it without submitting a new
+workflow:
+
+```powershell
+python -m benchmark.cad_test_batch score `
+  --dataset-root 'D:\project\projectcad\CAD_test' `
+  --case ctb-00000007 `
+  --step .\result.step `
+  --out .\reports\cad_test\manual-ctb-00000007
+```
+
+`CAD_TEST_ROOT` remains accepted as a compatibility alias for the dataset
+root. It no longer selects a scorer script or imports code from that path.
+
+For a case with `path: "2d"` in the validated manifest, its `file_hashes` must
+include `data/cases/<id>/reference.dxf` and `data/cases/<id>/checks.json`.
+The reference drawing is independent of the submission. `checks.json` is
+`{"schema_version":"cad-test-dxf-checks.v1","tolerance_mm":0.01}` (choose the
+case's own positive tolerance). Both drawings must use millimeters. The scorer
+compares planar lines, circles, arcs and lightweight polylines by type, count,
+size, position and polyline connectivity/closure. Unsupported representations
+or missing truth cannot pass. The existing 3D dataset needs no conversion.
+
 For compatibility with existing scripts, the old explicit workspace form is
 still accepted:
 
@@ -175,3 +264,82 @@ Live cases are serialized because one benchmark workspace has one expected
 branch head. The existing direct `benchmark.eval` path remains the default, and
 `benchmark.cad_eval` remains available for compatibility fixtures and existing
 reports.
+
+### Semantic approval and report compatibility
+
+STEP scoring requires `case.json.semantic_review.schema_version` to be
+`cad-test-semantic-review.v2`. In addition to the reviewer, review ID, mode and
+the exact prompt/reference/checks SHA-256 values, the approval must contain
+`case_id` and the reviewed numeric `linear_scale_mm_per_source_unit`. Both must
+match the case metadata. For example, an approval for case `cube-20mm` with
+checks expressed in source units of 10 mm includes:
+
+```json
+{
+  "schema_version": "cad-test-semantic-review.v2",
+  "case_id": "cube-20mm",
+  "linear_scale_mm_per_source_unit": 10
+}
+```
+
+This fragment is not an approval on its own. A reviewer must verify the physical
+dimensions, source-unit checks, reference and prompt together before recording
+an approved review. V1 approvals are deliberately blocked, not automatically
+upgraded. Changing a valid scale also invalidates an existing V2 approval.
+After a reviewed dataset change, rebuild its case/manifest hashes using the
+dataset's publication process and use the same dataset in the CLI and Worker.
+Synthetic approvals are test fixtures, not human-reviewed benchmark truth.
+When `test_only` is present it must be the JSON boolean `false`; `true`, `null`,
+numbers, strings, and other types are blocked. Existing V2 reviews without this
+field remain compatible. The `reviewer`, `review_note`, `source`, and `provenance`
+strings are also checked for explicit test declarations, such as `test only`,
+`test-only`, `synthetic pipeline`, `synthetic review`, `generated approval`, or
+`not human reviewed` (case insensitive, with spaces, underscores, or hyphens
+between words). A standalone mention of synthetic geometry does not block a review.
+These rules apply both before scoring and when reading historical score evidence.
+Removing `test_only` does not override a remaining test declaration. This validation
+does not authenticate the reviewer; published approvals still require a trusted
+dataset review process. Contract fixtures in automated tests simulate the approved
+format and do not approve any benchmark dataset.
+
+Current HTML and model metrics require current scoring evidence even when a
+historical report omitted source metadata. Old reports remain readable but
+cannot contribute trusted passes without rescoring. CADTest submission/worker errors
+are unscored (`model_verdict: null`), not model failures; accuracy is unavailable
+when no attempts were scored. Final delivery success remains a separate gate.
+
+This model-accuracy rule applies to rows identified by `evaluation_scope: cad_test`
+or a `cad_test` evidence field. Ordinary benchmark execution failures and product
+deadline timeouts remain failed attempts in `pass@1` and `pass^k`; one success and
+one timeout therefore produce 50% `pass@1`, not 100%.
+
+Process metrics use per-metric measured samples. An unavailable, partial, unknown,
+or missing geometry/DFM/visual status is excluded from that metric's pass-rate
+denominator and remains visible in its coverage count. Explicit measured failures
+remain in the denominator. Numeric process means use finite non-negative measured
+values, preserve measured zero, and report `null` when no value was measured.
+Batch summaries carry `cad-agent-process-metrics.v2` statistics and combine raw
+measured sums and counts, so a case with no process measurement cannot lower the
+average of cases that were measured.
+
+The batch waits past provisional blocked/error attachments until an actual
+score, a score conflict, or the configured evaluation deadline. A deadline
+snapshot is not a promise that a later Worker result cannot arrive. Increasing
+the deadline or rerunning evaluation does not silently rewrite old snapshots.
+
+The scoring runner resolves image tags to immutable local image IDs before
+execution. STEP and native-delivery checks use the same pinned ID, and DXF
+records it too. Equivalent tag/ID spellings no longer create score conflicts;
+different actual images remain distinct. Image resolution failures stay
+evaluation errors rather than producing scores.
+
+Historical scores without a full immutable `sha256:<64 lowercase hex>` scorer
+image ID remain in the audit history, but do not contribute to current model
+metrics or participate in score-conflict comparisons. Tags are never resolved
+retroactively to invent the image used by an old attempt. Rescoring the sealed
+candidate produces current evidence and can replace that legacy projection.
+Replaying an already recorded current attempt also rebuilds the projection, so
+an old conflict caused only by incomplete image provenance can recover without
+duplicating score history. Conflicts between complete current scores remain
+blocked, including on replay; Worker deduplication and batch waiting use the
+same completion rule.

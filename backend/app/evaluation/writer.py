@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any, Mapping
+from uuid import uuid4
 
 from .human_report import render_human_report
 from .session import EvaluationSession
@@ -25,7 +26,7 @@ def markdown_path_for_json(target: Path) -> Path:
 
 def _atomic_write(target: Path, encoded: str) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.{uuid4().hex}.tmp")
     try:
         with temporary.open("w", encoding="utf-8", newline="\n") as stream:
             stream.write(encoded)

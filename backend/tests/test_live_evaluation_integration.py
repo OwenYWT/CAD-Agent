@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,9 +22,9 @@ async def test_model_operation_observer_persists_measured_duration_in_report(
     clock = iter((30.0, 30.75))
     monkeypatch.setattr(integration_module, "default_report_root", lambda: tmp_path)
     monkeypatch.setattr(
-        integration_module.time,
-        "perf_counter",
-        lambda: next(clock),
+        integration_module,
+        "time",
+        SimpleNamespace(perf_counter=lambda: next(clock)),
     )
 
     async def operation(_payload):

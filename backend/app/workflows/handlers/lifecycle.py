@@ -121,12 +121,14 @@ async def record_failure(payload: dict[str, Any]) -> dict[str, Any]:
                 error_code=error_code,
                 error_message=message,
             )
-        elif status not in {
+        elif status in {
             WorkflowStatus.FAILED,
             WorkflowStatus.CANCELLED,
             WorkflowStatus.TIMED_OUT,
             WorkflowStatus.SUCCEEDED,
         }:
+            return {"status": status.value, "replayed": True}
+        else:
             raise ApplicationError(
                 f"workflow cannot fail in {status.value}",
                 type="workflow_state_conflict",

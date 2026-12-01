@@ -13,6 +13,17 @@ mkdir -p "$report"
 "${CAD_CI_PYTHON:-python}" "$root/backend/tests/e2e/machined_feature_contract.py" --fixtures "$report/machined-features.json"
 "${CAD_CI_PYTHON:-python}" "$root/backend/tests/e2e/rectangular_assembly_fixture.py" "$report/rectangular-assembly.json"
 common=("$runtime" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,mode=1777,size=2g --tmpfs /sandbox/input:rw,mode=777 --tmpfs /sandbox/output:rw,mode=777 -v "$root/backend/tests/e2e:/tests:ro" -v "$report/scoped-repair.json:/sandbox/input/scoped-repair.json:ro" -v "$report/parameter-dependency.json:/sandbox/input/parameter-dependency.json:ro")
+mkdir -p "$report/cad-test-semantics"
+chmod 777 "$report/cad-test-semantics"
+invocation=("$runtime" run --rm --network none --read-only --memory 2g --cpus 1 --pids-limit 256
+  --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,mode=1777,size=1g
+  -v "$report/cad-test-semantics:/out" -v "$root/backend/benchmark/cad_test_engine:/code:ro"
+  -v "$root/backend/tests/cad_test_semantic_controls.py:/controls.py:ro"
+  --entrypoint python "$image" /controls.py)
+"${invocation[@]}" > "$report/cad-test-semantics.log" 2>&1
+grep -Fx 'CAD_TEST_SEMANTIC_CONTROLS=13' "$report/cad-test-semantics.log"
+if grep -Fq 'Traceback (most recent call last)' "$report/cad-test-semantics.log"; then exit 1; fi
+"${CAD_CI_PYTHON:-python}" "$root/scripts/ci/step_metadata.py" "$report" cad-test-semantics "${invocation[@]}"
 for script in freecad_bom_geometry_contract freecad_cut_diagnostics_contract freecad_scoped_repair_contract freecad_profile_replan_contract freecad_constraint_diagnostics freecad_constraint_failure_snapshot freecad_constraint_profile_contract freecad_constraint_parameter_contract freecad_parameter_dependencies_contract freecad_native_reference_contract freecad_product_acceptance_contract freecad_step_import_contract freecad_reference_fixture chamfer_scope_geometry freecad_coordinate_contract freecad_profile_contract freecad_curve_profile_contract freecad_hole_cut_contract freecad_loft_contract freecad_sweep_contract freecad_revolve_contract freecad_pattern_contract freecad_tangency_contract freecad_repair_replay_contract freecad_api_contract freecad_tool_replay_contract freecad_checkpoint_replay_contract; do
   retention=()
   if [[ "$script" == freecad_parameter_dependencies_contract ]]; then
@@ -45,6 +56,18 @@ for script in freecad_bom_geometry_contract freecad_cut_diagnostics_contract fre
   "${CAD_CI_PYTHON:-python}" "$root/scripts/ci/step_metadata.py" "$report" "$script" \
     "${invocation[@]}"
 done
+mkdir -p "$report/cad-test-delivery"
+chmod 777 "$report/cad-test-delivery"
+invocation=("$runtime" run --rm --network none --read-only --memory 2g --cpus 1 --pids-limit 256
+  --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,mode=1777,size=1g
+  -v "$report/cad-test-delivery:/out" -v "$report/cad-test-delivery:/input:ro"
+  -v "$root/backend/benchmark/cad_test_engine:/code:ro"
+  -v "$root/backend/tests/cad_test_native_controls.py:/controls.py:ro"
+  --entrypoint /opt/freecad/bin/FreeCADCmd "$image" -c "exec(compile(open('/controls.py').read(), '/controls.py', 'exec'))")
+"${invocation[@]}" > "$report/cad-test-delivery.log" 2>&1
+grep -Fx 'CAD_TEST_NATIVE_CONTROLS=13' "$report/cad-test-delivery.log"
+if grep -Fq 'Traceback (most recent call last)' "$report/cad-test-delivery.log"; then exit 1; fi
+"${CAD_CI_PYTHON:-python}" "$root/scripts/ci/step_metadata.py" "$report" cad-test-delivery "${invocation[@]}"
 invocation=("${CAD_CI_PYTHON:-python}" -m benchmark.native_oracle run --output "$report/native-oracle" --seeds 32)
 "${invocation[@]}" > "$report/native-oracle.log" 2>&1
 grep -F 'CAD_NATIVE_ORACLE=' "$report/native-oracle.log"

@@ -25,6 +25,7 @@ only an explicit `False` does. So composites use `x is not False`.
 """
 from __future__ import annotations
 
+import math
 import re
 
 # Feature names (the part before ':' in a plan.features string) that denote a hole.
@@ -209,10 +210,10 @@ def extract_metrics(response, case: dict, wall_time_ms: int | None = None) -> di
 
     if response is None:
         return {
-            "executed": False, "verdict": None, "verdict_pass": False,
+            "executed": False, "verdict": None, "verdict_pass": None,
             "watertight": None, "printable": None,
             "dim_match": None, "part_type_match": None, "feature_match": None,
-            "dfm_score": None, "attempts": 0, "one_shot": False,
+            "dfm_score": None, "attempts": 0, "one_shot": None,
             "exec_time_ms": 0, "wall_time_ms": wall_time_ms or 0,
             "error": "pipeline raised / None response", "passed": False,
             "evidence": {
@@ -228,7 +229,7 @@ def extract_metrics(response, case: dict, wall_time_ms: int | None = None) -> di
     executed = bool(getattr(response, "success", False))
     insp = _get_inspect(response)
     verdict = getattr(insp, "verdict", None) if insp is not None else None
-    verdict_pass = verdict == "pass"
+    verdict_pass = verdict == "pass" if verdict is not None else None
 
     watertight = _watertight(response)
     printable = _printable(response)
@@ -256,7 +257,7 @@ def extract_metrics(response, case: dict, wall_time_ms: int | None = None) -> di
 
     # --- process ---
     attempts = int(getattr(response, "attempts", 0) or 0)
-    one_shot = executed and attempts == 1
+    one_shot = executed and attempts == 1 if attempts > 0 else None
     exec_time_ms = int(getattr(response, "execution_time_ms", 0) or 0)
     err = getattr(response, "error", None)
     error = None if err is None else str(err)
@@ -338,10 +339,166 @@ def _std(xs: list[float]) -> float:
     return (sum((x - m) ** 2 for x in xs) / (len(xs) - 1)) ** 0.5
 
 
-def _rate_stats(bool_runs: list[bool]) -> dict:
-    """mean/std of a boolean metric across runs (treating True=1)."""
-    xs = [1.0 if b else 0.0 for b in bool_runs]
-    return {"mean": round(_mean(xs), 4), "std": round(_std(xs), 4), "n": len(xs)}
+def _rate_stats(bool_runs: list[bool | None]) -> dict:
+    """Aggregate a nullable boolean metric without treating missing as false."""
+    values = [value for value in bool_runs if isinstance(value, bool)]
+    xs = [1.0 if value else 0.0 for value in values]
+    return {
+        "mean": round(_mean(xs), 4) if xs else None,
+        "std": round(_std(xs), 4) if xs else None,
+        "n": len(xs),
+        "total": len(bool_runs),
+    }
+
+
+def _status_counts(values: list[str], expected: tuple[str, ...]) -> dict:
+    counts = {status: 0 for status in expected}
+    for value in values:
+        counts[value] = counts.get(value, 0) + 1
+    counts["total"] = len(values)
+    return counts
+
+
+def _final_gate_status(row: dict) -> str:
+    from benchmark.cad_test_gate import cad_test_delivery_passed, current_model_verdict
+
+    if row.get("evaluation_scope") == "cad_test" or "cad_test" in row:
+        if current_model_verdict(row) is None and row.get("passed") is True:
+            return "unavailable"
+        if row.get("passed") is True and not cad_test_delivery_passed(row):
+            return "failed"
+    if row.get("passed") is True:
+        return "passed"
+    evaluation_status = row.get("evaluation_status")
+    if evaluation_status in {"pending", "blocked", "unavailable"}:
+        return evaluation_status
+    if row.get("executed") is True:
+        return "failed"
+    if row.get("executed") is False:
+        return "blocked"
+    return "unavailable"
+
+
+def _cad_test_status(row: dict) -> str:
+    from benchmark.cad_test_gate import current_model_verdict
+
+    cad_test = row.get("cad_test")
+    if not isinstance(cad_test, dict):
+        return "unavailable"
+    status = str(cad_test.get("status") or "").casefold()
+    if status in {"passed", "pass", "succeeded", "failed", "fail"} and current_model_verdict(row) is None:
+        return "unavailable"
+    if status in {"passed", "pass", "succeeded"}:
+        return "passed"
+    if status in {"failed", "fail"}:
+        return "failed"
+    if status == "blocked":
+        return "blocked"
+    if status in {"error", "unknown", "unavailable"}:
+        return "unavailable"
+    if status in {"not_applicable", "not applicable", "skipped"}:
+        return "not_applicable"
+    return "unavailable"
+
+
+def _process_status(row: dict) -> str:
+    process = row.get("process_evaluation")
+    if not isinstance(process, dict):
+        return "unavailable"
+    status = str(process.get("status") or "").casefold()
+    if status in {"measured", "partial", "unavailable"}:
+        return status
+    return "unavailable"
+
+
+def _optional_metric(row: dict, key: str) -> bool | None:
+    value = row.get(key)
+    if not isinstance(value, bool):
+        return None
+    if key == "verdict_pass" and row.get("verdict") is None:
+        return None
+    if key == "one_shot" and int(row.get("attempts") or 0) <= 0:
+        return None
+    return value
+
+
+_PROCESS_VERSION = "cad-agent-process-metrics.v2"
+_PROCESS_MEANS = {
+    "avg_workflow_activity_count": "workflow_activity_count",
+    "avg_cad_operation_count": "cad_operation_count",
+    "avg_repair_count": "repair_count",
+    "avg_retry_call_count": "retry_call_count",
+    "avg_failed_call_count": "failed_call_count",
+    "avg_total_call_count": "total_call_count",
+    "avg_activity_duration_ms": "activity_duration_ms",
+    "avg_total_duration_ms": "total_duration_ms",
+}
+_PROCESS_RATES = {
+    "geometry_pass_rate": "geometry_status",
+    "dfm_pass_rate": "dfm_status",
+    "visual_pass_rate": "visual_status",
+}
+
+
+def process_metric_value(process: dict, key: str) -> float | None:
+    if process.get("status") not in {"measured", "partial"}:
+        return None
+    value = process.get(key)
+    if key in _PROCESS_RATES.values():
+        return float(value == "passed") if value in ("passed", "failed") else None
+    if key == "activity_duration_ms" and process.get("duration_status") != "measured":
+        return None
+    if key == "total_duration_ms" and process.get("total_duration_status") not in {None, "measured"}:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) and value >= 0 else None
+
+
+def _process_from_stats(stats: dict) -> dict:
+    return {
+        "schema_version": _PROCESS_VERSION,
+        "aggregation": "measured_run_micro_average",
+        **{key: round(item["sum"] / item["n"], 4) if item["n"] else None
+           for key, item in stats.items()},
+        "metric_stats": stats,
+    }
+
+
+def aggregate_process(runs: list[dict]) -> dict:
+    processes = [run.get("process_evaluation") if isinstance(run.get("process_evaluation"), dict) else {}
+                 for run in runs]
+    values = {key: [process_metric_value(process, field) for process in processes]
+              for key, field in {**_PROCESS_MEANS, **_PROCESS_RATES}.items()}
+    values.update(
+        measured_rate=[float(process.get("status") == "measured") for process in processes],
+        duration_measured_rate=[float(value is not None) for value in values["avg_activity_duration_ms"]],
+        repair_gain_measured_rate=[float(process.get("status") in {"measured", "partial"}
+                                         and process.get("repair_gain_status") == "measured")
+                                   for process in processes],
+    )
+    return _process_from_stats({key: {"sum": sum(value for value in samples if value is not None),
+                                      "n": sum(value is not None for value in samples), "total": len(runs)}
+                                for key, samples in values.items()})
+
+
+def _summarize_process(cases: list[dict]) -> dict:
+    totals = aggregate_process([])["metric_stats"]
+    for case in cases:
+        if isinstance(case.get("runs"), list):
+            process = aggregate_process(case["runs"])
+        else:
+            process = case["agg"].get("process_evaluation") or {}
+        stats = process.get("metric_stats", {}) if process.get("schema_version") == _PROCESS_VERSION else {}
+        for key, total in totals.items():
+            item = stats.get(key)
+            if isinstance(item, dict):
+                total["sum"] += item["sum"]
+                total["n"] += item["n"]
+                total["total"] += item["total"]
+            else:
+                total["total"] += case["agg"].get("n_runs", 0)
+    return _process_from_stats(totals)
 
 
 def aggregate_case(runs: list[dict]) -> dict:
@@ -351,19 +508,78 @@ def aggregate_case(runs: list[dict]) -> dict:
     pass@k = 1 if ANY run passed   (capability ceiling)
     pass^k = 1 if ALL runs passed  (stability)
     """
-    passed = [r["passed"] for r in runs]
+    from benchmark.cad_test_gate import current_model_verdict
+
+    model_verdicts = [
+        (None if row.get("executed") is False else current_model_verdict(row))
+        if row.get("evaluation_scope") == "cad_test" or "cad_test" in row
+        else row.get("passed")
+        for row in runs
+    ]
+    evaluation_statuses = [
+        "unavailable" if row.get("executed") is False or (
+            row.get("evaluation_status") == "scored" and verdict is None
+        ) else str(row.get("evaluation_status") or "unavailable")
+        for row, verdict in zip(runs, model_verdicts)
+    ]
+    scored_verdicts = [value for value in model_verdicts if isinstance(value, bool)]
+    pass_at_k = any(scored_verdicts) if scored_verdicts else None
+    pass_stability = all(scored_verdicts) if scored_verdicts else None
+    process_evaluation = aggregate_process(runs)
+
     return {
         "n_runs": len(runs),
-        "pass@1": _rate_stats(passed),
-        "pass@k": any(passed),
-        "pass^k": all(passed) if passed else False,
-        "verdict_pass_rate": _rate_stats([r["verdict_pass"] for r in runs]),
-        "printable_rate": _rate_stats([r["printable"] is True for r in runs]),
-        "watertight_rate": _rate_stats([r["watertight"] is True for r in runs]),
-        "one_shot_rate": _rate_stats([r["one_shot"] for r in runs]),
-        "dim_match_rate": _rate_stats([r["dim_match"] is True for r in runs]),
-        "avg_attempts": round(_mean([r["attempts"] for r in runs]), 2),
+        "pass@1": _rate_stats(model_verdicts),
+        "pass@k": pass_at_k,
+        "pass^k": pass_stability,
+        "verdict_pass_rate": _rate_stats(
+            [_optional_metric(r, "verdict_pass") for r in runs]
+        ),
+        "printable_rate": _rate_stats(
+            [_optional_metric(r, "printable") for r in runs]
+        ),
+        "watertight_rate": _rate_stats(
+            [_optional_metric(r, "watertight") for r in runs]
+        ),
+        "one_shot_rate": _rate_stats(
+            [_optional_metric(r, "one_shot") for r in runs]
+        ),
+        "dim_match_rate": _rate_stats(
+            [_optional_metric(r, "dim_match") for r in runs]
+        ),
+        "avg_attempts": round(_mean([r.get("attempts", 0) for r in runs]), 2),
         "avg_wall_ms": round(_mean([r["wall_time_ms"] for r in runs])),
+        "final_gate_status": _status_counts(
+            [_final_gate_status(r) for r in runs],
+            ("passed", "failed", "blocked", "unavailable", "pending", "not_applicable"),
+        ),
+        "model_verdict_status": _status_counts(
+            ["passed" if value is True else "failed" if value is False else "unavailable" for value in model_verdicts],
+            ("passed", "failed", "unavailable"),
+        ),
+        "evaluation_status": _status_counts(
+            evaluation_statuses,
+            ("scored", "pending", "blocked", "unavailable", "not_required"),
+        ),
+        "delivery_status": _status_counts(
+            [str(r.get("delivery_status") or "unavailable") for r in runs],
+            ("passed", "failed", "error", "unavailable", "not_applicable"),
+        ),
+        "candidate_counts": {
+            "generated": sum(r.get("executed") is True for r in runs),
+            "scored": sum(isinstance(value, bool) for value in model_verdicts),
+            "terminal_scored": sum(status == "scored" for status in evaluation_statuses),
+            "blocked_or_unavailable": sum(status in {"blocked", "unavailable"} for status in evaluation_statuses),
+        },
+        "cad_test_status": _status_counts(
+            [_cad_test_status(r) for r in runs],
+            ("passed", "failed", "blocked", "unavailable", "not_applicable"),
+        ),
+        "process_evaluation_status": _status_counts(
+            [_process_status(r) for r in runs],
+            ("measured", "partial", "unavailable"),
+        ),
+        "process_evaluation": process_evaluation,
     }
 
 
@@ -372,29 +588,84 @@ def aggregate_summary(cases: list[dict]) -> dict:
     runs:[...], agg:{...}} entries. Produces overall + per-difficulty + per-path."""
     def _collect(entries: list[dict]) -> dict:
         # pass@1: mean over cases of each case's pass@1 mean
-        p1 = [c["agg"]["pass@1"]["mean"] for c in entries]
-        vp = [c["agg"]["verdict_pass_rate"]["mean"] for c in entries]
-        pr = [c["agg"]["printable_rate"]["mean"] for c in entries]
-        os_ = [c["agg"]["one_shot_rate"]["mean"] for c in entries]
-        passk = [1.0 if c["agg"]["pass@k"] else 0.0 for c in entries]
-        passhat = [1.0 if c["agg"]["pass^k"] else 0.0 for c in entries]
+        p1 = [c["agg"]["pass@1"]["mean"] for c in entries if c["agg"]["pass@1"]["mean"] is not None]
+        passk = [float(c["agg"]["pass@k"]) for c in entries if c["agg"]["pass@k"] is not None]
+        passhat = [float(c["agg"]["pass^k"]) for c in entries if c["agg"]["pass^k"] is not None]
         wall = [c["agg"]["avg_wall_ms"] for c in entries]
+        scored_runs = sum(
+            int(c["agg"].get("candidate_counts", {}).get("scored", 0))
+            for c in entries
+        )
+        total_runs = sum(int(c["agg"].get("n_runs", 0)) for c in entries)
+        scored_cases = sum(
+            int(c["agg"].get("candidate_counts", {}).get("scored", 0)) > 0
+            for c in entries
+        )
+
+        def _rate_summary(key: str) -> dict:
+            values = [
+                c["agg"][key]["mean"]
+                for c in entries
+                if c["agg"][key]["mean"] is not None
+            ]
+            return {
+                "mean": round(_mean(values), 4) if values else None,
+                "std": round(_std(values), 4) if values else None,
+                "n": sum(c["agg"][key].get("n", 0) for c in entries),
+                "total": sum(c["agg"][key].get("total", 0) for c in entries),
+            }
+
+        def _merge_status(key: str) -> dict:
+            merged: dict[str, int] = {}
+            for case in entries:
+                for status, count in case["agg"].get(key, {}).items():
+                    if status != "total":
+                        merged[status] = merged.get(status, 0) + int(count)
+            merged["total"] = sum(
+                int(case["agg"].get(key, {}).get("total", 0)) for case in entries
+            )
+            return merged
+
         return {
             "n_cases": len(entries),
-            "pass@1": {"mean": round(_mean(p1), 4), "std": round(_std(p1), 4)},
-            "pass@k": round(_mean(passk), 4),
-            "pass^k": round(_mean(passhat), 4),
-            "verdict_pass_rate": {"mean": round(_mean(vp), 4), "std": round(_std(vp), 4)},
-            "printable_rate": {"mean": round(_mean(pr), 4), "std": round(_std(pr), 4)},
-            "one_shot_rate": {"mean": round(_mean(os_), 4), "std": round(_std(os_), 4)},
+            "pass@1": {"mean": round(_mean(p1), 4) if p1 else None, "std": round(_std(p1), 4) if p1 else None},
+            "pass@k": round(_mean(passk), 4) if passk else None,
+            "pass^k": round(_mean(passhat), 4) if passhat else None,
+            "pass_metric_coverage": {
+                "scored_cases": scored_cases,
+                "total_cases": len(entries),
+                "case_coverage": scored_cases / len(entries) if entries else 0.0,
+                "scored_runs": scored_runs,
+                "total_runs": total_runs,
+                "run_coverage": scored_runs / total_runs if total_runs else 0.0,
+            },
+            "verdict_pass_rate": _rate_summary("verdict_pass_rate"),
+            "printable_rate": _rate_summary("printable_rate"),
+            "one_shot_rate": _rate_summary("one_shot_rate"),
+            "final_gate_status": _merge_status("final_gate_status"),
+            "cad_test_status": _merge_status("cad_test_status"),
+            "model_verdict_status": _merge_status("model_verdict_status"),
+            "evaluation_status": _merge_status("evaluation_status"),
+            "delivery_status": _merge_status("delivery_status"),
+            "candidate_counts": {
+                key: sum(int(c["agg"].get("candidate_counts", {}).get(key, 0)) for c in entries)
+                for key in ("generated", "scored", "terminal_scored", "blocked_or_unavailable")
+            },
+            "process_evaluation_status": _merge_status("process_evaluation_status"),
             "avg_wall_ms": round(_mean(wall)),
+            "process_evaluation": _summarize_process(entries),
         }
 
     summary = {"overall": _collect(cases)}
 
     by_diff = {}
-    for diff in ("simple", "moderate", "complex"):
-        entries = [c for c in cases if c.get("difficulty") == diff]
+    difficulties = sorted(
+        {str(case.get("difficulty") or "unknown") for case in cases}
+    )
+    for diff in difficulties:
+        entries = [
+            c for c in cases if str(c.get("difficulty") or "unknown") == diff
+        ]
         if entries:
             by_diff[diff] = _collect(entries)
     summary["by_difficulty"] = by_diff
