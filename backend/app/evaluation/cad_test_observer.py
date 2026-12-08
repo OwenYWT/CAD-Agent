@@ -7,7 +7,6 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 import subprocess
 import tempfile
 from datetime import timedelta
@@ -151,18 +150,19 @@ def validate_cad_test_worker_config(
         raise RuntimeError("CAD_EVALUATION_REPORT_ROOT is not writable by the Worker") from exc
 
     if verify_runtime:
-        podman = shutil.which("podman")
-        if podman is None:
-            raise RuntimeError("Podman is required for CADTest and native delivery checks")
+        try:
+            runtime = config.resolved_container_runtime()
+        except (OSError, RuntimeError) as exc:
+            raise RuntimeError("Configured Docker/Podman runtime is unavailable for CADTest") from exc
         image = config.resolved_image()
         try:
             present = subprocess.run(
-                [podman, "image", "exists", image], capture_output=True, timeout=15, check=False,
+                [runtime, "image", "inspect", image], capture_output=True, timeout=15, check=False,
             )
             if present.returncode != 0:
                 raise RuntimeError(f"CADTest runtime image is unavailable: {image}")
             native = subprocess.run(
-                [podman, "run", "--rm", "--network", "none", "--entrypoint",
+                [runtime, "run", "--rm", "--network", "none", "--entrypoint",
                  "/opt/freecad/bin/FreeCADCmd", image, "--version"],
                 capture_output=True, timeout=30, check=False,
             )

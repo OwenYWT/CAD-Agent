@@ -189,9 +189,33 @@ def _verified_dxf_dataset(root, *, bind_truth):
     return manifest["dataset_hash"]
 
 
+def test_dataset_validation_rejects_unbound_2d_truth(tmp_path):
+    from benchmark.cad_test_engine.dataset import load_dataset
+
+    dataset_root = tmp_path / "dataset"
+    _verified_dxf_dataset(dataset_root, bind_truth=False)
+
+    with pytest.raises(ValueError, match="2D reference truth is not bound to dataset"):
+        load_dataset(dataset_root)
+
+
+def test_native_semantic_ci_gate_matches_37_control_records():
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "ci" / "native_contracts.sh"
+    assert "grep -Fx 'CAD_TEST_SEMANTIC_CONTROLS=37'" in script.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("bind_truth", [True, False])
-def test_dxf_runner_requires_manifest_bound_truth(tmp_path, monkeypatch, bind_truth):
+@pytest.mark.parametrize("runtime", ["docker", "podman"])
+def test_dxf_runner_requires_manifest_bound_truth(tmp_path, monkeypatch, bind_truth, runtime):
     monkeypatch.setenv("CAD_EVALUATION_MODE", "observe")
+    from app.config import settings
+    from app.evaluation import cad_test_runner
+
+    monkeypatch.setattr(settings, "sandbox_runtime", runtime)
+    monkeypatch.setattr(settings, "sandbox_command", runtime)
+    monkeypatch.setattr(cad_test_runner.shutil, "which", lambda name: name if name == runtime else None)
     dataset_root = tmp_path / "dataset"
     dataset_hash = _verified_dxf_dataset(dataset_root, bind_truth=bind_truth)
     artifact = tmp_path / "submission.dxf"
@@ -216,6 +240,7 @@ def test_dxf_runner_requires_manifest_bound_truth(tmp_path, monkeypatch, bind_tr
     )
     if bind_truth:
         assert invoked
+        assert invoked[0][0] == runtime
         assert result["status"] == "pass"
         assert result["dataset_hash"] == dataset_hash
         assert result["delivery_verified"] is True

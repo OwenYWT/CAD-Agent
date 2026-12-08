@@ -18,6 +18,7 @@ from benchmark.cad_tests.contracts import EvaluationRun
 _SAFE_PROVENANCE_KEYS = (
     "git_sha",
     "case_set_hash",
+    "dataset_hash",
     "model",
     "llm_provider",
     "temperature",

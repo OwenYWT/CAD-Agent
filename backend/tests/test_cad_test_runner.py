@@ -14,10 +14,20 @@ from app.evaluation.cad_test_runner import (
 )
 
 
+def test_podman_bind_mount_helper_name_remains_compatible(tmp_path):
+    from app.evaluation.cad_test_runner import _container_bind_mount, _podman_bind_mount
+
+    source = tmp_path / "source"
+    assert _podman_bind_mount(source, "/input", readonly=True) == _container_bind_mount(
+        source, "/input", readonly=True,
+    )
+
+
 def test_image_aliases_execute_and_record_one_immutable_identity(tmp_path, monkeypatch):
     from app.evaluation.cad_test_evidence import merge_cad_test_result
 
     monkeypatch.setenv("CAD_EVALUATION_MODE", "observe")
+    monkeypatch.setattr(CadTestRunnerConfig, "resolved_container_runtime", lambda self: "podman")
     artifact = tmp_path / "part.step"
     artifact.write_bytes(b"step")
     (tmp_path / "data" / "cases" / "case-1").mkdir(parents=True)
@@ -415,6 +425,7 @@ def test_native_delivery_check_rejects_artifacts_from_different_directories(tmp_
 
 
 def test_native_delivery_nonzero_exit_cannot_report_passed(tmp_path, monkeypatch):
+    monkeypatch.setattr(CadTestRunnerConfig, "resolved_container_runtime", lambda self: "podman")
     artifacts = {}
     for kind in ("step", "fcstd", "stl"):
         path = tmp_path / f"result.{kind}"
@@ -455,6 +466,7 @@ def test_native_delivery_nonzero_exit_cannot_report_passed(tmp_path, monkeypatch
 def test_internal_scorer_uses_mount_syntax_for_windows_host_paths(tmp_path, monkeypatch):
     from app.evaluation.cad_test_runner import _run_internal_scorer
 
+    monkeypatch.setattr(CadTestRunnerConfig, "resolved_container_runtime", lambda self: "podman")
     artifact = tmp_path / "result.step"
     case = tmp_path / "case"
     output = tmp_path / "output"

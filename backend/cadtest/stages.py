@@ -1,0 +1,81 @@
+"""Evaluate CADTest stages from one already completed candidate attempt."""
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from .requirements import evaluate as evaluate_s1, validate_contract as validate_s1_contract
+
+
+STAGES = tuple(f"S{index}" for index in range(1, 8))
+
+
+def _undetermined(stage: str, reason: str) -> dict[str, Any]:
+    return {
+        "stage": stage,
+        "status": "undetermined",
+        "verdict": None,
+        "reason": reason,
+        "release_eligible": False,
+    }
+
+
+def _not_implemented(stage: str) -> dict[str, Any]:
+    return {
+        "stage": stage,
+        "status": "not_implemented",
+        "verdict": None,
+        "reason": "stage_evaluator_not_implemented",
+        "release_eligible": False,
+    }
+
+
+def evaluate_attempt(
+    case: Mapping[str, Any],
+    run: Mapping[str, Any],
+    *,
+    dataset_hash: str,
+) -> dict[str, dict[str, Any]]:
+    """Project S1 verdicts from this attempt; never generate or score artifacts."""
+    if not isinstance(case, Mapping) or not isinstance(run, Mapping):
+        raise ValueError("stage evaluation requires case and run objects")
+    contracts = case.get("stage_contracts")
+    contracts = contracts if isinstance(contracts, Mapping) else {}
+    outcomes: dict[str, dict[str, Any]] = {}
+
+    s1_contract = contracts.get("S1")
+    if isinstance(s1_contract, Mapping):
+        try:
+            specification = validate_s1_contract(s1_contract)
+            if (specification["case_id"] != str(case.get("id"))
+                    or specification["objective"] != str(case.get("description") or case.get("prompt") or "")):
+                outcomes["S1"] = _undetermined("S1", "case_or_objective_contract_mismatch")
+            else:
+                snapshot = run.get("live_evaluation")
+                outcomes["S1"] = evaluate_s1(specification, snapshot if isinstance(snapshot, dict) else {})
+        except (TypeError, ValueError, KeyError):
+            outcomes["S1"] = _undetermined("S1", "stage_contract_invalid")
+    else:
+        outcomes["S1"] = _undetermined("S1", "stage_contract_missing")
+
+    outcomes.update({stage: _not_implemented(stage) for stage in STAGES[1:]})
+    return outcomes
+
+
+def summarize_attempts(attempts: list[Mapping[str, Any]]) -> dict[str, dict[str, int]]:
+    summaries = {
+        stage: {"passed": 0, "failed": 0, "blocked": 0, "unavailable": 0,
+                "undetermined": 0, "not_implemented": 0, "error": 0, "total": 0}
+        for stage in STAGES
+    }
+    for attempt in attempts:
+        stages = attempt.get("stage_acceptance")
+        stages = stages if isinstance(stages, Mapping) else {}
+        for stage in STAGES:
+            result = stages.get(stage)
+            status = result.get("status") if isinstance(result, Mapping) else "undetermined"
+            if status not in summaries[stage]:
+                status = "undetermined"
+            summaries[stage][status] += 1
+            summaries[stage]["total"] += 1
+    return summaries

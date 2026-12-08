@@ -19,7 +19,8 @@ def _process(status="passed", duration=None):
 
 
 @pytest.mark.parametrize("missing", [None, {}, {"status": "unavailable"},
-                                     {"status": "partial", "geometry_status": "unknown"}])
+                                     {"status": "partial", "geometry_status": "unknown"}],
+                         ids=["none", "empty-object", "unavailable", "partial"])
 def test_missing_process_measurements_only_reduce_coverage(missing):
     aggregate = metrics.aggregate_case([_run(_process()), _run(missing)])["process_evaluation"]
     for name in ("geometry_pass_rate", "dfm_pass_rate", "visual_pass_rate"):

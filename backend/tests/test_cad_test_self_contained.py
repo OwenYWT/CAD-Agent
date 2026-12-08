@@ -6,6 +6,8 @@ import hashlib
 import json
 import subprocess
 
+import pytest
+
 
 class _RouteDataset:
     def __init__(self, cases):
@@ -36,7 +38,8 @@ def test_dataset_loader_reads_data_without_importing_external_package(tmp_path):
     case_root.mkdir(parents=True)
     (case_root / "prompt.txt").write_text("Create a test solid.", encoding="utf-8")
     case_json = case_root / "case.json"
-    case_json.write_text("{}", encoding="utf-8")
+    stage_contracts = {"S1": {"schema_version": "cadtest-s1-contract.v1"}}
+    case_json.write_text(json.dumps({"stage_contracts": stage_contracts}), encoding="utf-8")
     case_hash = hashlib.sha256(case_json.read_bytes()).hexdigest()
     manifest = {
         "status": "validated",
@@ -58,6 +61,7 @@ def test_dataset_loader_reads_data_without_importing_external_package(tmp_path):
     dataset = load_dataset(tmp_path, verify_files=False)
 
     assert dataset.case("ctb-test")["prompt"] == "Create a test solid."
+    assert dataset.case("ctb-test")["stage_contracts"] == stage_contracts
 
 
 def test_batch_case_selection_preserves_dataset_modeling_path():
@@ -85,9 +89,26 @@ def test_batch_case_selection_preserves_dataset_modeling_path():
     assert [case["path"] for case in selected] == ["2d", "assembly"]
 
 
-def test_default_runner_mounts_repository_engine_for_scoring(tmp_path, monkeypatch):
+@pytest.mark.parametrize("runtime,custom_command", [
+    pytest.param("docker", False, id="docker"),
+    pytest.param("podman", False, id="podman"),
+    pytest.param("podman", True, id="podman-custom-command"),
+])
+def test_default_runner_mounts_repository_engine_for_scoring(tmp_path, monkeypatch, runtime, custom_command):
+    from app.config import settings
+    from app.evaluation import cad_test_runner
     from app.evaluation.cad_test_runner import CadTestRunnerConfig, run_cad_test
 
+    executable = str(tmp_path / "container tools" / runtime)
+    configured_command = executable if custom_command else runtime
+    monkeypatch.setattr(settings, "sandbox_runtime", runtime)
+    monkeypatch.setattr(settings, "sandbox_command", configured_command)
+
+    def resolve_executable(command):
+        assert command == configured_command
+        return executable
+
+    monkeypatch.setattr(cad_test_runner.shutil, "which", resolve_executable)
     dataset_root = tmp_path / "dataset"
     (dataset_root / "data" / "cases" / "ctb-test").mkdir(parents=True)
     artifact = tmp_path / "result.step"
@@ -96,6 +117,7 @@ def test_default_runner_mounts_repository_engine_for_scoring(tmp_path, monkeypat
     commands = []
 
     def fake_run(command, **kwargs):
+        assert command[0] == executable
         if command[1:3] == ["image", "inspect"]:
             return subprocess.CompletedProcess(command, 0, "sha256:" + "b" * 64, "")
         commands.append(command)
@@ -141,7 +163,7 @@ def test_default_runner_mounts_repository_engine_for_scoring(tmp_path, monkeypat
 
     assert result["status"] == "pass"
     assert commands
-    assert commands[0][0] == "podman"
+    assert commands[0][0] == executable
     assert "/code/score_step.py" in commands[0]
     assert not any("CAD_test" in item for item in commands[0])
 

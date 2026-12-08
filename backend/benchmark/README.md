@@ -1,5 +1,8 @@
 # CAD Agent 评测基线（eval harness）
 
+完整 CADTest 验收始终使用既有 `benchmark.cad_test_batch live` 流程。S1–S7 只作为阶段结果追加到最终 JSON/HTML 报告，不另行运行生成、评分或交付流程，也不改变原批测通过状态、汇总指标和退出码。
+阶段契约或证据缺失时如实显示 `undetermined`；当前未实现的阶段不会被推断为通过。[S1 使用说明](S1.md) 中的独立命令仅用于阶段探针或历史报告诊断，不是新的常规验收入口。
+
 回答一个问题：**这次更新（prompt / 模型 / retriever / retry）让结果变好了、没效果、还是变坏了？**
 
 > 这是**贵、慢、概率性**的 LLM 评测，需要真实 LLM key + sandbox 镜像。**不进 PR CI**——只在动了 prompt/模型/retriever 时手动或 nightly 跑。逻辑回归由 `tests/`（hermetic，无 LLM/Docker）在 CI 把关。
@@ -185,6 +188,9 @@ directory. `CAD_TEST_OUTPUT_ROOT` only changes the scorer's working directory,
 not the live report store. `live` path flags assert the configured paths; they
 cannot configure a separately running Worker. A missing shared report or a
 Worker dataset whose hash differs from the admitted dataset cannot pass.
+CADTest scoring and native-delivery checks use the configured `SANDBOX_RUNTIME`
+CLI (`docker` or `podman`); Docker Compose therefore uses the mounted Docker
+socket and Docker CLI supplied by the backend image.
 
 The sealed candidate becomes available before independent CADTest scoring
 finishes. Strict batch runs wait separately for the scoring result; if the

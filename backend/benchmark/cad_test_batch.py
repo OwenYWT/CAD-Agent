@@ -27,6 +27,8 @@ from benchmark import metrics
 from benchmark.cad_test_engine.dataset import CadTestDataset, load_dataset
 from benchmark.cad_test_report import write_html_report
 from benchmark.live import LiveBenchmarkContext, run_live_case
+from benchmark.cad_test_stage_evaluator import evaluate_live_attempt
+from cadtest.stages import summarize_attempts
 
 
 def _default_dataset_root() -> Path | None:
@@ -283,6 +285,9 @@ async def _live(args: argparse.Namespace, dataset: CadTestDataset) -> int:
             rows.append(row)
             with (output / "results.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+            row["stage_acceptance"] = evaluate_live_attempt(
+                case, row, dataset_hash=dataset.dataset_hash,
+            )
 
     case_entries = []
     for case in cases:
@@ -301,6 +306,13 @@ async def _live(args: argparse.Namespace, dataset: CadTestDataset) -> int:
         "schema_version": "cad-agent-cadtest-batch-report.v1",
         "manifest": manifest,
         "summary": metrics.aggregate_summary(case_entries),
+        "stage_summary": summarize_attempts(rows),
+        "stage_acceptance_metadata": {
+            "schema_version": "cadtest-staged-acceptance.v1",
+            "release_eligible": False,
+            "execution_unchanged": True,
+            "scope": "same_live_attempt_evidence",
+        },
         "cases": case_entries,
     }
     report_path, _html_path = _write_batch_report(output, report)

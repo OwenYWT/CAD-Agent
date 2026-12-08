@@ -1,0 +1,13 @@
+{
+  "schema_version": "cadtest-s1-contract.v1",
+  "case_id": "s1-plate-dimensions",
+  "objective": "创建一块长方形板，长度 40 mm、宽度 20 mm、厚度 5 mm。dimensions 字段使用 length、width、height。design_brief 的 critical_dimensions 按 length、width、height 顺序列出这三个名称和对应数值，unit 均为 mm。仅整理需求，不需要推断载荷或强度。",
+  "checks": [
+    {"id": "length-name", "kind": "equals", "path": ["design_brief", "critical_dimensions", 0, "name"], "value": "length"},
+    {"id": "length", "kind": "quantity", "path": ["design_brief", "critical_dimensions", 0, "value"], "unit_path": ["design_brief", "critical_dimensions", 0, "unit"], "value": 40, "unit": "mm", "tolerance": 0},
+    {"id": "width-name", "kind": "equals", "path": ["design_brief", "critical_dimensions", 1, "name"], "value": "width"},
+    {"id": "width", "kind": "quantity", "path": ["design_brief", "critical_dimensions", 1, "value"], "unit_path": ["design_brief", "critical_dimensions", 1, "unit"], "value": 20, "unit": "mm", "tolerance": 0},
+    {"id": "height-name", "kind": "equals", "path": ["design_brief", "critical_dimensions", 2, "name"], "value": "height"},
+    {"id": "height", "kind": "quantity", "path": ["design_brief", "critical_dimensions", 2, "value"], "unit_path": ["design_brief", "critical_dimensions", 2, "unit"], "value": 5, "unit": "mm", "tolerance": 0}
+  ]
+}

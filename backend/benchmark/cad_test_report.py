@@ -584,6 +584,53 @@ def _timeline(snapshot: Mapping[str, Any]) -> str:
     return "\n".join(rows) or '<tr><td colspan="4">没有时间线记录。</td></tr>'
 
 
+def _stage_panel(run: Mapping[str, Any]) -> str:
+    from cadtest.requirements import STAGES, stage_results
+
+    stages = run.get("stage_acceptance") or stage_results()
+    stages = {**stage_results(), **stages}
+    rows = []
+    for stage, name in STAGES.items():
+        result = stages[stage]
+        rows.append(f'<tr><td>{stage} {_escape(name)}</td><td>{_escape(result.get("status"))}</td>'
+                    f'<td>{_escape(result.get("reason"))}</td></tr>')
+    return ('<details open><summary>七阶段验收结果</summary>'
+            '<p>阶段判定依据来自本次工作流、独立契约及评分回执；缺少契约或证据时显示 undetermined。'
+            '尚未接入的阶段评估器显示 not_implemented。阶段结果不覆盖原 CADTest 评分与交付状态。</p>'
+            '<table class="compact"><thead><tr><th>阶段</th><th>状态</th><th>原因</th></tr></thead><tbody>'
+            + ''.join(rows) + '</tbody></table><details><summary>S1 逐项依据与观测值</summary><pre>'
+            + _escape(json.dumps(stages.get("S1", {}), ensure_ascii=False, indent=2)) + '</pre></details></details>')
+
+
+def _stage_summary(report: Mapping[str, Any]) -> str:
+    counts = {"passed": 0, "failed": 0, "undetermined": 0, "error": 0}
+    for _, _, runs in _case_entries(report):
+        for run in runs:
+            status = ((run.get("stage_acceptance") or {}).get("S1") or {}).get("status", "undetermined")
+            counts[status if status in counts else "undetermined"] += 1
+    return (f'<section><h2>S1 阶段摘要</h2><p>S1 通过 {counts["passed"]} / {sum(counts.values())}'
+            f'；失败 {counts["failed"]}；证据不足 {counts["undetermined"]}；执行错误 {counts["error"]}。</p>'
+            '<p>所有尝试均计入分母。仅统计显式需求检查，不改写历史成绩，不用于发布放行。</p></section>')
+
+
+def _stage_summaries(report: Mapping[str, Any]) -> str:
+    base = _stage_summary(report)
+    sections = []
+    for stage, counts in (report.get("stage_summary") or {}).items():
+        if stage == "S1" or not isinstance(counts, Mapping):
+            continue
+        total = counts.get("total", 0)
+        sections.append(
+            f'<section><h2>{_escape(stage)} stage summary</h2>'
+            f'<p>passed {counts.get("passed", 0)} / {total}; '
+            f'failed {counts.get("failed", 0)}; '
+            f'undetermined {counts.get("undetermined", 0)}; '
+            f'error {counts.get("error", 0)}</p>'
+            '<p>All attempts remain in the denominator. This staged result is diagnostic and is not release eligible.</p></section>'
+        )
+    return base + "".join(sections)
+
+
 def _attempt_panel(
     case: Mapping[str, Any],
     run: Mapping[str, Any],
@@ -620,6 +667,7 @@ def _attempt_panel(
             f'<div><span>几何</span>{_status_cell(process.get("geometry_status"))}</div>'
             f'<div><span>DFM</span>{_status_cell(process.get("dfm_status"))}</div></div>'
             f'{error_block}'
+            f'{_stage_panel(run)}'
             '<details><summary>CADTest 与交付结果</summary>'
             f'<pre>{_escape(json.dumps(run.get("cad_test") or {}, ensure_ascii=False, indent=2))}</pre>'
             f'<pre>{_escape(json.dumps(run.get("artifact_gate") or {}, ensure_ascii=False, indent=2))}</pre>'
@@ -750,6 +798,8 @@ document.querySelectorAll('[data-attempt-select]').forEach(function (select) {
 
 
 def render_html(report: Mapping[str, Any]) -> str:
+    if report.get("schema_version") == "cadtest-s1-probe-report.v1":
+        return _render_s1_html(report)
     manifest = report.get("manifest")
     manifest = manifest if isinstance(manifest, Mapping) else {}
     run_id = manifest.get("run_id") or "unknown"
@@ -782,6 +832,7 @@ def render_html(report: Mapping[str, Any]) -> str:
     </div>
   </header>
   <main class="container">
+    {_stage_summaries(report)}
     <section>
       <h2>总体摘要</h2>
       <div class="metrics">{_summary_cards(report)}</div>
@@ -818,6 +869,26 @@ def render_html(report: Mapping[str, Any]) -> str:
 </body>
 </html>
 """
+
+
+def _render_s1_html(report: Mapping[str, Any]) -> str:
+    counts = (report.get("stage_summary") or {}).get("S1", {})
+    panels = []
+    for case in report.get("cases", []):
+        for run in case.get("runs", []):
+            panels.append('<article class="case-card"><h2>' + _escape(case.get("id")) + '</h2><p>'
+                          + _escape(case.get("description")) + '</p>' + _stage_panel(run)
+                          + '<details><summary>真实需求活动记录</summary><pre>'
+                          + _escape(json.dumps(run.get("live_evaluation", {}), ensure_ascii=False, indent=2))
+                          + '</pre></details></article>')
+    return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            '<title>CADTest S1 阶段验收</title><style>' + _STYLES + '</style></head><body><main class="container">'
+            '<h1>CADTest S1：工程知识与需求依据</h1><p>独立需求阶段运行/回放；未运行建模和后续六阶段，不能用于整体验收或发布放行。</p>'
+            '<p>S1 通过 ' + str(counts.get("passed", 0)) + ' / ' + str(counts.get("total", 0))
+            + '；失败 ' + str(counts.get("failed", 0)) + '；证据不足 ' + str(counts.get("undetermined", 0))
+            + '；执行错误 ' + str(counts.get("error", 0)) + '</p><p><a href="report.json">完整 JSON</a></p>'
+            + ''.join(panels) + '</main></body></html>')
 
 
 def write_html_report(

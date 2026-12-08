@@ -74,6 +74,12 @@ class CadTestDataset:
                 case_root = self.root / "data" / "cases" / case_id
                 result["root"] = str(case_root)
                 result["prompt"] = (case_root / "prompt.txt").read_text(encoding="utf-8")
+                case_metadata = _read_json(case_root / "case.json")
+                stage_contracts = case_metadata.get("stage_contracts")
+                if stage_contracts is not None:
+                    if not isinstance(stage_contracts, dict):
+                        raise ValueError(f"CADTest stage contracts must be an object: {case_id}")
+                    result["stage_contracts"] = stage_contracts
                 return result
         raise KeyError(f"unknown CADTest case: {case_id}")
 
@@ -117,7 +123,15 @@ def load_dataset(root: Path, *, verify_files: bool = True) -> CadTestDataset:
                 path = dataset_root / relative
                 if not path.is_file() or _digest(path) != expected_hash:
                     raise ValueError(f"CADTest dataset integrity mismatch: {relative}")
-            if case.get("path") != "2d":
+            if case.get("path") == "2d":
+                bindings = case.get("file_hashes") or {}
+                required = ("reference.dxf", "checks.json")
+                for name in required:
+                    relative = f"data/cases/{case_id}/{name}"
+                    source = case_root / name
+                    if not source.is_file() or bindings.get(relative) != _digest(source):
+                        raise ValueError(f"2D reference truth is not bound to dataset: {relative}")
+            else:
                 contract = load_reference_contract(case_root)
                 if contract["case_id"] != case_id:
                     raise ValueError(f"CADTest reference contract case identity mismatch: {case_id}")

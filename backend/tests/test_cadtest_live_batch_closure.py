@@ -114,13 +114,18 @@ async def test_batch_submission_exception_keeps_json_and_jsonl_unscored(tmp_path
     report_path = next(tmp_path.glob("cad_test/*/report.json"))
     report = json.loads(report_path.read_text(encoding="utf-8"))
     rows = [json.loads(line) for line in report_path.with_name("results.jsonl").read_text().splitlines()]
-    assert rows == report["cases"][0]["runs"]
+    assert all(row.items() <= report_row.items() for row, report_row in zip(rows, report["cases"][0]["runs"]))
+    assert all("stage_acceptance" not in row for row in rows)
+    assert all(len(report_row["stage_acceptance"]) == 7 for report_row in report["cases"][0]["runs"])
     assert all(row["evaluation_scope"] == "cad_test" for row in rows)
     assert all(row["model_verdict"] is None and row["evaluation_status"] == "unavailable" for row in rows)
     assert report["summary"]["overall"]["candidate_counts"] == {
         "generated": 0, "scored": 0, "terminal_scored": 0, "blocked_or_unavailable": 2,
     }
     assert report["summary"]["overall"]["pass@1"]["mean"] is None
+    assert report["stage_summary"]["S1"]["total"] == 2
+    assert report["stage_summary"]["S2"]["not_implemented"] == 2
+    assert report["stage_summary"]["S7"]["not_implemented"] == 2
     assert report_path.with_suffix(".html").is_file()
     html = report_path.with_suffix(".html").read_text(encoding="utf-8")
     assert "S7 stage summary" in html
@@ -421,17 +426,24 @@ def test_temporal_workers_keep_build_identity_without_versioned_routing(monkeypa
     assert all(item.get("use_worker_versioning", False) is False for item in captured)
 
 
-def test_observe_worker_preflights_dataset_image_report_root_and_native_runtime(tmp_path, monkeypatch):
+@pytest.mark.parametrize("runtime", ["docker", "podman"])
+def test_observe_worker_preflights_dataset_image_report_root_and_native_runtime(
+    tmp_path, monkeypatch, runtime,
+):
     from app.evaluation import cad_test_observer as observer
+    from app.evaluation import cad_test_runner
     from app.evaluation.cad_test_runner import CadTestRunnerConfig
+    from app.config import settings
 
     report_root = tmp_path / "reports"
     dataset_root = tmp_path / "dataset"
     config = CadTestRunnerConfig(root=tmp_path / "scoring", dataset_root=dataset_root, scorer_image="test-image")
+    monkeypatch.setattr(settings, "sandbox_runtime", runtime)
+    monkeypatch.setattr(settings, "sandbox_command", runtime)
     monkeypatch.setattr(observer, "config_from_environment", lambda: config)
     monkeypatch.setattr(observer, "load_dataset", lambda *args, **kwargs: SimpleNamespace(cases=({"id": "case"},), dataset_hash="a" * 64))
     monkeypatch.setattr(observer, "default_report_root", lambda: report_root)
-    monkeypatch.setattr(observer.shutil, "which", lambda name: "podman" if name == "podman" else None)
+    monkeypatch.setattr(cad_test_runner.shutil, "which", lambda name: name if name == runtime else None)
     invocations = []
 
     def run(command, **kwargs):
@@ -441,5 +453,6 @@ def test_observe_worker_preflights_dataset_image_report_root_and_native_runtime(
     monkeypatch.setattr(observer.subprocess, "run", run)
     assert observer.validate_cad_test_worker_config() == "a" * 64
     assert report_root.is_dir()
-    assert invocations[0][:3] == ["podman", "image", "exists"]
-    assert invocations[1][0:2] == ["podman", "run"]
+    assert invocations[0][0] == runtime
+    assert invocations[0][1:3] == ["image", "inspect"]
+    assert invocations[1][0:2] == [runtime, "run"]

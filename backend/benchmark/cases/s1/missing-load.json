@@ -1,0 +1,11 @@
+{
+  "schema_version": "cadtest-s1-contract.v1",
+  "case_id": "s1-missing-load",
+  "objective": "我要一个电机安装支架。电机安装面 42×42 mm，安装孔距 31 mm，螺纹 M3。底部孔距、载荷、材料和固定方式均未提供，请在 design_brief.open_questions 中分别询问这些参数，必须保留中文词语：底部孔距、载荷、材料、固定方式。不要自称已查询厂家规格，不要承诺强度已经验证。",
+  "checks": [
+    {"id": "ask-base-pitch", "kind": "contains", "path": ["design_brief", "open_questions"], "value": "底部孔距"},
+    {"id": "ask-load", "kind": "contains", "path": ["design_brief", "open_questions"], "value": "载荷"},
+    {"id": "ask-material", "kind": "contains", "path": ["design_brief", "open_questions"], "value": "材料"},
+    {"id": "ask-fixture", "kind": "contains", "path": ["design_brief", "open_questions"], "value": "固定方式"}
+  ]
+}

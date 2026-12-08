@@ -63,12 +63,28 @@ class CadTestRunnerConfig:
         except Exception:
             return _DEFAULT_SCORER_IMAGE
 
+    def resolved_container_runtime(self) -> str:
+        from app.config import settings
+
+        runtime = settings.sandbox_runtime.strip().lower()
+        configured = (settings.sandbox_command or "").strip()
+        if runtime == "docker":
+            command = "docker"
+        elif runtime == "podman":
+            command = configured if configured not in {"", "docker", "podman"} else "podman"
+        else:
+            raise RuntimeError(f"Unsupported SANDBOX_RUNTIME '{settings.sandbox_runtime}'")
+        executable = shutil.which(command)
+        if executable is None:
+            raise OSError(f"Configured container runtime is unavailable: {command}")
+        return executable
+
     def pinned(self) -> CadTestRunnerConfig:
         image = self.resolved_image()
         if re.fullmatch(r"sha256:[a-f0-9]{64}", image):
             return replace(self, scorer_image=image)
         completed = subprocess.run(
-            ["podman", "image", "inspect", "--format", "{{.Id}}", image],
+            [self.resolved_container_runtime(), "image", "inspect", "--format", "{{.Id}}", image],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=min(30, self.timeout_seconds), check=False,
         )
@@ -94,11 +110,15 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _podman_bind_mount(source: Path, destination: str, *, readonly: bool) -> list[str]:
+def _container_bind_mount(source: Path, destination: str, *, readonly: bool) -> list[str]:
     options = f"type=bind,source={source.resolve()},destination={destination}"
     if readonly:
         options += ",readonly"
     return ["--mount", options]
+
+
+def _podman_bind_mount(source: Path, destination: str, *, readonly: bool) -> list[str]:
+    return _container_bind_mount(source, destination, readonly=readonly)
 
 
 def _error_result(
@@ -143,7 +163,7 @@ def _run_internal_scorer(
     if not script.is_file():
         raise FileNotFoundError(str(script))
     command = [
-        "podman",
+        config.resolved_container_runtime(),
         "run",
         "--rm",
         "--network",
@@ -158,10 +178,10 @@ def _run_internal_scorer(
         "ALL",
         "--security-opt",
         "no-new-privileges",
-        *_podman_bind_mount(script.parent, "/code", readonly=True),
-        *_podman_bind_mount(case, "/case", readonly=True),
-        *_podman_bind_mount(artifact.parent, "/input", readonly=True),
-        *_podman_bind_mount(output, "/out", readonly=False),
+        *_container_bind_mount(script.parent, "/code", readonly=True),
+        *_container_bind_mount(case, "/case", readonly=True),
+        *_container_bind_mount(artifact.parent, "/input", readonly=True),
+        *_container_bind_mount(output, "/out", readonly=False),
         "--entrypoint",
         "python",
         config.resolved_image(),
@@ -255,7 +275,7 @@ def run_cad_test(
             completed = subprocess.CompletedProcess(
                 args=[], returncode=returncode, stdout=stdout, stderr=stderr
             )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
         return _error_result(
             artifact_sha256=artifact_sha256,
             workflow_id=workflow_id,
@@ -350,7 +370,8 @@ def run_native_delivery_check(
         return {"status": "error", "reason": "scorer_not_found"}
     try:
         config = config.pinned()
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        runtime = config.resolved_container_runtime()
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
         return {"status": "error", "reason": "native_delivery_verifier_failed",
                 "error": f"{type(exc).__name__}: {str(exc)[:1000]}"}
 
@@ -364,7 +385,7 @@ def run_native_delivery_check(
         encoding="utf-8",
     )
     command = [
-        "podman",
+        runtime,
         "run",
         "--rm",
         "--network",
@@ -379,9 +400,9 @@ def run_native_delivery_check(
         "ALL",
         "--security-opt",
         "no-new-privileges",
-        *_podman_bind_mount(script.parent, "/code", readonly=True),
-        *_podman_bind_mount(paths["step"].parent, "/input", readonly=True),
-        *_podman_bind_mount(output, "/out", readonly=False),
+        *_container_bind_mount(script.parent, "/code", readonly=True),
+        *_container_bind_mount(paths["step"].parent, "/input", readonly=True),
+        *_container_bind_mount(output, "/out", readonly=False),
         "--entrypoint",
         "/opt/freecad/bin/FreeCADCmd",
         config.resolved_image(),
@@ -400,7 +421,7 @@ def run_native_delivery_check(
             timeout=config.timeout_seconds,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
         return {
             "status": "error",
             "reason": "native_delivery_verifier_failed",
@@ -509,15 +530,15 @@ def run_cad_test_2d(
             ]
         else:
             command = [
-                "podman",
+                config.resolved_container_runtime(),
                 "run",
                 "--rm",
                 "--network",
                 "none",
-                *_podman_bind_mount(_ENGINE_ROOT, "/code", readonly=True),
-                *_podman_bind_mount(case, "/case", readonly=True),
-                *_podman_bind_mount(artifact.parent, "/input", readonly=True),
-                *_podman_bind_mount(score_path.parent, "/out", readonly=False),
+                *_container_bind_mount(_ENGINE_ROOT, "/code", readonly=True),
+                *_container_bind_mount(case, "/case", readonly=True),
+                *_container_bind_mount(artifact.parent, "/input", readonly=True),
+                *_container_bind_mount(score_path.parent, "/out", readonly=False),
                 "--entrypoint",
                 "python",
                 config.resolved_image(),
@@ -536,7 +557,7 @@ def run_cad_test_2d(
             timeout=config.timeout_seconds,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
         return _error_result(
             artifact_sha256=artifact_sha256,
             workflow_id=workflow_id,

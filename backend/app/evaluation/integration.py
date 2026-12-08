@@ -16,6 +16,7 @@ from functools import wraps
 from typing import Any, Awaitable, Callable, Mapping
 
 from app.model_job_context import model_job_context
+from cadtest.requirements import snapshot_evidence
 
 from .contracts import EvaluationEvidence, EvaluationMode, EvaluationStatus, LiveEventStatus, utc_now
 from .cad_test_runner import CadTestRunnerConfig, run_cad_test, run_cad_test_bundle
@@ -483,6 +484,8 @@ def record_activity_result(
     evidence = _evidence_from_result(activity_name, result)
     provenance = _provenance_for_result(activity_name, result)
     try:
+        if activity_name == "agent_v2.requirements":
+            evidence = EvaluationEvidence(**snapshot_evidence(payload, result))
         if evidence is not None:
             store.add_evidence(run_id, evidence)
         identity = _identity_from_activity(payload, result)

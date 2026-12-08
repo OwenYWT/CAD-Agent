@@ -7,7 +7,7 @@ import asyncio
 
 import pytest
 
-from benchmark.compare import compare_reports
+from benchmark.compare import compare_reports, print_comparison
 from benchmark.deadline_baseline import apply_pipeline_deadline
 from benchmark.eval import _generate_with_deadline
 from benchmark.eval_cases import EVAL_CASES, EVAL_CASES_BY_ID, case_set_hash
@@ -146,6 +146,7 @@ def _release_report(
         "concurrency": 4,
         "pipeline_deadline_s": 180.0,
         "sandbox_runtime": "podman",
+        "dataset_hash": "dataset-a",
         "runtime_identity": {
             "image_digest": "sha256:" + "a" * 64,
             "architecture": "arm64",
@@ -194,6 +195,7 @@ def test_compare_noise_not_counted_as_change():
         ({"concurrency": 8}, "concurrency"),
         ({"pipeline_deadline_s": 240.0}, "pipeline_deadline_s"),
         ({"case_set_hash": "different"}, "case_set_hash"),
+        ({"dataset_hash": "dataset-b"}, "dataset_hash"),
         (
             {"runtime_identity": {
                 "image_digest": "sha256:" + "b" * 64,
@@ -220,6 +222,34 @@ def test_release_gate_rejects_noncomparable_metadata(meta_override, field):
     assert field in {mismatch["field"] for mismatch in diff["metadata_mismatches"]}
 
 
+def test_release_gate_compares_dataset_hash_from_cadtest_batch_manifest():
+    base = _release_report()
+    candidate = _release_report()
+    base["meta"].pop("dataset_hash")
+    candidate["meta"].pop("dataset_hash")
+    base["manifest"] = {"dataset_hash": "dataset-a"}
+    candidate["manifest"] = {"dataset_hash": "dataset-b"}
+
+    diff = compare_reports(base, candidate)
+
+    assert diff["gate_passed"] is False
+    assert {item["field"] for item in diff["metadata_mismatches"]} == {"dataset_hash"}
+
+
+def test_release_gate_rejects_cadtest_reports_without_dataset_hash():
+    base = _release_report()
+    candidate = _release_report()
+    base["meta"].pop("dataset_hash")
+    candidate["meta"].pop("dataset_hash")
+    base["manifest"] = {"schema_version": "cad-agent-cadtest-batch.v1"}
+    candidate["manifest"] = {"schema_version": "cad-agent-cadtest-batch.v1"}
+
+    diff = compare_reports(base, candidate)
+
+    assert diff["gate_passed"] is False
+    assert {item["field"] for item in diff["metadata_mismatches"]} == {"dataset_hash"}
+
+
 def test_release_gate_accepts_comparable_report_with_complete_artifacts():
     base = _release_report()
     cand = _release_report()
@@ -239,6 +269,46 @@ def test_release_gate_rejects_pass1_below_baseline_standard_deviation():
     assert diff["pass1_floor"] == pytest.approx(0.7)
     assert diff["pass1_floor_passed"] is False
     assert diff["gate_passed"] is False
+
+
+def test_release_gate_marks_unscored_common_case_incomparable_without_crashing(capsys):
+    base = _release_report()
+    candidate = _release_report()
+    base["cases"][0]["agg"]["pass@1"]["mean"] = None
+    candidate["cases"][0]["agg"]["pass@1"]["mean"] = None
+    base["summary"]["overall"]["pass@1"]["mean"] = None
+    candidate["summary"]["overall"]["pass@1"]["mean"] = None
+
+    diff = compare_reports(base, candidate)
+
+    assert diff["gate_passed"] is False
+    assert "per-case pass@1 unavailable" in diff["gate_failures"]
+    assert diff["unscored_cases"] == [{"case_id": "A", "base": None, "cand": None}]
+    assert diff["pass1_floor"] is None
+    print_comparison(diff)
+    assert "unavailable" in capsys.readouterr().out
+
+
+def test_release_gate_does_not_classify_partially_unscored_cases_as_regressions():
+    base = _release_report()
+    candidate = _release_report()
+    base["cases"][0]["agg"]["pass@1"]["mean"] = None
+
+    diff = compare_reports(base, candidate)
+
+    assert diff["gate_passed"] is False
+    assert diff["unscored_cases"] == [{"case_id": "A", "base": None, "cand": 1.0}]
+    assert diff["fixed"] == []
+    assert diff["broke"] == []
+    assert diff["hard_regressions"] == []
+    assert diff["summary"]["pass@1"] == {
+        "base": None,
+        "cand": None,
+        "delta": None,
+        "significant": False,
+    }
+    assert diff["pass1_floor"] is None
+    assert diff["pass1_floor_passed"] is False
 
 
 @pytest.mark.parametrize(

@@ -216,6 +216,8 @@ def _process_evaluation(report: Mapping[str, Any]) -> dict[str, Any]:
 
 
 _LIVE_EVALUATION_SNAPSHOT_FIELDS = (
+    "workflow_id",
+    "source",
     "status",
     "finished_at",
     "metrics",

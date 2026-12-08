@@ -55,7 +55,7 @@ def _overall(report: dict) -> dict:
     return report["summary"]["overall"]
 
 
-def _case_pass1(report: dict) -> dict[str, float]:
+def _case_pass1(report: dict) -> dict[str, float | None]:
     return {c["id"]: c["agg"]["pass@1"]["mean"] for c in report["cases"]}
 
 
@@ -66,6 +66,27 @@ def _nested(mapping: dict, path: tuple[str, ...]):
             return None
         value = value.get(key)
     return value
+
+
+def _dataset_hash(report: dict):
+    for path in (
+        ("meta", "dataset_hash"),
+        ("manifest", "dataset_hash"),
+        ("run", "provenance", "dataset_hash"),
+        ("provenance", "dataset_hash"),
+    ):
+        value = _nested(report, path)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _requires_dataset_hash(report: dict) -> bool:
+    manifest = report.get("manifest")
+    return (
+        isinstance(manifest, dict)
+        and manifest.get("schema_version") == "cad-agent-cadtest-batch.v1"
+    )
 
 
 def _metadata_mismatches(base: dict, cand: dict) -> list[dict]:
@@ -81,6 +102,22 @@ def _metadata_mismatches(base: dict, cand: dict) -> list[dict]:
                 "base": before,
                 "cand": after,
             })
+    before_dataset = _dataset_hash(base)
+    after_dataset = _dataset_hash(cand)
+    dataset_identity_required = (
+        before_dataset is not None
+        or after_dataset is not None
+        or _requires_dataset_hash(base)
+        or _requires_dataset_hash(cand)
+    )
+    if dataset_identity_required and (
+        before_dataset is None or after_dataset is None or before_dataset != after_dataset
+    ):
+        mismatches.append({
+            "field": "dataset_hash",
+            "base": before_dataset,
+            "cand": after_dataset,
+        })
     return mismatches
 
 
@@ -146,6 +183,11 @@ def _candidate_artifact_failures(report: dict) -> tuple[list[dict], list[dict]]:
 
 
 def compare_reports(base: dict, cand: dict) -> dict:
+    for report in (base, cand):
+        stage_metadata = report.get("stage_acceptance_metadata") or {}
+        if (report.get("schema_version") == "cadtest-s1-probe-report.v1"
+                or stage_metadata.get("release_eligible") is False):
+            raise ValueError("stage-only or diagnostic reports are not eligible for release comparison")
     bo, co = _overall(base), _overall(cand)
 
     def _delta(metric: str, nested: str | None = "mean") -> dict:
@@ -173,8 +215,21 @@ def compare_reports(base: dict, cand: dict) -> dict:
     # per-case regression analysis
     bp, cp = _case_pass1(base), _case_pass1(cand)
     common = sorted(set(bp) & set(cp))
+    unscored_cases = [
+        {"case_id": cid, "base": bp[cid], "cand": cp[cid]}
+        for cid in common
+        if bp[cid] is None or cp[cid] is None
+    ]
+    if unscored_cases:
+        summary["pass@1"] = {
+            "base": None,
+            "cand": None,
+            "delta": None,
+            "significant": False,
+        }
     fixed, broke, flaky_or_same = [], [], []
-    for cid in common:
+    scored_common = [cid for cid in common if bp[cid] is not None and cp[cid] is not None]
+    for cid in scored_common:
         d = cp[cid] - bp[cid]
         if d > CASE_DELTA_THRESHOLD:
             fixed.append((cid, bp[cid], cp[cid]))
@@ -184,30 +239,44 @@ def compare_reports(base: dict, cand: dict) -> dict:
             flaky_or_same.append((cid, bp[cid], cp[cid]))
 
     # hard regressions: was fully passing (1.0), now not
-    hard_regressions = [(cid, bp[cid], cp[cid]) for cid in common
+    hard_regressions = [(cid, bp[cid], cp[cid]) for cid in scored_common
                         if bp[cid] >= 0.999 and cp[cid] < 0.999]
 
     only_base = sorted(set(bp) - set(cp))
     only_cand = sorted(set(cp) - set(bp))
     metadata_mismatches = _metadata_mismatches(base, cand)
     artifact_failures, false_successes = _candidate_artifact_failures(cand)
-    pass1_floor = max(
-        0.0,
-        bo["pass@1"]["mean"] - bo["pass@1"]["std"],
+    baseline_pass1 = bo["pass@1"]["mean"]
+    baseline_std = bo["pass@1"]["std"]
+    candidate_pass1 = co["pass@1"]["mean"]
+    pass1_floor = (
+        max(0.0, baseline_pass1 - baseline_std)
+        if not unscored_cases and baseline_pass1 is not None and baseline_std is not None
+        else None
     )
-    pass1_floor_passed = co["pass@1"]["mean"] >= pass1_floor
+    pass1_floor_passed = (
+        pass1_floor is not None
+        and candidate_pass1 is not None
+        and candidate_pass1 >= pass1_floor
+    )
     net = len(fixed) - len(broke)
     gate_failures = []
     if metadata_mismatches:
         gate_failures.append("comparison metadata mismatch")
     if only_base or only_cand:
         gate_failures.append("case IDs differ")
+    if unscored_cases:
+        gate_failures.append("per-case pass@1 unavailable")
     if hard_regressions:
         gate_failures.append("hard per-case regression")
     if net < 0:
         gate_failures.append("net per-case regression")
     if not pass1_floor_passed:
-        gate_failures.append("candidate pass@1 is below the baseline one-standard-deviation floor")
+        gate_failures.append(
+            "candidate pass@1 unavailable"
+            if candidate_pass1 is None or pass1_floor is None
+            else "candidate pass@1 is below the baseline one-standard-deviation floor"
+        )
     if artifact_failures:
         gate_failures.append("successful execution has incomplete artifact evidence")
     if false_successes:
@@ -219,6 +288,7 @@ def compare_reports(base: dict, cand: dict) -> dict:
         "broke": broke,
         "hard_regressions": hard_regressions,
         "n_common": len(common),
+        "unscored_cases": unscored_cases,
         "only_in_base": only_base,
         "only_in_cand": only_cand,
         "meta_base": base.get("meta", {}),
@@ -228,7 +298,7 @@ def compare_reports(base: dict, cand: dict) -> dict:
         "metadata_mismatches": metadata_mismatches,
         "artifact_failures": artifact_failures,
         "false_successes": false_successes,
-        "pass1_floor": round(pass1_floor, 4),
+        "pass1_floor": round(pass1_floor, 4) if pass1_floor is not None else None,
         "pass1_floor_passed": pass1_floor_passed,
         "gate_failures": gate_failures,
         "gate_passed": not gate_failures,
@@ -284,10 +354,17 @@ def print_comparison(diff: dict):
 
     candidate_pass1 = diff["summary"]["pass@1"]["cand"]
     floor_status = "PASS" if diff["pass1_floor_passed"] else "FAIL"
-    print(
-        f"\npass@1 floor: candidate {candidate_pass1:.1%} "
-        f">= {diff['pass1_floor']:.1%} [{floor_status}]"
-    )
+    if candidate_pass1 is None or diff["pass1_floor"] is None:
+        print(f"\npass@1 floor: unavailable [{floor_status}]")
+    else:
+        print(
+            f"\npass@1 floor: candidate {candidate_pass1:.1%} "
+            f">= {diff['pass1_floor']:.1%} [{floor_status}]"
+        )
+    if diff["unscored_cases"]:
+        print(f"Unscored common cases: {len(diff['unscored_cases'])}")
+        for item in diff["unscored_cases"]:
+            print(f"  {item['case_id']}: baseline={item['base']!r}, candidate={item['cand']!r}")
     if diff["artifact_failures"]:
         print(f"Artifact evidence failures: {len(diff['artifact_failures'])}")
         for failure in diff["artifact_failures"][:20]:
@@ -320,7 +397,11 @@ def main():
     with open(args.candidate, encoding="utf-8") as f:
         cand = json.load(f)
 
-    diff = compare_reports(base, cand)
+    try:
+        diff = compare_reports(base, cand)
+    except ValueError as exc:
+        print(f"RELEASE GATE: FAIL\n  - {exc}")
+        sys.exit(1)
     print_comparison(diff)
 
     sys.exit(0 if diff["gate_passed"] else 1)
