@@ -1,7 +1,7 @@
 # Execution Report: CADTest S1 最小验收切片
 
 > 本文记录最初 S1 探针实现的历史验证。当前正常验收已接入同一次 `cad_test_batch live`，
-> S2 将在后续独立提交接入；当前 S1 范围与后续整理安排见
+> S2 也从同一次尝试的正式评分回执派生。当前范围与限制见
 > [S1/S2 本地整理记录](../../superpowers/plans/2026-12-08-cadtest-s1-s2-consolidation.md)。
 
 > Date: 2026-12-07，Asia/Shanghai  

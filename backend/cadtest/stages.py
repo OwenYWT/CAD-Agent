@@ -36,7 +36,7 @@ def evaluate_attempt(
     *,
     dataset_hash: str,
 ) -> dict[str, dict[str, Any]]:
-    """Project S1 verdicts from this attempt; never generate or score artifacts."""
+    """Project S1/S2 verdicts from this attempt; never generate or score artifacts."""
     if not isinstance(case, Mapping) or not isinstance(run, Mapping):
         raise ValueError("stage evaluation requires case and run objects")
     contracts = case.get("stage_contracts")
@@ -58,7 +58,9 @@ def evaluate_attempt(
     else:
         outcomes["S1"] = _undetermined("S1", "stage_contract_missing")
 
-    outcomes.update({stage: _not_implemented(stage) for stage in STAGES[1:]})
+    outcomes["S2"] = _undetermined("S2", "authoritative_cadtest_receipt_required")
+
+    outcomes.update({stage: _not_implemented(stage) for stage in STAGES[2:]})
     return outcomes
 
 

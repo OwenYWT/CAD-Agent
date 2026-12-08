@@ -124,7 +124,7 @@ async def test_batch_submission_exception_keeps_json_and_jsonl_unscored(tmp_path
     }
     assert report["summary"]["overall"]["pass@1"]["mean"] is None
     assert report["stage_summary"]["S1"]["total"] == 2
-    assert report["stage_summary"]["S2"]["not_implemented"] == 2
+    assert report["stage_summary"]["S2"]["unavailable"] == 2
     assert report["stage_summary"]["S7"]["not_implemented"] == 2
     assert report_path.with_suffix(".html").is_file()
     html = report_path.with_suffix(".html").read_text(encoding="utf-8")
