@@ -29,6 +29,20 @@ def contract(**change):
     return AcceptanceContract.model_validate(data)
 
 
+def _tool_call_response(name, payload):
+    import json
+    from types import SimpleNamespace
+
+    return SimpleNamespace(choices=[SimpleNamespace(
+        finish_reason='tool_calls',
+        message=SimpleNamespace(content=None, tool_calls=[SimpleNamespace(
+            id='planning-call',
+            type='function',
+            function=SimpleNamespace(name=name, arguments=json.dumps(payload)),
+        )]),
+    )])
+
+
 def test_assembly_measurement_scope_frame_is_server_normalized_to_world():
     from app.agent.planner import _normalize_assembly_scope_frames
 
@@ -190,8 +204,8 @@ async def test_planner_repairs_against_actual_validation_feedback_without_weaken
     calls=[]
     async def create(**kwargs):
         calls.append(kwargs)
-        content=json.dumps(bad if len(calls)==1 else payload)
-        return SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop',message=SimpleNamespace(content=content))])
+        return _tool_call_response(
+            'submit_modification_plan', bad if len(calls)==1 else payload)
     planner=Planner();planner._client=SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     result=await planner.plan_modification([{'role':'user','content':contract().objective}], '{}',require_acceptance=True)
     assert result.acceptance.digest()==contract().digest()
@@ -239,10 +253,7 @@ async def test_new_plan_repairs_invalid_measurement_scope_frame():
     async def create(**kwargs):
         calls.append(kwargs)
         payload = invalid if len(calls) == 1 else corrected
-        return SimpleNamespace(choices=[SimpleNamespace(
-            finish_reason="stop",
-            message=SimpleNamespace(content=json.dumps(payload)),
-        )])
+        return _tool_call_response('submit_cad_plan', payload)
 
     planner = Planner()
     planner._client = SimpleNamespace(
@@ -299,9 +310,8 @@ async def test_v2_modification_repairs_illegal_bounding_box_for_ordinary_width_c
 
     async def create(**kwargs):
         calls.append(kwargs)
-        content = json.dumps(payloads[len(calls) - 1])
-        return SimpleNamespace(choices=[SimpleNamespace(
-            finish_reason='stop', message=SimpleNamespace(content=content))])
+        return _tool_call_response(
+            'submit_modification_plan', payloads[len(calls) - 1])
 
     planner = Planner()
     planner._client = SimpleNamespace(
@@ -354,10 +364,8 @@ async def test_v1_modification_rejects_width_bound_to_the_pad_z_axis():
 
     async def create(**kwargs):
         calls.append(kwargs)
-        return SimpleNamespace(choices=[SimpleNamespace(
-            finish_reason='stop', message=SimpleNamespace(
-                content=json.dumps(payloads[len(calls) - 1]))
-        )])
+        return _tool_call_response(
+            'submit_modification_plan', payloads[len(calls) - 1])
 
     planner = Planner()
     planner._client = SimpleNamespace(
@@ -463,6 +471,93 @@ def test_engineering_tool_schema_requires_contract_at_the_actual_runtime_locatio
             with pytest.raises(jsonschema.ValidationError):jsonschema.validate(payload,schema)
             payload['acceptance']=contract().model_dump(mode='json')
         jsonschema.validate(payload,schema)
+
+
+def test_acceptance_planning_requires_the_named_function_tool():
+    from app.agent.planner import _planning_format
+    from app.models.schemas import CADPlan
+
+    request = _planning_format(CADPlan, 'submit_cad_plan', True)
+
+    assert request['tool_choice'] == {
+        'type': 'function',
+        'function': {'name': 'submit_cad_plan'},
+    }
+
+
+def test_acceptance_planning_rejects_plain_text_instead_of_tool_call():
+    from types import SimpleNamespace
+    from app.agent.planner import _planning_content
+
+    message = SimpleNamespace(content='{}', tool_calls=None)
+
+    with pytest.raises(ValueError, match='exactly one requirements tool call'):
+        _planning_content(message, 'submit_cad_plan', True)
+
+
+def test_void_connectivity_unit_failure_identifies_check_and_explains_repair():
+    from app.agent.planner import _correction_messages, _validation_feedback
+    from app.contracts.acceptance_v2 import AcceptanceCheckV2
+
+    payload = {
+        'check_id': 'open_top', 'kind': 'void_connected',
+        'description': 'Opening connects to exterior', 'source_quote': 'opens at the top',
+        'binding_ref': 'objective',
+        'comparison': {'op': 'range', 'lower': 0, 'upper': 0, 'unit': 'mm'},
+        'scope': {'frame': 'world', 'centers_mm': [[0, 0, 149], [0, 0, 140]],
+                  'region_min_mm': [-30, -30, 120], 'region_max_mm': [30, 30, 150]},
+    }
+    with pytest.raises(ValidationError) as caught:
+        AcceptanceCheckV2.model_validate(payload)
+    diagnostic = _validation_feedback(caught.value)
+    assert 'open_top' in diagnostic
+    assert 'void_connected' in diagnostic
+    assert 'requires count, got mm' in diagnostic
+    feedback = _correction_messages(None, caught.value)[-1]['content']
+    assert 'eq 1 count' in feedback
+    assert 'probe' in feedback
+    assert 'do not remove requirements' in feedback
+    assert payload['comparison']['unit'] == 'mm'
+
+
+@pytest.mark.asyncio
+async def test_v2_planner_repairs_paraphrased_quote_without_dropping_check():
+    import copy
+    from types import SimpleNamespace
+    from app.agent.planner import Planner
+
+    objective = 'Create one connected solid.'
+    payload = {
+        'description': objective, 'part_type': 'custom', 'dimensions': {}, 'features': [],
+        'design_brief': {'acceptance': {
+            'schema_version': 'engineering-acceptance.v2',
+            'checks': [{
+                'check_id': 'connected', 'kind': 'solid_count', 'description': 'single solid',
+                'source_quote': objective, 'binding_ref': 'objective',
+                'comparison': {'op': 'eq', 'value': 1, 'unit': 'count'},
+            }],
+        }},
+    }
+    invalid = copy.deepcopy(payload)
+    invalid['design_brief']['acceptance']['checks'][0]['source_quote'] = 'Make a single solid'
+    calls = []
+
+    async def create(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 2:
+            feedback = kwargs['messages'][-1]['content']
+            assert 'verbatim' in feedback
+            assert 'description' in feedback
+        return _tool_call_response('submit_cad_plan', invalid if len(calls) == 1 else payload)
+
+    planner = Planner()
+    planner._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    result = await planner.plan_new(
+        [{'role': 'user', 'content': objective}], require_acceptance=True,
+        acceptance_version='engineering-acceptance.v2')
+    assert len(calls) == 2
+    assert len(result.design_brief.acceptance.checks) == 1
+    assert result.design_brief.acceptance.checks[0].source_quote == objective
 
 
 def test_generate_tool_schema_is_azure_function_compatible_at_the_top_level():

@@ -100,6 +100,30 @@ def _correction_messages(content, error, message=None):
     feedback = ("The previous response failed contract validation: " + validation_feedback
         + ". Return a corrected complete response. Preserve the original request, "
           "exact requested values and required checks; do not remove requirements to pass validation.")
+    if 'comparison unit does not match measurement quantity' in validation_feedback:
+        feedback += (
+            ' Recheck the measurement kind and its quantity before changing units; '
+            'never relabel a length as a count or substitute a different measurement to pass validation. '
+            'For required connectivity, void_connected measures the predicate eq 1 count, '
+            'not a distance or a zero residual. Supply distinct void probe points strictly inside '
+            'the bounded region and ensure they describe the requested opening. '
+            'Preserve the source requirement and correct both comparison and applicable scope.'
+        )
+    if 'source_quote is absent from objective' in validation_feedback:
+        feedback += (
+            ' Copy source_quote as a verbatim contiguous quotation from the saved source text. '
+            'Do not paraphrase, translate, combine separate fragments or convert units inside the quotation. '
+            'Put your interpretation in description and converted quantities in comparison/scope; '
+            'retain the requirement and its applicable binding_ref.'
+        )
+    if 'compares zero position residual' in validation_feedback:
+        feedback += (
+            ' Position residual checks require comparison={"op":"eq","value":0,"unit":"mm"}; '
+            'the target location belongs in scope, not comparison.value. '
+            'rectangular_opening_bounds applies only to a rectangular through-opening in a rectangular plate, '
+            'not a block removed from a cylinder. Recheck the measurement kind against the requested geometry; '
+            'retain unsupported conditions in verification_limits instead of substituting an unrelated measurement.'
+        )
     if 'bounding_box' in validation_feedback:
         feedback += (
             " For this bounding_box error: bounding_box is valid only when the saved user input "
@@ -215,7 +239,9 @@ def _planning_format(model, tool_name, enabled, acceptance_version='engineering-
             'description':'Required complete measurement contract for this modification.'}
     return {'tools':[{'type':'function', 'function':{'name':tool_name,
         'description':'Submit the complete CAD requirements for server validation. This does not execute or approve geometry.',
-        'parameters':schema}}], 'tool_choice':'auto', 'parallel_tool_calls':False}
+        'parameters':schema}}],
+        'tool_choice':{'type':'function', 'function':{'name':tool_name}},
+        'parallel_tool_calls':False}
 
 
 def _planning_content(message, tool_name, enabled):
@@ -224,6 +250,8 @@ def _planning_content(message, tool_name, enabled):
         if not enabled or len(calls)!=1 or calls[0].function.name!=tool_name:
             raise ValueError('submit exactly one requirements tool call; no operations were executed')
         return calls[0].function.arguments
+    if enabled:
+        raise ValueError('submit exactly one requirements tool call; no operations were executed')
     return getattr(message, 'content', None)
 
 MODIFICATION_CONTEXT_PROMPT = '你是一个 CAD 修改需求分析专家。请分析用户对已有零件的修改请求。\n\n当前可编辑模型上下文（可能是 MCAD 源码，也可能是结构化 FreeCAD 状态）:\n```\n{current_code}\n```\n\n'
@@ -269,6 +297,9 @@ def _v2_requirements_prompt(objective, tool_name, *, verified_state=None, requir
         'Use the tool definitions to select measurements and preserve the original quantities and authorized tolerances. '
         'Use a supplied binding_ref for the relevant quotation, or its saved source_input_id for a condition '
         'without a quotation reference. Never treat the reference list as the complete requirements list. '
+        'Copy source_quote verbatim from the saved text, including its original units and punctuation. '
+        'Do not paraphrase, translate or replace an expression with its calculated value inside source_quote; '
+        'put interpretation in description and converted values in comparison/scope. '
         'cube_shape certifies the complete six-faced, orthogonal, equal-edged material solid; '
         'cube_edge measures its intrinsic edge length. Neither may be replaced by a single bounding-box extent. '
         'All cube_*, sphere_* and cylinder_* checks certify complete material primitives. They are not '

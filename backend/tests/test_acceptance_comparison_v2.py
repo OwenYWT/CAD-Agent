@@ -184,3 +184,28 @@ def test_v2_tool_schema_rejects_unsupported_measurement_instructions():
     for model, tool in [(CADPlan, 'submit_cad_plan'), (ModificationPlan, 'submit_modification_plan')]:
         sent = _planning_format(model, tool, True, 'engineering-acceptance.v2')['tools'][0]['function']['parameters']
         assert sent['$defs']['AcceptanceCheckV2']['allOf'] == schema.schema['allOf']
+
+
+@pytest.mark.parametrize('kind,scope', [
+    ('rectangular_opening_bounds', {'axis': [0, 0, 1],
+        'region_min_mm': [0, 0, 0], 'region_max_mm': [5, 5, 5]}),
+    ('semicircular_cut_position', {'axis': [0, 0, 1], 'point_mm': [0, 0, 0]}),
+])
+@pytest.mark.parametrize('comparison', [
+    {'op': 'eq', 'value': 0, 'unit': 'mm'},
+    {'op': 'eq', 'value': 5, 'unit': 'mm'},
+    {'op': 'ge', 'lower': 0, 'unit': 'mm'},
+    {'op': 'range', 'lower': 0, 'upper': 5, 'unit': 'mm'},
+])
+def test_feature_position_tool_schema_matches_runtime_comparison(kind, scope, comparison):
+    from jsonschema import Draft202012Validator
+    from app.contracts.acceptance_v2 import AcceptanceCheckV2
+
+    payload = contract(comparison, kind, scope=scope)['checks'][0]
+    expected = comparison == {'op': 'eq', 'value': 0, 'unit': 'mm'}
+    if expected:
+        AcceptanceCheckV2.model_validate(payload)
+    else:
+        with pytest.raises(ValidationError, match='zero position residual'):
+            AcceptanceCheckV2.model_validate(payload)
+    assert Draft202012Validator(AcceptanceCheckV2.model_json_schema()).is_valid(payload) == expected

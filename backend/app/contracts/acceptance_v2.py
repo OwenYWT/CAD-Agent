@@ -225,7 +225,10 @@ class AcceptanceCheckV2(AcceptanceModel):
         'For segment measurements the axial endpoints come from the actual outer cylindrical face, never '
         'from target dimensions. Use separate checks at each distinct step; bore passage remains a separate check.'))
     description: str = Field(min_length=1)
-    source_quote: str = Field(min_length=1)
+    source_quote: str = Field(min_length=1, description=(
+        'Copy a verbatim contiguous quotation from the saved source text. Preserve its spelling, '
+        'punctuation, quantities and units; do not paraphrase, translate or substitute calculated values. '
+        'Put interpretation in description and converted measurements in comparison/scope.'))
     source_kind: Literal['user', 'confirmed', 'assumption'] = 'user'
     required: bool = True
     binding_ref: str = Field(min_length=1, description='Supplied quotation reference ID, or saved source_input_id when no quotation reference covers the condition; never invent a source.')
@@ -273,6 +276,10 @@ class AcceptanceCheckV2(AcceptanceModel):
         ):
             schema['allOf'].append(when(kind, scope={'required': fields, 'properties': {
                 'frame': {'const': 'world'}, **{field: {'type': 'array'} for field in fields}}}))
+        for kind in ('rectangular_opening_bounds', 'semicircular_cut_position'):
+            schema['allOf'].append(when(kind, comparison={'properties': {
+                'op': {'const': 'eq'}, 'value': {'const': 0}, 'unit': {'const': 'mm'}},
+                'required': ['op', 'value', 'unit']}))
         # The tool sees the same measurement dimensions and discrete quantities
         # the server enforces when it freezes the returned plan.
         schema['allOf'].append({
@@ -325,8 +332,10 @@ class AcceptanceCheckV2(AcceptanceModel):
                 raise ValueError('assembly role does not define this measurement kind')
             if kind == 'assembly_predicate' and (not isinstance(comparison, EqualComparison) or comparison.value != 1):
                 raise ValueError('assembly relationship requires an exact positive predicate')
-        if comparison.unit != ('count' if count else 'mm3' if kind == 'volume' else 'mm'):
-            raise ValueError('comparison unit does not match measurement quantity')
+        expected_unit = 'count' if count else 'mm3' if kind == 'volume' else 'mm'
+        if comparison.unit != expected_unit:
+            raise ValueError('comparison unit does not match measurement quantity: '
+                f'{self.check_id} ({kind}) requires {expected_unit}, got {comparison.unit}')
         if count:
             if any(v != int(v) for k, v in comparison.model_dump().items() if k in {'value', 'lower', 'upper'}):
                 raise ValueError('counts must be integers')
