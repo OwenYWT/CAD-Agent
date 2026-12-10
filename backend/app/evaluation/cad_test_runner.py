@@ -38,6 +38,9 @@ class CadTestRunnerConfig:
     def resolved_delivery_script(self) -> Path:
         return (_ENGINE_ROOT / "check_native_delivery.py").resolve()
 
+    def resolved_assembly_script(self) -> Path:
+        return (_ENGINE_ROOT / "check_assembly.py").resolve()
+
     def resolved_case(self, case_id: str) -> Path | None:
         if self.dataset_root is None:
             return None
@@ -150,6 +153,107 @@ def _load_score(path: Path) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("CADTest score must be a JSON object")
     return value
+
+
+def run_native_assembly_check(
+    *,
+    artifact_path: Path,
+    case_id: str,
+    dataset_hash: str,
+    workflow_id: str,
+    candidate_revision_id: str,
+    contract: Mapping[str, Any],
+    config: CadTestRunnerConfig,
+) -> dict[str, Any]:
+    """Inspect an existing sealed FCStd without modifying it or invoking CADTest."""
+    from cadtest.assembly import (
+        CONTRACT_SCHEMA,
+        RECEIPT_SCHEMA,
+        contract_digest,
+        validate_contract,
+    )
+
+    artifact = Path(artifact_path).resolve()
+    if not artifact.is_file():
+        return {"status": "unavailable", "reason": "assembly_artifact_missing"}
+    try:
+        specification = validate_contract(contract)
+    except (TypeError, ValueError) as exc:
+        return {"status": "undetermined", "reason": "s3_contract_invalid", "error": str(exc)}
+    if specification["schema_version"] not in {CONTRACT_SCHEMA, "cadtest-s3-contract.v2"} or specification["case_id"] != case_id:
+        return {"status": "undetermined", "reason": "s3_contract_identity_mismatch"}
+    if specification["applicability"] == "not_applicable":
+        return {"status": "not_applicable", "reason": "contract_declares_no_assembly"}
+    artifact_format = specification.get("artifact_format", "fcstd")
+    if artifact.suffix.casefold() not in ({".step", ".stp"} if artifact_format == "step" else {".fcstd"}):
+        return {"status": "undetermined", "reason": "assembly_artifact_format_mismatch"}
+
+    script = config.resolved_assembly_script()
+    if not script.is_file():
+        return {"status": "unavailable", "reason": "assembly_checker_missing"}
+    try:
+        config = config.pinned()
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        return {"status": "unavailable", "reason": "assembly_checker_image_unavailable",
+                "error": f"{type(exc).__name__}: {str(exc)[:500]}"}
+    artifact_sha = _sha256(artifact)
+    checker_sha = hashlib.sha256(
+        f"{_sha256(script)}:{config.scorer_image}".encode("utf-8")
+    ).hexdigest()
+    contract_sha = contract_digest(specification)
+    output = config.root / "cad_test" / f"assembly-{uuid4().hex}"
+    output.mkdir(parents=True, exist_ok=False)
+    contract_path = output / "contract.json"
+    identity_path = output / "identity.json"
+    receipt_path = output / "assembly-check.json"
+    contract_path.write_text(
+        json.dumps(specification, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+        encoding="utf-8",
+    )
+    identity = {
+        "case_id": case_id,
+        "dataset_hash": dataset_hash,
+        "workflow_id": workflow_id,
+        "candidate_revision_id": candidate_revision_id,
+        "artifact_sha256": artifact_sha,
+        "contract_sha256": contract_sha,
+        "checker_sha256": checker_sha,
+        "artifact_name": artifact.name,
+    }
+    identity_path.write_text(json.dumps(identity, sort_keys=True), encoding="utf-8")
+    try:
+        command = [
+            config.resolved_container_runtime(), "run", "--rm", "--network", "none",
+            "--memory", "2g", "--cpus", "1", "--pids-limit", "256",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            *_container_bind_mount(artifact.parent, "/input", readonly=True),
+            *_container_bind_mount(contract_path, "/contract.json", readonly=True),
+            *_container_bind_mount(script, "/code/check_assembly.FCMacro", readonly=True),
+            *_container_bind_mount(output, "/out", readonly=False),
+            "--entrypoint", "/opt/freecad/bin/FreeCADCmd", config.resolved_image(),
+            "--console", "/code/check_assembly.FCMacro",
+        ]
+        completed = subprocess.run(
+            command, cwd=str(script.parent), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=config.timeout_seconds,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"status": "unavailable", "reason": "assembly_checker_runtime_failed",
+                "error": f"{type(exc).__name__}: {str(exc)[:500]}"}
+    if completed.returncode != 0 or not receipt_path.is_file():
+        return {"status": "unavailable", "reason": "assembly_checker_execution_failed"}
+    try:
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"status": "undetermined", "reason": "assembly_checker_receipt_invalid"}
+    if not isinstance(receipt, dict) or receipt.get("schema_version") != RECEIPT_SCHEMA:
+        return {"status": "undetermined", "reason": "assembly_checker_receipt_invalid"}
+    if any(receipt.get(key) != value for key, value in identity.items()):
+        return {"status": "undetermined", "reason": "assembly_checker_identity_mismatch"}
+    if _sha256(artifact) != artifact_sha:
+        return {"status": "undetermined", "reason": "fcstd_changed_during_assembly_check"}
+    return receipt
 
 
 def _run_internal_scorer(

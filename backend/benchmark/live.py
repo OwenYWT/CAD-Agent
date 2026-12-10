@@ -355,6 +355,12 @@ def benchmark_row_from_live_report(
                 value = identity.get(key)
                 if value is not None:
                     row[key] = str(value)
+    assembly_acceptance = report.get("assembly_acceptance")
+    if isinstance(assembly_acceptance, Mapping):
+        row["assembly_acceptance"] = dict(assembly_acceptance)
+    cad_test_seal = report.get("cad_test_seal")
+    if isinstance(cad_test_seal, Mapping):
+        row["cad_test_seal"] = dict(cad_test_seal)
     cad_test_required = case.get("cad_test_required", True) is True
     row["evaluation_scope"] = "cad_test" if cad_test_required else "delivery_only"
     row["passed"] = live_execution_succeeded(row) and artifact_gate["passed"] and (
@@ -459,7 +465,14 @@ async def run_live_case(
     is_2d = case.get("path") == "2d"
     cad_test_required = case.get("cad_test_required", True) is True
     output_formats = ["dxf"] if is_2d else ["step", "stl"]
-    if cad_test_required and not is_2d:
+    stage_contracts = case.get("stage_contracts")
+    s3_contract = stage_contracts.get("S3") if isinstance(stage_contracts, Mapping) else None
+    s3_step_contract = (
+        isinstance(s3_contract, Mapping)
+        and s3_contract.get("schema_version") == "cadtest-s3-contract.v2"
+        and s3_contract.get("artifact_format") == "step"
+    )
+    if cad_test_required and not is_2d and not s3_step_contract:
         output_formats.append("fcstd")
     submission = await submitter(
         context.principal,

@@ -18,7 +18,11 @@ from benchmark.cad_test_engine.dataset import load_dataset, resolve_dataset_root
 from benchmark.cad_test_engine.reference_contract import has_current_reference_evidence, requires_reference_contract
 from .cad_test_evidence import cad_test_observation_complete
 
-from .cad_test_runner import CadTestRunnerConfig, run_native_delivery_check
+from .cad_test_runner import (
+    CadTestRunnerConfig,
+    run_native_assembly_check,
+    run_native_delivery_check,
+)
 from .integration import attach_cad_test_artifacts, attach_cad_test_observation
 from .mode import EvaluationMode, resolve_mode
 from .store import FileEvaluationStore
@@ -461,6 +465,41 @@ async def observe_sealed_candidate(
                 )
                 return
             local_paths[kind] = destination
+        try:
+            dataset_case = load_dataset(config.dataset_root, verify_files=True).case(case_id)
+            stage_contracts = dataset_case.get("stage_contracts") or {}
+            s3_contract = stage_contracts.get("S3") if isinstance(stage_contracts, Mapping) else None
+            if isinstance(s3_contract, Mapping):
+                identity = {
+                    "case_id": case_id,
+                    "dataset_hash": str(source.get("dataset_hash") or ""),
+                    "workflow_id": str(workflow_id),
+                    "candidate_revision_id": str(candidate_revision_id),
+                }
+                artifact_format = str(s3_contract.get("artifact_format") or "fcstd")
+                if artifact_format not in {"fcstd", "step"}:
+                    assembly = {"status": "undetermined", "reason": "unsupported_assembly_artifact_format"}
+                elif artifact_format not in local_paths:
+                    assembly = {"status": "unavailable", "reason": f"sealed_{artifact_format}_missing"}
+                else:
+                    assembly = await asyncio.to_thread(
+                        run_native_assembly_check,
+                        artifact_path=local_paths[artifact_format],
+                        case_id=case_id,
+                        dataset_hash=identity["dataset_hash"],
+                        workflow_id=identity["workflow_id"],
+                        candidate_revision_id=identity["candidate_revision_id"],
+                        contract=s3_contract,
+                        config=config,
+                    )
+                assembly = {**identity, **assembly}
+                await asyncio.to_thread(
+                    FileEvaluationStore(report_root).attach_assembly_acceptance,
+                    evaluation_run_id_for_workflow(workflow_id),
+                    assembly,
+                )
+        except Exception as exc:
+            logger.warning("S3 assembly acceptance unavailable: %s", type(exc).__name__)
         try:
             await asyncio.to_thread(
                 attach_cad_test_artifacts,

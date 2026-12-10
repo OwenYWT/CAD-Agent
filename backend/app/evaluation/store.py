@@ -170,6 +170,34 @@ class FileEvaluationStore:
         return target
 
     @_report_transaction
+    def attach_assembly_acceptance(
+        self,
+        evaluation_run_id: str,
+        receipt: Mapping[str, Any],
+    ) -> Path:
+        """Attach an S3 receipt only to its exact live attempt identity."""
+        target = self.path_for(evaluation_run_id)
+        report = self._read(target)
+        source = report.get("source")
+        workflow_id = report.get("workflow_id")
+        candidate_revision_id = report.get("candidate_revision_id")
+        if not isinstance(source, Mapping):
+            raise ValueError("S3 receipt source identity is missing")
+        expected = {
+            "case_id": str(source.get("id") or ""),
+            "dataset_hash": source.get("dataset_hash"),
+            "workflow_id": workflow_id,
+            "candidate_revision_id": candidate_revision_id,
+        }
+        if any(not value or receipt.get(key) != value for key, value in expected.items()):
+            raise ValueError("S3 receipt identity does not match live attempt")
+        previous = report.get("assembly_acceptance")
+        if previous is not None and previous != dict(receipt):
+            raise ValueError("S3 receipt for this live attempt cannot be replaced")
+        report["assembly_acceptance"] = dict(receipt)
+        return self._write(target, report)
+
+    @_report_transaction
     def record_cad_test_seal(
         self,
         evaluation_run_id: str,

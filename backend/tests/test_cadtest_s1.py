@@ -78,7 +78,8 @@ def test_live_s1_uses_same_attempt_requirements(tmp_path, monkeypatch, mutation,
 
     assert stages["S1"]["status"] == expected
     assert stages["S1"]["release_eligible"] is False
-    assert all(stages[f"S{index}"]["status"] == "not_implemented" for index in range(3, 8))
+    assert stages["S3"]["status"] == "undetermined"
+    assert all(stages[f"S{index}"]["status"] == "not_implemented" for index in range(4, 8))
 
 
 def test_s1_evidence_survives_downstream_modeling_failure(tmp_path, monkeypatch):

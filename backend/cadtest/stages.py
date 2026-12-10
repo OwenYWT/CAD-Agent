@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from .assembly import evaluate_run as evaluate_s3, validate_contract as validate_s3_contract
 from .requirements import evaluate as evaluate_s1, validate_contract as validate_s1_contract
 
 
@@ -59,14 +60,26 @@ def evaluate_attempt(
         outcomes["S1"] = _undetermined("S1", "stage_contract_missing")
 
     outcomes["S2"] = _undetermined("S2", "authoritative_cadtest_receipt_required")
+    s3_contract = contracts.get("S3")
+    if isinstance(s3_contract, Mapping):
+        try:
+            specification = validate_s3_contract(s3_contract)
+            if specification["case_id"] != str(case.get("id")):
+                outcomes["S3"] = _undetermined("S3", "case_contract_mismatch")
+            else:
+                outcomes["S3"] = evaluate_s3(specification, run, dataset_hash=dataset_hash)
+        except (TypeError, ValueError, KeyError):
+            outcomes["S3"] = _undetermined("S3", "stage_contract_invalid")
+    else:
+        outcomes["S3"] = _undetermined("S3", "s3_contract_missing")
 
-    outcomes.update({stage: _not_implemented(stage) for stage in STAGES[2:]})
+    outcomes.update({stage: _not_implemented(stage) for stage in STAGES[3:]})
     return outcomes
 
 
 def summarize_attempts(attempts: list[Mapping[str, Any]]) -> dict[str, dict[str, int]]:
     summaries = {
-        stage: {"passed": 0, "failed": 0, "blocked": 0, "unavailable": 0,
+        stage: {"passed": 0, "failed": 0, "blocked": 0, "unavailable": 0, "not_applicable": 0,
                 "undetermined": 0, "not_implemented": 0, "error": 0, "total": 0}
         for stage in STAGES
     }

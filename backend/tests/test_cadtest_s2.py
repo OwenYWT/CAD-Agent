@@ -110,7 +110,8 @@ def test_live_stage_evaluator_uses_same_attempt_receipt_without_rescoring():
     assert result["S2"]["status"] == "passed"
     assert result["S2"]["evidence"]["artifact_sha256"] == "d" * 64
     assert result["S1"]["status"] == "undetermined"
-    assert all(result[f"S{index}"]["status"] == "not_implemented" for index in range(3, 8))
+    assert result["S3"]["status"] == "undetermined"
+    assert all(result[f"S{index}"]["status"] == "not_implemented" for index in range(4, 8))
 
 
 def test_live_s2_accepts_batch_source_identity_using_id_field():

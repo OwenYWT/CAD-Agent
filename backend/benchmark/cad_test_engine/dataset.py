@@ -79,6 +79,15 @@ class CadTestDataset:
                 if stage_contracts is not None:
                     if not isinstance(stage_contracts, dict):
                         raise ValueError(f"CADTest stage contracts must be an object: {case_id}")
+                    if "S3" in stage_contracts:
+                        from cadtest.assembly import validate_contract
+
+                        try:
+                            specification = validate_contract(stage_contracts["S3"])
+                        except (TypeError, ValueError) as exc:
+                            raise ValueError(f"invalid CADTest S3 contract: {case_id}") from exc
+                        if specification["case_id"] != case_id:
+                            raise ValueError(f"CADTest S3 contract case identity mismatch: {case_id}")
                     result["stage_contracts"] = stage_contracts
                 return result
         raise KeyError(f"unknown CADTest case: {case_id}")

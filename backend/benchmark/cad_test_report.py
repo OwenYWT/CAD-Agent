@@ -599,7 +599,10 @@ def _stage_panel(run: Mapping[str, Any]) -> str:
             '尚未接入的阶段评估器显示 not_implemented。阶段结果不覆盖原 CADTest 评分与交付状态。</p>'
             '<table class="compact"><thead><tr><th>阶段</th><th>状态</th><th>原因</th></tr></thead><tbody>'
             + ''.join(rows) + '</tbody></table><details><summary>S1 逐项依据与观测值</summary><pre>'
-            + _escape(json.dumps(stages.get("S1", {}), ensure_ascii=False, indent=2)) + '</pre></details></details>')
+            + _escape(json.dumps(stages.get("S1", {}), ensure_ascii=False, indent=2))
+            + '</pre></details><details><summary>S3 assembly evidence</summary><pre>'
+            + _escape(json.dumps(stages.get("S3", {}), ensure_ascii=False, indent=2))
+            + '</pre></details></details>')
 
 
 def _stage_summary(report: Mapping[str, Any]) -> str:
@@ -620,13 +623,19 @@ def _stage_summaries(report: Mapping[str, Any]) -> str:
         if stage == "S1" or not isinstance(counts, Mapping):
             continue
         total = counts.get("total", 0)
+        not_applicable = counts.get("not_applicable", 0)
+        applicable_total = max(0, total - not_applicable)
         sections.append(
             f'<section><h2>{_escape(stage)} stage summary</h2>'
-            f'<p>passed {counts.get("passed", 0)} / {total}; '
+            f'<p>passed {counts.get("passed", 0)} / {applicable_total} applicable attempts '
+            f'({not_applicable} explicitly not applicable); '
             f'failed {counts.get("failed", 0)}; '
             f'undetermined {counts.get("undetermined", 0)}; '
+            f'unavailable {counts.get("unavailable", 0)}; '
+            f'not applicable {counts.get("not_applicable", 0)}; '
+            f'blocked {counts.get("blocked", 0)}; '
             f'error {counts.get("error", 0)}</p>'
-            '<p>All attempts remain in the denominator. This staged result is diagnostic and is not release eligible.</p></section>'
+            '<p>All attempts remain visible. Explicit not-applicable cases are reported separately from the applicable pass denominator. This staged result is diagnostic and is not release eligible.</p></section>'
         )
     return base + "".join(sections)
 
