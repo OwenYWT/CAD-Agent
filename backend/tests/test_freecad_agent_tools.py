@@ -67,6 +67,44 @@ async def test_discover_describe_and_dispatch_actual_api_operation_contract():
 
 
 @pytest.mark.asyncio
+async def test_repeated_constraint_schema_lookup_reuses_evidence_after_plan_rejection():
+    invalid = copy.deepcopy(_valid_plan())
+    constraint = {
+        "op_id": "anchor-x",
+        "action": "sketch.add_constraint",
+        "args": {
+            "sketch": "BaseSketch",
+            "kind": "distance_x",
+            "first": {"geometry_index": 0, "point_position": 3},
+            "second": {"datum": "origin"},
+            "value_mm": 5,
+        },
+    }
+    invalid["operations"].insert(3, constraint)
+    corrected = copy.deepcopy(invalid)
+    corrected["operations"][3]["args"].pop("second")
+
+    provider = ProviderTurns(
+        [call("freecad_describe_operation", {"action": "sketch.add_constraint"}, "schema")],
+        [call("freecad_execute", invalid, "invalid-plan")],
+        [call("freecad_describe_operation", {"action": "sketch.add_constraint"}, "schema-retry")],
+        [call("freecad_execute", corrected, "corrected-plan")],
+    )
+
+    result = await generate(provider)
+
+    assert result.operation_plan.operations[3].args["kind"] == "distance_x"
+    assert len(provider.requests) == 4
+    retry_instruction = provider.requests[2]["messages"][-1]["content"]
+    assert "omit second entirely" in retry_instruction
+    repeated_schema = next(
+        message for message in provider.requests[3]["messages"]
+        if message.get("tool_call_id") == "schema-retry"
+    )
+    assert json.loads(repeated_schema["content"])["action"] == "sketch.add_constraint"
+
+
+@pytest.mark.asyncio
 async def test_inspection_can_page_beyond_three_calls_without_losing_measured_values():
     provider = ProviderTurns(*[
         [call("freecad_inspect", {"objects": ["Pad"], "fields": ["properties"], "offset": i, "limit": 1}, f"read_{i}")]

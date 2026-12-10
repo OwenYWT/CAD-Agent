@@ -526,6 +526,12 @@ def compile_common_generation(
     output_formats: tuple[str, ...],
 ) -> FreeCADOperationPlan | None:
     """Compile supported primitives from actual dimensions; return None if unsafe."""
+    description = requirements.get("description")
+    design_brief = requirements.get("design_brief")
+    if (isinstance(description, str) and description.strip()) or (
+        isinstance(design_brief, dict) and bool(design_brief)
+    ):
+        return None
     part_type = str(requirements.get("part_type") or "").lower()
     try:
         dimensions = {str(key).lower(): float(value)

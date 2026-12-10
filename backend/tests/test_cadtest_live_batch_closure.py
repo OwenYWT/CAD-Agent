@@ -57,6 +57,42 @@ def test_historical_model_verdict_requires_current_evidence():
 
 
 @pytest.mark.asyncio
+async def test_live_batch_waits_for_v2_worker_startup(monkeypatch):
+    from app import temporal_client
+    from benchmark import cad_test_batch
+
+    attempts = 0
+
+    async def readiness():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise temporal_client.TemporalWorkerUnavailable("workflow worker has no active poller")
+        return {"status": "ready", "workflow_pollers": 1, "activity_pollers": 1}
+
+    monkeypatch.setattr(temporal_client, "temporal_agent_v2_worker_readiness", readiness)
+
+    result = await cad_test_batch._wait_for_agent_v2_worker(timeout_seconds=1, poll_seconds=0)
+
+    assert result["status"] == "ready"
+    assert attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_live_batch_stops_after_worker_startup_timeout(monkeypatch):
+    from app import temporal_client
+    from benchmark import cad_test_batch
+
+    async def readiness():
+        raise temporal_client.TemporalWorkerUnavailable("workflow worker has no active poller")
+
+    monkeypatch.setattr(temporal_client, "temporal_agent_v2_worker_readiness", readiness)
+
+    with pytest.raises(SystemExit, match="V2 Worker did not become ready"):
+        await cad_test_batch._wait_for_agent_v2_worker(timeout_seconds=0.001, poll_seconds=0.001)
+
+
+@pytest.mark.asyncio
 async def test_batch_submission_exception_keeps_json_and_jsonl_unscored(tmp_path, monkeypatch):
     from unittest.mock import AsyncMock
     from app.evaluation import cad_test_observer
@@ -67,6 +103,8 @@ async def test_batch_submission_exception_keeps_json_and_jsonl_unscored(tmp_path
     monkeypatch.setattr(cad_test_observer, "cad_test_required_from_environment", lambda: True)
     monkeypatch.setattr(cad_test_observer, "require_temporal_worker_build_id", lambda: "test-build")
     monkeypatch.setattr(cad_test_observer, "validate_cad_test_worker_config", lambda: "dataset")
+    from app import temporal_client
+    monkeypatch.setattr(temporal_client, "temporal_agent_v2_worker_readiness", AsyncMock(return_value={"status": "ready"}))
     monkeypatch.setattr(benchmark_eval, "_resolve_live_workspace", AsyncMock(return_value=(uuid4(), uuid4(), uuid4())))
     monkeypatch.setattr(cad_test_batch, "_select_cases", lambda *args: [{
         "id": "case", "difficulty": "basic", "path": "extrude_cut", "description": "a solid",
@@ -84,6 +122,64 @@ async def test_batch_submission_exception_keeps_json_and_jsonl_unscored(tmp_path
     }
     assert report["summary"]["overall"]["pass@1"]["mean"] is None
     assert report_path.with_suffix(".html").is_file()
+    html = report_path.with_suffix(".html").read_text(encoding="utf-8")
+    assert "S7 stage summary" in html
+    assert "当前仅 S1 显式检查项" not in html
+
+
+@pytest.mark.asyncio
+async def test_batch_projects_same_attempt_cadtest_receipt_into_report_only(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.evaluation import cad_test_observer
+    from benchmark import cad_test_batch, eval as benchmark_eval
+
+    args = cad_test_batch._parser().parse_args([
+        "live", "--cases", "all", "--limit", "1", "--repeat", "1",
+        "--document-id", str(uuid4()), "--report-root", str(tmp_path),
+    ])
+    monkeypatch.setattr(cad_test_observer, "cad_test_required_from_environment", lambda: True)
+    monkeypatch.setattr(cad_test_observer, "require_temporal_worker_build_id", lambda: "worker-1")
+    monkeypatch.setattr(cad_test_observer, "validate_cad_test_worker_config", lambda: "dataset-1")
+    from app import temporal_client
+    monkeypatch.setattr(temporal_client, "temporal_agent_v2_worker_readiness", AsyncMock(return_value={"status": "ready"}))
+    monkeypatch.setattr(benchmark_eval, "_resolve_live_workspace", AsyncMock(return_value=(uuid4(), uuid4(), uuid4())))
+    case = {"id": "case-1", "difficulty": "basic", "path": "2d", "description": "drawing"}
+    monkeypatch.setattr(cad_test_batch, "_select_cases", lambda *args: [case])
+    row = {
+        "case_id": "case-1", "repeat": 1, "executed": True, "passed": True,
+        "evaluation_scope": "cad_test", "evaluation_status": "scored", "model_verdict": True,
+        "live_report_status": "finished", "source": {
+            "case_id": "case-1", "dataset_hash": "dataset-1", "workflow_id": "workflow-1",
+            "modeling_path": "2d",
+        },
+        "live_evaluation": {"workflow_id": "workflow-1", "status": "finished"},
+        "artifact_gate": {"passed": True, "dxf_readable": True},
+        "cad_test": {
+            "status": "passed", "verdict": True, "model_verdict": True,
+            "case": {"id": "case-1", "dataset_hash": "dataset-1", "scorer_image": "sha256:" + "c" * 64},
+            "identity": {**{key: True for key in (
+                "case_match", "dataset_match", "workflow_match", "evaluator_build_match",
+                "worker_build_match", "artifact_match",
+            )}, "workflow_id": "workflow-1", "artifact_sha256": "d" * 64},
+            "artifact": {"sha256": "d" * 64}, "delivery": {"status": "passed"},
+            "checks": [{"id": "dxf.reference_geometry.v1", "role": "required", "status": "pass"}],
+        },
+    }
+    live_case = AsyncMock(return_value=row)
+    monkeypatch.setattr(cad_test_batch, "run_live_case", live_case)
+
+    assert await cad_test_batch._live(args, SimpleNamespace(dataset_hash="dataset-1")) == 0
+
+    report_path = next(tmp_path.glob("cad_test/*/report.json"))
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    persisted_row = json.loads(report_path.with_name("results.jsonl").read_text(encoding="utf-8"))
+    assert live_case.await_count == 1
+    assert report["cases"][0]["runs"][0]["stage_acceptance"]["S2"]["status"] == "passed"
+    assert report["cases"][0]["runs"][0]["stage_acceptance"]["S1"]["status"] == "undetermined"
+    assert "stage_acceptance" not in persisted_row
+    assert persisted_row["passed"] is True
+    assert report["summary"]["overall"]["pass@1"]["mean"] == 1.0
 
 
 @pytest.mark.asyncio

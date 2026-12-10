@@ -111,6 +111,33 @@ def _write_batch_report(output: Path, report: dict[str, Any]) -> tuple[Path, Pat
     return report_path, html_path
 
 
+async def _wait_for_agent_v2_worker(
+    *, timeout_seconds: float = 120.0, poll_seconds: float = 1.0,
+) -> dict[str, Any]:
+    from app.temporal_client import (
+        TemporalWorkerUnavailable,
+        temporal_agent_v2_worker_readiness,
+    )
+
+    if timeout_seconds <= 0 or poll_seconds < 0:
+        raise ValueError("worker readiness timeout must be positive and poll interval non-negative")
+    deadline = time.monotonic() + timeout_seconds
+    announced = False
+    while True:
+        try:
+            return await temporal_agent_v2_worker_readiness()
+        except TemporalWorkerUnavailable as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SystemExit(
+                    f"CAD-Agent V2 Worker did not become ready within {timeout_seconds:g} seconds: {exc}"
+                ) from exc
+            if not announced:
+                print("Waiting for the CAD-Agent V2 Worker to register its Temporal pollers...", flush=True)
+                announced = True
+            await asyncio.sleep(min(poll_seconds, remaining))
+
+
 def _score(args: argparse.Namespace, dataset: CadTestDataset) -> int:
     configure_process_mode("observe")
     case = dataset.case(args.case_id)
@@ -180,6 +207,7 @@ async def _live(args: argparse.Namespace, dataset: CadTestDataset) -> int:
     configured_dataset_hash = validate_cad_test_worker_config()
     if configured_dataset_hash != dataset.dataset_hash:
         raise SystemExit("CLI CADTest dataset hash differs from the validated Worker configuration")
+    await _wait_for_agent_v2_worker()
 
     principal = local_anonymous_principal()
     project_id, branch_id, base_revision_id = await _resolve_live_workspace(

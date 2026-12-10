@@ -44,6 +44,21 @@ def test_compiler_builds_a_box_from_canonical_cube_requirements():
     assert result.operations[-1].action == "document.export"
 
 
+def test_compiler_declines_primitive_when_natural_language_requires_a_cut():
+    requirements = {
+        "part_type": "cylinder",
+        "dimensions": {"diameter": 60, "height": 150},
+        "features": ["base_cylinder:diameter=60,height=150"],
+        "constraints": ["sketch_fully_constrained=true"],
+        "description": "Remove a rectangular block from the upper positive-X side.",
+        "design_brief": {
+            "functional_requirements": ["The rectangular cut opens at the top and positive-X side."]
+        },
+    }
+
+    assert compile_common_generation(requirements, output_formats=("step", "stl")) is None
+
+
 def test_existing_singular_centered_hole_grammar_remains_supported():
     # Actual persisted output of the existing requirements planner. A singular
     # centered-hole descriptor has one position; an explicit non-one count or

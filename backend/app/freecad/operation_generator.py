@@ -596,6 +596,15 @@ class FreeCADOperationGenerator:
                 'call freecad_inspect with objects and fields as tool arguments; otherwise '
                 'return a valid modeling operation without those inspection fields.'
             )
+        if any(
+            f'{kind} second reference requirement is not satisfied' in str(item.get('reason', ''))
+            for item in differences
+            for kind in ('distance_x', 'distance_y')
+        ):
+            return (
+                ' For distance_x and distance_y, include the first point reference and value_mm, '
+                'but omit second entirely; do not use the origin datum as a second reference.'
+            )
         return ''
 
     @staticmethod
@@ -654,6 +663,7 @@ class FreeCADOperationGenerator:
         capability_queries = []
         capability_evidence = []
         capability_results = set()
+        replayed_capability_results = set()
         inspection_queries = set()
         tool_evidence = []
         pending_call = None
@@ -826,9 +836,10 @@ class FreeCADOperationGenerator:
                     else:
                         evidence = read_tool(name, arguments, state=base_state)
                         identity = json.dumps(evidence, sort_keys=True, ensure_ascii=False)
-                        # The bounded profile-repair loop may reread the same schema after a rejection.
                         if identity in capability_results and not profile_context:
-                            raise ValueError("capability lookup repeated without new information")
+                            if identity in replayed_capability_results:
+                                raise ValueError("capability lookup repeated more than once without new information")
+                            replayed_capability_results.add(identity)
                         capability_results.add(identity)
                         tool_evidence.append({"call": pending_call, "result": evidence})
                         messages.extend([assistant_message, {"role": "tool", "tool_call_id": pending_call["id"],
