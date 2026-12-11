@@ -602,6 +602,8 @@ def _stage_panel(run: Mapping[str, Any]) -> str:
             + _escape(json.dumps(stages.get("S1", {}), ensure_ascii=False, indent=2))
             + '</pre></details><details><summary>S3 assembly evidence</summary><pre>'
             + _escape(json.dumps(stages.get("S3", {}), ensure_ascii=False, indent=2))
+            + '</pre></details><details><summary>S6 drawing evidence</summary><pre>'
+            + _escape(json.dumps(stages.get("S6", {}), ensure_ascii=False, indent=2))
             + '</pre></details></details>')
 
 

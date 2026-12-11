@@ -88,6 +88,15 @@ class CadTestDataset:
                             raise ValueError(f"invalid CADTest S3 contract: {case_id}") from exc
                         if specification["case_id"] != case_id:
                             raise ValueError(f"CADTest S3 contract case identity mismatch: {case_id}")
+                    if "S6" in stage_contracts:
+                        from cadtest.drawing import validate_contract
+
+                        try:
+                            specification = validate_contract(stage_contracts["S6"])
+                        except (TypeError, ValueError) as exc:
+                            raise ValueError(f"invalid CADTest S6 contract: {case_id}") from exc
+                        if specification["case_id"] != case_id:
+                            raise ValueError(f"CADTest S6 contract case identity mismatch: {case_id}")
                     result["stage_contracts"] = stage_contracts
                 return result
         raise KeyError(f"unknown CADTest case: {case_id}")

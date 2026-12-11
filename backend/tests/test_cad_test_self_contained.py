@@ -38,7 +38,18 @@ def test_dataset_loader_reads_data_without_importing_external_package(tmp_path):
     case_root.mkdir(parents=True)
     (case_root / "prompt.txt").write_text("Create a test solid.", encoding="utf-8")
     case_json = case_root / "case.json"
-    stage_contracts = {"S1": {"schema_version": "cadtest-s1-contract.v1"}}
+    stage_contracts = {
+        "S1": {"schema_version": "cadtest-s1-contract.v1"},
+        "S6": {
+            "schema_version": "cadtest-s6-contract.v1",
+            "case_id": "ctb-test",
+            "applicability": "applicable",
+            "drawing_scope": "planar_2d",
+            "artifact_format": "dxf",
+            "units": "mm",
+            "required_check_ids": ["dxf.reference_geometry.v1"],
+        },
+    }
     case_json.write_text(json.dumps({"stage_contracts": stage_contracts}), encoding="utf-8")
     case_hash = hashlib.sha256(case_json.read_bytes()).hexdigest()
     manifest = {
