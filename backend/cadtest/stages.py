@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from .assembly import evaluate_run as evaluate_s3, validate_contract as validate_s3_contract
+from .engineering import evaluate_contract as evaluate_s4_contract, validate_contract as validate_s4_contract
 from .requirements import evaluate as evaluate_s1, validate_contract as validate_s1_contract
 
 
@@ -73,7 +74,17 @@ def evaluate_attempt(
     else:
         outcomes["S3"] = _undetermined("S3", "s3_contract_missing")
 
-    outcomes.update({stage: _not_implemented(stage) for stage in STAGES[3:]})
+    s4_contract = contracts.get("S4")
+    if isinstance(s4_contract, Mapping):
+        try:
+            specification = validate_s4_contract(s4_contract)
+            outcomes["S4"] = evaluate_s4_contract(specification, case_id=str(case.get("id")))
+        except (TypeError, ValueError, KeyError):
+            outcomes["S4"] = _undetermined("S4", "stage_contract_invalid")
+    else:
+        outcomes["S4"] = _not_implemented("S4")
+
+    outcomes.update({stage: _not_implemented(stage) for stage in STAGES[4:]})
     return outcomes
 
 
