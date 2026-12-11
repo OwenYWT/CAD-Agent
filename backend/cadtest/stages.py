@@ -6,6 +6,7 @@ from typing import Any, Mapping
 
 from .assembly import evaluate_run as evaluate_s3, validate_contract as validate_s3_contract
 from .drawing import evaluate_run as evaluate_s6, validate_contract as validate_s6_contract
+from .delivery import evaluate_run as evaluate_s7, validate_contract as validate_s7_contract
 from .engineering import evaluate_contract as evaluate_s4_contract, validate_contract as validate_s4_contract
 from .manufacturing import evaluate_run as evaluate_s5, validate_contract as validate_s5_contract
 from .requirements import evaluate as evaluate_s1, validate_contract as validate_s1_contract
@@ -108,7 +109,18 @@ def evaluate_attempt(
             outcomes["S6"] = _undetermined("S6", "stage_contract_invalid")
     else:
         outcomes["S6"] = _not_implemented("S6")
-    outcomes["S7"] = _not_implemented("S7")
+    s7_contract = contracts.get("S7")
+    if isinstance(s7_contract, Mapping):
+        try:
+            specification = validate_s7_contract(s7_contract)
+            if specification["case_id"] != str(case.get("id")):
+                outcomes["S7"] = _undetermined("S7", "case_contract_mismatch")
+            else:
+                outcomes["S7"] = evaluate_s7(specification, run, dataset_hash=dataset_hash)
+        except (TypeError, ValueError, KeyError):
+            outcomes["S7"] = _undetermined("S7", "stage_contract_invalid")
+    else:
+        outcomes["S7"] = _not_implemented("S7")
     return outcomes
 
 

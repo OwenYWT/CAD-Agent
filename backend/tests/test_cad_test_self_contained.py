@@ -49,6 +49,12 @@ def test_dataset_loader_reads_data_without_importing_external_package(tmp_path):
             "units": "mm",
             "required_check_ids": ["dxf.reference_geometry.v1"],
         },
+        "S7": {
+            "schema_version": "cadtest-s7-contract.v1",
+            "case_id": "ctb-test",
+            "applicability": "applicable",
+            "required_artifact_kinds": ["fcstd", "step", "stl"],
+        },
     }
     case_json.write_text(json.dumps({"stage_contracts": stage_contracts}), encoding="utf-8")
     case_hash = hashlib.sha256(case_json.read_bytes()).hexdigest()
