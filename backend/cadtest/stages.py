@@ -6,6 +6,7 @@ from typing import Any, Mapping
 
 from .assembly import evaluate_run as evaluate_s3, validate_contract as validate_s3_contract
 from .engineering import evaluate_contract as evaluate_s4_contract, validate_contract as validate_s4_contract
+from .manufacturing import evaluate_run as evaluate_s5, validate_contract as validate_s5_contract
 from .requirements import evaluate as evaluate_s1, validate_contract as validate_s1_contract
 
 
@@ -84,7 +85,17 @@ def evaluate_attempt(
     else:
         outcomes["S4"] = _not_implemented("S4")
 
-    outcomes.update({stage: _not_implemented(stage) for stage in STAGES[4:]})
+    s5_contract = contracts.get("S5")
+    if isinstance(s5_contract, Mapping):
+        try:
+            specification = validate_s5_contract(s5_contract)
+            outcomes["S5"] = evaluate_s5(specification, run, dataset_hash=dataset_hash)
+        except (TypeError, ValueError, KeyError):
+            outcomes["S5"] = _undetermined("S5", "stage_contract_invalid")
+    else:
+        outcomes["S5"] = _not_implemented("S5")
+
+    outcomes.update({stage: _not_implemented(stage) for stage in STAGES[5:]})
     return outcomes
 
 

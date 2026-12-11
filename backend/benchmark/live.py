@@ -246,6 +246,69 @@ def _live_evaluation_snapshot(
     return snapshot
 
 
+async def _attach_s5_dfm_evidence(
+    row: dict[str, Any],
+    report: Mapping[str, Any] | None,
+    *,
+    principal: Any,
+    evidence_loader: Callable[..., Awaitable[dict[str, Any]]] | None = None,
+) -> None:
+    """Attach only persisted DFM evidence selected into this exact revision."""
+    if not isinstance(report, Mapping):
+        return
+    workflow_value = report.get("workflow_id")
+    revision_id = row.get("candidate_revision_id") or report.get("candidate_revision_id")
+    if not isinstance(workflow_value, str) or not isinstance(revision_id, str):
+        return
+    try:
+        workflow_id = UUID(workflow_value)
+    except (ValueError, TypeError, AttributeError):
+        return
+    timeline = report.get("timeline")
+    if not isinstance(timeline, list):
+        return
+    evidence_ids = []
+    for event in timeline:
+        if not isinstance(event, Mapping):
+            continue
+        event_type = event.get("event_type")
+        payload = event.get("payload")
+        if not isinstance(payload, Mapping):
+            continue
+        if event_type == "agent.validation_evidence.recorded" and payload.get("gate") == "dfm":
+            evidence_id = payload.get("evidence_id")
+        elif event_type == "dfm_validation_finished":
+            evidence_id = payload.get("evidence_id")
+        else:
+            evidence_id = None
+        if isinstance(evidence_id, str) and evidence_id not in evidence_ids:
+            evidence_ids.append(evidence_id)
+    if not evidence_ids:
+        return
+    if evidence_loader is None:
+        from app.services.task_evidence import get_validation_evidence
+        evidence_loader = get_validation_evidence
+    selected = []
+    for evidence_value in evidence_ids:
+        try:
+            evidence_id = UUID(evidence_value)
+            evidence = await evidence_loader(principal, workflow_id, evidence_id)
+        except (ValueError, TypeError, KeyError, PermissionError):
+            continue
+        except Exception:
+            continue
+        if (isinstance(evidence, Mapping)
+                and evidence.get("gate") == "dfm"
+                and evidence.get("workflow_run_id") == str(workflow_id)
+                and evidence.get("selected_for_revision") is True
+                and evidence.get("revision_id") == revision_id):
+            selected.append(dict(evidence))
+    if len(selected) == 1:
+        row["dfm_acceptance"] = selected[0]
+    elif len(selected) > 1:
+        row["s5_evidence_status"] = "ambiguous_selected_dfm_evidence"
+
+
 def _live_report_failure_message(report: Mapping[str, Any]) -> str | None:
     for event in report.get("timeline") or []:
         if not isinstance(event, Mapping) or event.get("event_type") != "operation_failed":
@@ -339,6 +402,10 @@ def benchmark_row_from_live_report(
             "live_report_path": str(path),
             "live_report_status": status,
             "source": dict(report.get("source") or {}),
+            "candidate_revision_id": (
+                str(report["candidate_revision_id"])
+                if report.get("candidate_revision_id") is not None else None
+            ),
             "task_status": getattr(response, "task_status", None),
             "artifact_gate": artifact_gate,
             "cad_test_gate_status": cad_test_gate_status,
@@ -522,6 +589,8 @@ async def run_live_case(
         report_path=report_path,
         wall_time_ms=int((time.monotonic() - started) * 1000),
     )
+    if isinstance(stage_contracts, Mapping) and isinstance(stage_contracts.get("S5"), Mapping):
+        await _attach_s5_dfm_evidence(row, report, principal=context.principal)
     if (
         row["evaluation_scope"] == "cad_test"
         and row["live_report_status"] == "finished"
