@@ -30,6 +30,11 @@ def end_mill_inputs(text):
     return items
 
 
+PRINT_SETTING = re.compile(
+    r'(?:^|(?<=[，,。；;\n!?！？]))\s*(喷嘴(?:直径)?|层高)\s*(?:是|为|[:：=])?\s*'
+    r'(\d+(?:\.\d+)?)\s*(?:mm|毫米)\s*\.?(?=[，,。；;\n!?！？]|$)', re.I)
+
+
 class ManufacturingProfile(BaseModel):
     process: Literal["fdm", "sla", "cnc", "laser_cut", "generic"] = "fdm"
     material: str = "PLA"
@@ -55,21 +60,36 @@ class ManufacturingProfile(BaseModel):
     @classmethod
     def generation_profile(cls, objective, supplied):
         sizes = {value for _, _, value in end_mill_inputs(objective)}
+        clauses = re.split(r'[，,。；;\n]', objective)
+        negation = re.compile(r'不(?:用|要|使用|采用|适合)|无需|禁止|避免|\b(?:without|avoid|not|no)\b', re.I | re.ASCII)
+        positive = ','.join(negation.split(c, maxsplit=1)[0] for c in clauses)
+        cnc = re.search(r'(?<![a-zA-Z0-9_])CNC(?![a-zA-Z0-9_])|数控铣削', positive, re.I)
         if supplied is not None and supplied.process != 'cnc':
             if sizes:
                 raise ValueError('已指定最小立铣刀，请核对所选制造工艺')
-            return supplied
-        clauses = re.split(r'[，,。；;\n]', objective)
-        cnc = any(re.search(r'(?<![a-zA-Z0-9])CNC(?![a-zA-Z0-9])', clause, re.I)
-                  and not re.search(r'(?:不(?:用|要|使用|采用|适合)|无需|禁止|避免|without|avoid|not |no ).{0,12}CNC', clause, re.I)
-                  for clause in clauses)
-        if not cnc and not sizes and supplied is None:
-            return None
+            if supplied.process != 'fdm':
+                return supplied
+        if (supplied and supplied.process == 'fdm') or (supplied is None and not cnc and not sizes):
+            settings = {}
+            for match in PRINT_SETTING.finditer(objective):
+                key = 'layer_height_mm' if match[1] == '层高' else 'nozzle_diameter_mm'
+                value = float(match[2])
+                if not 0 < value < float('inf') or settings.get(key, value) != value:
+                    raise ValueError('请确认喷嘴直径和层高，每项需提供一个正数')
+                settings[key] = value
+            polymer = re.search(r'(?<![a-zA-Z0-9_])(?:PETG|PLA)(?![a-zA-Z0-9_])', positive, re.I)
+            if not supplied and not settings and not polymer:
+                return None
+            if polymer:
+                settings['material'] = polymer[0].upper()
+            if supplied:
+                settings.update(supplied.model_dump(exclude_unset=True))
+            return cls.model_validate(settings)
         if supplied and supplied.min_end_mill_diameter_mm is not None:
             sizes.add(supplied.min_end_mill_diameter_mm)
         if len(sizes) > 1:
             raise ValueError('最小立铣刀直径有多个值，请确认使用的刀具')
-        alloy = re.search(r'(?<![a-zA-Z0-9.-])6061(?:[ -]?T(?:6511|651|6|4))?(?![a-zA-Z0-9-])', objective, re.I)
+        alloy = re.search(r'(?<![a-zA-Z0-9_.-])(?:6061|7075)(?:[ -]?T(?:6511|651|6|4))?(?![a-zA-Z0-9_-])', positive, re.I)
         material = re.sub(r'[ -]?(?=T)', '-', alloy[0].upper()) if alloy else '待确认'
         values = dict(process='cnc', material=material, nozzle_diameter_mm=None,
                       layer_height_mm=None, build_volume_mm=[])

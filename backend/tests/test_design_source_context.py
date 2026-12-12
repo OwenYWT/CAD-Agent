@@ -307,8 +307,8 @@ def test_source_context_is_server_owned_when_model_submits_a_fabricated_context(
     pytest.param('设计一个板，长80mm，两个特殊加强筋', None, None, id='unbound-feature'),
     pytest.param('All dimensions are in cm. cylinder radius 2, height 2.5. Chamfer 0.3.',
                  None, None, id='unbound-quantity'),
-    pytest.param('圆柱半径75mm，高度20.923mm', 'quantity', None, id='changed-quantity'),
-    pytest.param('板40×30×12mm，孔径6mm，孔须打通。', 'through', None, id='omitted-through'),
+    pytest.param('圆柱半径75mm，高度20.923mm', 'quantity', 'quantity/unit differs from source', id='changed-quantity'),
+    pytest.param('板40×30×12mm，孔径6mm，孔须打通。', 'through', 'coverage missing: .*hole_through', id='omitted-through'),
     pytest.param('圆柱半径75mm，高度20.923mm', 'negative',
                  'greater than or equal to 0', id='invalid-number'),
     pytest.param('壁厚3mm', 'gap', 'planar_gap measures empty space', id='invalid-measurement'),
@@ -318,7 +318,7 @@ def test_source_context_is_server_owned_when_model_submits_a_fabricated_context(
                  'new requirements must use engineering-acceptance.v2', id='wrong-contract-version'),
 ])
 @pytest.mark.asyncio
-async def test_model_proposals_keep_structural_checks_without_source_rule_rejection(operation, text, mutation, error_code):
+async def test_planner_preserves_known_requirements_and_accepts_unparsed_features(operation, text, mutation, error_code):
     from app.agent.planner import Planner
 
     sources = concept_sources(text)

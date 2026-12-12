@@ -20,6 +20,7 @@ from app.validation.requirement_binding import (
     extract_source_requirements,
     is_shape_transition,
     bind_acceptance_proposal,
+    validate_requirement_checks,
     RequirementBindingError,
     SourceRequirementUnavailable,
 )
@@ -354,9 +355,13 @@ def _v2_requirements_prompt(objective, tool_name, *, verified_state=None, requir
         json.dumps(context, ensure_ascii=False))
 
 
-def _validate_v2(acceptance):
+def _validate_v2(acceptance, records):
     if not isinstance(acceptance, AcceptanceContractV2):
         raise RequirementBindingError('requirement_binding_mismatch', 'new requirements must use engineering-acceptance.v2')
+    # Free-form sources can supply additional checks. Enforce every known
+    # requirement independently of what the planner chooses to measure.
+    if not acceptance.unresolved:
+        validate_requirement_checks((c for c in acceptance.checks if c.binding_ref in records), records)
 
 
 class Planner:
@@ -562,13 +567,14 @@ The submit_cad_plan tool parameters contain the authoritative field definitions 
                     text = text.strip()
                 parsed = json.loads(text)
                 _normalize_assembly_scope_frames(parsed)
+                records = {}
                 if require_acceptance and parsed.get("part_type") != "profile_2d":
                     acceptance = (parsed.get("design_brief") or {}).get("acceptance")
                     if not isinstance(acceptance, dict):
                         raise ValueError("requirements must include an explicit acceptance contract at design_brief.acceptance; a top-level acceptance field is not this contract")
                     acceptance["objective"] = objective
                     if acceptance_version == 'engineering-acceptance.v2' and acceptance.get('schema_version') == acceptance_version:
-                        bind_acceptance_proposal(objective, acceptance, requirement_sources=requirement_sources)
+                        records = bind_acceptance_proposal(objective, acceptance, requirement_sources=requirement_sources)
                 elif require_acceptance:
                     # STEP solid measurements do not apply to a DXF profile.
                     # Preserve the existing 2D gate instead of inventing 3D evidence.
@@ -584,7 +590,7 @@ The submit_cad_plan tool parameters contain the authoritative field definitions 
                         requirement_sources=requirement_sources,
                     )
                 if require_acceptance and acceptance_version == 'engineering-acceptance.v2' and plan.part_type != 'profile_2d':
-                    _validate_v2(plan.design_brief.acceptance)
+                    _validate_v2(plan.design_brief.acceptance, records)
 
                 # Preserve the validated semantic classification. Context labels
                 # (e.g. 装配依据) and negations are not assembly requests.
@@ -673,6 +679,7 @@ The submit_modification_plan tool parameters contain the authoritative field def
                     text = text.strip()
                 parsed = json.loads(text)
                 _normalize_assembly_scope_frames(parsed)
+                records = {}
                 if require_acceptance:
                     _normalize_shape_transition_acceptance(
                         parsed,
@@ -682,7 +689,7 @@ The submit_modification_plan tool parameters contain the authoritative field def
                         raise ValueError('modification requires an explicit acceptance contract')
                     parsed['acceptance']['objective']=str(messages[-1]['content'])
                     if acceptance_version == 'engineering-acceptance.v2' and parsed['acceptance'].get('schema_version') == acceptance_version:
-                        bind_acceptance_proposal(str(messages[-1]['content']), parsed['acceptance'],
+                        records = bind_acceptance_proposal(str(messages[-1]['content']), parsed['acceptance'],
                             verified_state=verified_state, requirement_sources=requirement_sources)
                 parsed['part_references'] = list(references.values())
                 plan = self._parse_modification_payload(parsed)
@@ -701,7 +708,7 @@ The submit_modification_plan tool parameters contain the authoritative field def
                         requirement_sources=requirement_sources,
                     )
                 if require_acceptance and acceptance_version == 'engineering-acceptance.v2':
-                    _validate_v2(plan.acceptance)
+                    _validate_v2(plan.acceptance, records)
                 return plan
             except RuntimeError:
                 raise

@@ -4427,6 +4427,8 @@ async def test_intake_semantics_admission_native_measurement_and_commit(name, va
                 await handle.result()
             assert McadAgentWorkflowV2._root_application_error(error.value).type == 'agent_geometry_validation_failed'
     assert len(planner.provider.requests) == 1 and operations.calls == 1
+    if valid and name == 'motor_bracket':
+        assert (await get_task_snapshot(owner, workflow_id))['agent']['bom']['status'] == 'missing'
     async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
         evidence = (await conn.execute(text("SELECT id,evidence FROM agent_validation_evidence WHERE workflow_run_id=:id AND gate='geometry'"),
             {'id':workflow_id})).mappings().one()

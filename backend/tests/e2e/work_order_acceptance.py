@@ -113,6 +113,7 @@ def main():
         **spec,
         "reviewed_revision_id": saved["head_revision_id"],
         "reviewed_fcstd_sha256": saved["fcstd"]["sha256"],
+        "reviewed_component_names": [],
         "fields": {
             "part_number": "QA-PLATE",
             "material": "6061 (test input)",

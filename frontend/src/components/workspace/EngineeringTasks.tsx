@@ -100,7 +100,7 @@ export default function EngineeringTasks({document, initiallyOpen = false, onTas
 }) {
   const [expanded,setExpanded]=useState(initiallyOpen);
   const [mode,setMode]=useState<'linear_static' | 'contour_milling'>('linear_static');
-  const components=document.features.filter(f=>['PartDesign::Body','Part::Feature','PartDesign::Feature','App::Link'].includes(f.type || '') && (f.shape?.volume || 0)>0);
+  const components=document.features.filter(f=>f.release_component && f.shape?.solids===1 && f.is_valid!==false);
   const [component,setComponent]=useState(components[0]?.kernel_name || '');
   const [material,setMaterial]=useState(''),[elastic,setElastic]=useState(''),[poisson,setPoisson]=useState(''),[mesh,setMesh]=useState('');
   const [force,setForce]=useState(['0','0','']);

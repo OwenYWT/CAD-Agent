@@ -51,6 +51,7 @@ class WorkOrderRequirements(EngineeringContract):
 class DeliveryChecklist(WorkOrderRequirements):
     reviewed_revision_id: UUID
     reviewed_fcstd_sha256: Sha256
+    reviewed_component_names: tuple[ObjectName, ...] = Field(max_length=1)
     fields: dict[PurchaseField, ReviewText]
     source: ReviewText
     review_note: ReviewText
@@ -109,6 +110,8 @@ class ReleaseSubmission(EngineeringContract):
             raise ValueError('清单中的必需 PDF 图纸与实际附件不一致')
         if self.checklist and self.checklist.reviewed_revision_id != self.expected_revision_id:
             raise ValueError('工单复核属于其他修订，请重新复核')
+        if self.checklist and self.checklist.reviewed_component_names != self.options.component_names:
+            raise ValueError('发布部件与复核范围不一致，请重新复核')
         return self
 
 
@@ -159,6 +162,7 @@ class ReleaseTask(EngineeringContract):
     def bounded_source_evidence(self):
         if self.delivery and (self.delivery.reviewed_revision_id != self.source.revision_id or
                 self.delivery.reviewed_fcstd_sha256 != self.source.fcstd_sha256 or
+                self.delivery.reviewed_component_names != self.options.component_names or
                 ('pdf' in self.delivery.required_formats) != bool(self.delivery.drawing)):
             raise ValueError('工单、图纸和发布来源的复核记录不一致')
         if len(json.dumps(self.annotations,ensure_ascii=False))>256*1024:

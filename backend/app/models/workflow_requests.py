@@ -303,6 +303,7 @@ class McadAgentWorkflowV2Request(BaseModel):
     operation_context: OperationContextV1 | None = None
     structured_modification: FreeCADStructuredModificationV1 | None = None
     revision_restore: FreeCADRevisionRestoreV1 | None = None
+    clarifications: list[dict[str, Any]] | None = None
     manufacturing_profile: dict[str, Any] | None = None
     output_formats: tuple[Literal["step", "stl", "dxf", "svg"], ...] = (
         "step",
@@ -355,7 +356,7 @@ class McadAgentWorkflowV2Request(BaseModel):
         return self
 
     def temporal_payload(self) -> dict:
-        return self.model_dump(mode="json")
+        return self.model_dump(mode="json", exclude={'clarifications'} if not self.clarifications else set())
 
 class McadCheckRequest(BaseModel):
     """Serializable request for one durable, read-only engineering check."""

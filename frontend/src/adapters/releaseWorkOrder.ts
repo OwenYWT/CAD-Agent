@@ -11,10 +11,10 @@ export const newReleaseDraft = (spec:WorkOrderSpec = newWorkOrder()):ReleaseDraf
   workOrder:spec.work_order,stem:spec.filename_stem,formats:spec.required_formats,fields:Object.fromEntries(spec.required_fields.map(k=>[k,''])),source:'',note:'',file:null,drawingSource:'',dimensionReview:'',reviewed:false,
 });
 
-export async function toWorkOrder(doc:CloudDocument,draft:ReleaseDraft):Promise<WorkOrderInput> {
+export async function toWorkOrder(doc:CloudDocument,draft:ReleaseDraft,components:string[]):Promise<WorkOrderInput> {
   if (!doc.fcstd || !draft.reviewed) throw new Error('请对照当前修订复核工单');
   const checklist = {work_order:draft.workOrder,filename_stem:draft.stem,reviewed_revision_id:doc.head_revision_id,
-    reviewed_fcstd_sha256:doc.fcstd.sha256,required_formats:draft.formats,required_fields:Object.keys(draft.fields) as PurchaseField[],
+    reviewed_component_names:components,reviewed_fcstd_sha256:doc.fcstd.sha256,required_formats:draft.formats,required_fields:Object.keys(draft.fields) as PurchaseField[],
     fields:draft.fields,source:draft.source,review_note:draft.note};
   if (!draft.formats.includes('pdf')) return {checklist};
   const file=draft.file;

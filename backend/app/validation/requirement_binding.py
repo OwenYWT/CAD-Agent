@@ -1058,14 +1058,20 @@ def bind_acceptance_proposal(objective, acceptance, *, verified_state=None, requ
         source = quotes.get(ref) or saved.get(ref)
         if source is None or source['source_kind'] != kind or not check.get('source_quote') or check['source_quote'] not in source['text']:
             raise RequirementBindingError('requirement_binding_mismatch', 'quote the saved user input or answer that supplies this check')
+        if ref in saved:
+            matches = [r['requirement_id'] for r in extracted['requirements']
+                       if r['source_input_id'] == ref and r['kind'] == check.get('kind')
+                       and r['source_quote'] in check['source_quote']]
+            if len(matches) == 1:
+                check['binding_ref'] = matches[0]
         check['required'] = True
     if extracted.get('source_context'):
         acceptance['source_context'] = extracted['source_context']
     else:
         acceptance.pop('source_context', None)
     from app.validation.verification_intent import bind_verification_intent
-    bind_verification_intent(acceptance, requirement_sources if requirement_sources is not None else [
-        {'source_input_id':'objective','source_kind':'user','text':objective}])
+    bind_verification_intent(acceptance, sources)
+    return {row['requirement_id']: row for row in extracted['requirements']}
 
 
 def require_bound_sources(objective, *, verified_state=None, requirement_sources=None):
@@ -1134,8 +1140,18 @@ def validate_requirement_bindings(objective, contract, verified_state=None, *, c
         if rows['unsupported']:
             raise RequirementBindingError('engineering_verification_unavailable', 'confirmed source contains unbound conditions')
         records.update((r['requirement_id'], r) for r in rows['requirements'])
+    bindings = validate_requirement_checks(contract.checks, records)
+    return {'schema_version': 'requirement-bindings.v1', 'status': 'bound',
+            'requirements_digest': canonical_sha256({'objective': objective}),
+            'acceptance_digest': contract.digest(), 'bindings': bindings,
+            'source_obligations': extracted['obligations'],
+            **({'source_context': expected_context_raw} if expected_context else {}),
+            'comparison_policy_id': contract.comparison_policy_id}
+
+
+def validate_requirement_checks(checks, records):
     bindings, covered = [], set()
-    for check in contract.checks:
+    for check in checks:
         if check.source_kind == 'assumption':
             if check.binding_ref in records:
                 raise RequirementBindingError('requirement_binding_mismatch', 'explicit requirement cannot become an assumption')
@@ -1173,9 +1189,4 @@ def validate_requirement_bindings(objective, contract, verified_state=None, *, c
         bindings.append({**record, 'check_ids': [check.check_id], 'status': 'bound'})
     if covered != set(records):
         raise RequirementBindingError('requirement_binding_mismatch', 'coverage missing: ' + ','.join(sorted(set(records) - covered)))
-    return {'schema_version': 'requirement-bindings.v1', 'status': 'bound',
-            'requirements_digest': canonical_sha256({'objective': objective}),
-            'acceptance_digest': contract.digest(), 'bindings': bindings,
-            'source_obligations': extracted['obligations'],
-            **({'source_context': expected_context_raw} if expected_context else {}),
-            'comparison_policy_id': contract.comparison_policy_id}
+    return bindings

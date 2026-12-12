@@ -231,6 +231,19 @@ def test_cnc_intake_distinguishes_tool_from_part_dimensions_and_needs_explicit_t
     assert ManufacturingProfile.generation_profile('CNC 加工，钻孔 Ø6 mm', None).min_end_mill_diameter_mm is None
 
 
+def test_generation_uses_positive_material_and_distinguishes_layer_height_from_geometry():
+    from app.validation.requirement_binding import extract_source_requirements
+
+    cnc = ManufacturingProfile.generation_profile('数控铣削，材料不要 6061，使用 7075', None)
+    assert (cnc.process, cnc.material) == ('cnc', '7075')
+    assert ManufacturingProfile.generation_profile('CNC 加工不要 6061，使用 7075', None).material == '7075'
+    assert ManufacturingProfile.generation_profile('Arduino enclosure PETG', None).material == 'PETG'
+    prompt = '外壳高 22 mm，使用 PETG，喷嘴 0.6 mm，层高 0.3 mm。'
+    profile = ManufacturingProfile.generation_profile(prompt, None)
+    assert (profile.material, profile.nozzle_diameter_mm, profile.layer_height_mm) == ('PETG', 0.6, 0.3)
+    assert [r['comparison']['value'] for r in extract_source_requirements(prompt)['requirements']] == [22]
+
+
 def test_native_assembly_resolves_to_one_document():
     from app.agent.durable_plan import normalize_agent_plan_backend
     from app.agent.durable_planner import DurableAgentPlanner

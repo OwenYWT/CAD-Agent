@@ -16,7 +16,7 @@ export function WorkOrderFields({spec,onChange,locked=false}:{spec:WorkOrderSpec
   </fieldset>;
 }
 
-export function ReleaseWorkOrder({draft,onChange,revision,locked=false}:{draft:ReleaseDraft;onChange:(v:ReleaseDraft)=>void;revision:string;locked?:boolean}) {
+export function ReleaseWorkOrder({draft,onChange,revision,components,locked=false}:{draft:ReleaseDraft;components:string[];onChange:(v:ReleaseDraft)=>void;revision:string;locked?:boolean}) {
   const set=(patch:Partial<ReleaseDraft>)=>onChange({...draft,reviewed:false,...patch});
   const spec={work_order:draft.workOrder, filename_stem:draft.stem, required_formats:draft.formats,required_fields:Object.keys(draft.fields) as PurchaseField[]};
   return <fieldset className="space-y-2 type-caption"><legend>单零件交付工单</legend>
@@ -30,6 +30,6 @@ export function ReleaseWorkOrder({draft,onChange,revision,locked=false}:{draft:R
       <input type="file" aria-label="已复核 PDF" accept="application/pdf,.pdf" required onChange={e=>set({file:e.target.files?.[0] || null})}/>
       <label>图纸来源<input required maxLength={500} value={draft.drawingSource} onChange={e=>set({drawingSource:e.target.value})}/></label>
       <label>尺寸复核依据及结果<input required maxLength={500} value={draft.dimensionReview} onChange={e=>set({dimensionReview:e.target.value})}/></label></fieldset>}
-    <label><input type="checkbox" required checked={draft.reviewed} onChange={e=>set({reviewed:e.target.checked})}/>已对照修订 {revision.slice(0,8)} 核对上述内容</label>
+    <label><input type="checkbox" required checked={draft.reviewed} onChange={e=>set({reviewed:e.target.checked})}/>已对照修订 {revision.slice(0,8)} 核对上述内容及发布范围（{components.join("、") || "全部最终实体"}）</label>
   </fieldset>;
 }

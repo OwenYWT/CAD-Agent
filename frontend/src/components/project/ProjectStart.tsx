@@ -30,7 +30,7 @@ export default function ProjectStart({ connectionState, onStart, onOpenHistory, 
   const [reviewing, setReviewing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const promptField = useRef<HTMLTextAreaElement>(null);
-  const { id: effectiveId, profile } = projectManufacturingProfile(prompt, profileId);
+  const { id: effectiveId, label, profile, conflictingLabel } = projectManufacturingProfile(prompt, profileId);
   const importKey = importContext ? `cad-native-import:${importContext.sessionId}:${importContext.panelId}` : null;
   const [importOpen, setImportOpen] = useState(() => Boolean(importKey && sessionStorage.getItem(importKey)));
   const importId = useId();
@@ -67,6 +67,7 @@ export default function ProjectStart({ connectionState, onStart, onOpenHistory, 
                   {MANUFACTURING_PROFILE_PRESETS.map(preset => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
                 </select>
               </>} />
+            {conflictingLabel && <p className="type-caption" role="status">需求中识别到 {conflictingLabel}，当前手选为 {label}。请核对制造方式。</p>}
             <div className="ww-start-examples" role="group" aria-label="需求示例">
               {EXAMPLES.map(([label, example]) => <button key={label} type="button" aria-label={example} title={example}
                 onClick={() => { setPrompt(example); promptField.current?.focus(); }}>{label}</button>)}

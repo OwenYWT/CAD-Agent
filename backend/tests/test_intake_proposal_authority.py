@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.agent.planner import _planning_format, _v2_requirements_prompt
+from app.agent.planner import _planning_format, _v2_requirements_prompt, _validate_v2
 from app.contracts.acceptance_v2 import AcceptanceContractV2, RequirementBindingError
 from app.domain.requirement_basis import RequirementBasisV1
 from app.models.schemas import CADPlan, ModificationPlan
@@ -74,9 +74,12 @@ def test_server_metadata_binding_never_repairs_or_waives_measurement_requirement
         proposal['checks'][0]['required'] = False
     else:
         proposal['checks'].pop()
-    binding.bind_acceptance_proposal(objective, proposal, requirement_sources=sources)
+    records = binding.bind_acceptance_proposal(objective, proposal, requirement_sources=sources)
+    contract = AcceptanceContractV2.model_validate(proposal)
     with pytest.raises(RequirementBindingError):
-        binding.validate_requirement_bindings(objective, AcceptanceContractV2.model_validate(proposal), requirement_sources=sources)
+        _validate_v2(contract, records)
+    with pytest.raises(RequirementBindingError):
+        binding.validate_requirement_bindings(objective, contract, requirement_sources=sources)
 
 
 @pytest.mark.parametrize('model,name', [(CADPlan, 'submit_cad_plan'), (ModificationPlan, 'submit_modification_plan')])

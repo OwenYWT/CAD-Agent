@@ -278,7 +278,11 @@ def _project_task_bom(
             ),
             "error": None,
         }
-    if workflow_status == "cancelled":
+    if workflow_status == "succeeded" and bom_step is None and plan_payload.get("modeling_backend") == "freecad":
+        # Native assemblies produce their BOM in the release package.
+        status = "missing"
+        error = None
+    elif workflow_status == "cancelled":
         status = "cancelled"
         error = None
     elif workflow_status in {"failed", "timed_out"}:

@@ -105,6 +105,8 @@ def run_release(task,input_root,output_root):
             if not set(selected_names) <= {obj.Name for obj, _ in components}:
                 raise EngineeringError('release_scope_invalid', '发布范围包含非最终实体或已不存在的部件')
             components = [(obj, shape) for obj, shape in components if obj.Name in selected_names]
+        if delivery and delivery['reviewed_component_names'] != selected_names:
+            raise EngineeringError('release_work_order_scope', '发布部件与工单复核范围不一致')
         if delivery and (len(components) != 1 or len(components[0][1].Solids) != 1):
             raise EngineeringError('release_work_order_scope', '单零件工单要求一个最终部件和一个实体，请核对发布范围')
         if not components or len(components)>1000 or any(not s.isValid() or s.Volume<=0 for _,s in components):
@@ -142,6 +144,12 @@ def run_release(task,input_root,output_root):
                 fields.get('material') or profile.get('material') or '待确认', fields.get('stock'))
             attachments.append(_file(pdf, 'drawing_draft_pdf'))
         if options.get('include_slice_preview'):
+            # PrusaSlicer places the combined mesh on the bed as a single object.
+            floor = combined.BoundBox.ZMin
+            for obj, shape in components:
+                if any(solid.BoundBox.ZMin > floor + 1e-6 for solid in shape.Solids):
+                    raise EngineeringError('release_slice_placement',
+                        f'{obj.Name} 含未落在打印平台上的实体，请分别平放或分件切片')
             from freecad_manufacturing import slice_preview
             slicing, gcode = slice_preview(directory/f'{stem}.stl', directory, profile, source, combined.BoundBox)
             attachments.extend([_file(slicing, 'slicing_report'), _file(gcode, 'reference_gcode')])

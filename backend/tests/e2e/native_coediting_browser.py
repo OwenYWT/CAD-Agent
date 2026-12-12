@@ -158,7 +158,7 @@ def main():
             assert parameter(after, "Hole", "Diameter")[1]["value"] == 9
             assert parameter(after, "Pad", "Length")[1]["value"] == target_length
             assert {f["id"] for f in before["features"]} == {f["id"] for f in after["features"]}
-            assert after["projector_version"] == 5 and after["hierarchy_status"] == "measured"
+            assert after["projector_version"] == 6 and after["hierarchy_status"] == "measured"
             body = next(f for f in after["features"] if f["kernel_name"] == "Body")
             assert body["structure"]["body_tip_id"] == hole["id"]
             assert parameter(after, "Pad", "Length")[0]["structure"]["container_ids"] == [body["id"]]

@@ -24,7 +24,10 @@ export default function FeatureMeasurements({ document, feature, onSelectTopolog
         const result = await readNativeMeasurement(document.document_id, task.id, abort.signal);
         if (result.source_revision_id !== task.revision || !Number.isFinite(result.report.value) || result.report.status !== 'measured') throw new Error('测量结果来源或数值无效');
         if (!abort.signal.aborted) { setValue({ ...result.report, revision: task.revision }); setPending(false); }
-      } else if (['failed','cancelled','timed_out'].includes(job.status)) throw new Error(job.error_message || '原生测量失败');
+      } else if (['failed','cancelled','timed_out'].includes(job.status)) {
+        if (!abort.signal.aborted) setKey(crypto.randomUUID());
+        throw new Error(job.error_message || '原生测量失败');
+      }
       else if (!abort.signal.aborted) timer = setTimeout(() => void poll(), 1000);
     } catch (reason) { if (!abort.signal.aborted) { setError(reason instanceof Error ? reason.message : '测量读取失败'); setPending(false); } } };
     void poll(); return () => { abort.abort(); clearTimeout(timer); };

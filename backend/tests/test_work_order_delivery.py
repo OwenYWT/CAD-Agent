@@ -71,6 +71,7 @@ def test_delivery_requires_revision_review_fields_and_listed_drawing():
         "filename_stem": "A-01",
         "reviewed_revision_id": revision,
         "reviewed_fcstd_sha256": "0" * 64,
+        "reviewed_component_names": [],
         "required_formats": ["step"],
         "required_fields": ["material"],
         "fields": {"material": "6061"},
@@ -86,7 +87,12 @@ def test_delivery_requires_revision_review_fields_and_listed_drawing():
     assert ReleaseSubmission(**request, checklist=order).checklist.fields == {
         "material": "6061"
     }
+    lid = {**order, "reviewed_component_names": ["CaseLid"]}
+    ReleaseSubmission(**request, checklist=lid, options={"component_names": ["CaseLid"]})
+    with pytest.raises(ValidationError, match="复核范围"):
+        ReleaseSubmission(**request, checklist=lid, options={"component_names": ["CaseBase"]})
     for change in (
+        {"reviewed_component_names": ["CaseLid"]},
         {"fields": {}},
         {"reviewed_revision_id": uuid4()},
         {"required_formats": ["step", "pdf"]},

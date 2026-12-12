@@ -1213,6 +1213,11 @@ def _assembly_instance(document, args):
     link = document.addObject('App::Link', name)
     link.setLink(source)
     link.Placement = placement
+    # A later explicit document.export can still select a narrower subset.
+    ledger = document.getObject(LEDGER_NAME)
+    selected = getattr(ledger, 'ExportObjects', [])
+    if selected and name not in selected:
+        ledger.ExportObjects = [*selected, name]
     return {'object': name}
 
 

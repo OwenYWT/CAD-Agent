@@ -1390,7 +1390,7 @@ class McadAgentWorkflowV2:
                  **({'acceptance_bindings_v2': True} if acceptance_bindings_v2 else {}),
                  **({'all_3d_acceptance_v1': True} if all_3d_acceptance_v1 else {})}
                 if self._engineering_acceptance_v1 else request)
-            answers = []
+            answers = request.get("clarifications") or []
             while True:
                 self._phase = "requirements"
                 requirements = await self._activity(

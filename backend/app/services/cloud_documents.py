@@ -181,7 +181,7 @@ async def checkpoint(context: PrincipalContext, document_id: UUID, revision_id: 
         async with tenant_transaction(context.tenant_id, context.principal_id) as conn:
             doc = await authorized_document(conn, context, current_doc)
             cached = await conn.scalar(text("""SELECT projection FROM document_checkpoints
-                WHERE document_id=:doc AND revision_id=:revision AND projector_version=5"""),
+                WHERE document_id=:doc AND revision_id=:revision AND projector_version=6"""),
                 {"doc": current_doc, "revision": current_rev})
             if cached is not None:
                 previous = dict(cached)
@@ -189,7 +189,10 @@ async def checkpoint(context: PrincipalContext, document_id: UUID, revision_id: 
             revision = (await conn.execute(text("""SELECT r.parent_revision_id,
                 w.request_payload->'operation_context'->'native_import' AS imported,
                 w.request_payload->'operation_context'->'work_order' AS work_order,
-                CAST(w.request_payload #>> '{operation_context,source_candidate_revision_id}' AS uuid) AS source_candidate
+                CAST(CASE WHEN w.request_payload #>> '{operation_context,rule}' = 'explicit_history_restore'
+                    THEN w.request_payload #>> '{revision_restore,source_revision_id}'
+                    ELSE w.request_payload #>> '{operation_context,source_candidate_revision_id}'
+                END AS uuid) AS source_revision
                 FROM project_revisions r LEFT JOIN workflow_runs w ON w.id=r.source_workflow_run_id AND w.tenant_id=r.tenant_id
                 WHERE r.id=:rev AND r.branch_id=:doc"""),
                 {"rev": current_rev, "doc": current_doc})).mappings().one_or_none()
@@ -203,9 +206,9 @@ async def checkpoint(context: PrincipalContext, document_id: UUID, revision_id: 
                 FROM artifacts WHERE project_id=:project AND revision_id=:revision ORDER BY created_at, id
             """), {"project": doc["project_id"], "revision": current_rev})).mappings()]
         pending.append((current_doc, current_rev, lineage_id, artifacts, revision["imported"], revision["work_order"]))
-        # A continued edit loads the reviewed candidate, whose work order and
-        # feature identities can differ from the branch head used for commit.
-        parent = revision["source_candidate"] or revision["parent_revision_id"]
+        # Edits of a candidate and same-document restores inherit the loaded
+        # revision's work order and feature history, not the old branch head.
+        parent = revision["source_revision"] or revision["parent_revision_id"]
         if fork and parent == fork["seed_revision_id"]:
             cursor = (fork["source_document_id"], fork["source_revision_id"])
         else:
@@ -226,14 +229,14 @@ async def checkpoint(context: PrincipalContext, document_id: UUID, revision_id: 
         if imported:
             origin = {key: imported[key] for key in ('filename', 'format', 'sha256')}
             origin.update(state.get('import_units') or {})
-        projection.update(projector_version=5, import_source=origin, work_order=work_order or previous.get('work_order'),
+        projection.update(projector_version=6, import_source=origin, work_order=work_order or previous.get('work_order'),
             revision_id=str(current_rev), parameter_state_sha256=state_hash,
             lineage_id=str(lineage_id), fcstd=ref("fcstd"), mesh=ref("stl"), state=ref("state"),
             modeling_backend="freecad" if any(a["artifact_kind"] == "fcstd" for a in artifacts) else "cadquery" if artifacts else None)
         async with tenant_transaction(context.tenant_id, context.principal_id) as conn:
             await authorized_document(conn, context, current_doc)
             await conn.execute(text("""INSERT INTO document_checkpoints(tenant_id, document_id, revision_id, projector_version, projection)
-                VALUES(:tenant, :doc, :rev, 5, CAST(:projection AS jsonb)) ON CONFLICT DO NOTHING"""),
+                VALUES(:tenant, :doc, :rev, 6, CAST(:projection AS jsonb)) ON CONFLICT DO NOTHING"""),
                 {"tenant": context.tenant_id, "doc": current_doc, "rev": current_rev, "projection": json.dumps(projection)})
         previous = projection
     return previous

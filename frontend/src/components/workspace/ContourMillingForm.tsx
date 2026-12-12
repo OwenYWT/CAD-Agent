@@ -9,7 +9,7 @@ const fields=[['diameter','刀具直径 / mm'],['cuttingLength','有效刃长 / 
 const inputClass='mt-1 w-full rounded border border-[var(--line)] bg-white p-2';
 
 export default function ContourMillingForm({document,onSubmitted}: {document:CloudDocument;onSubmitted:(id:string)=>void}) {
-  const components=document.features.filter(f=>['PartDesign::Body','Part::Feature','PartDesign::Feature','App::Link'].includes(f.type || '') && (f.shape?.volume || 0)>0);
+  const components=document.features.filter(f=>f.release_component && f.shape?.solids===1 && f.is_valid!==false);
   const [component,setComponent]=useState(components[0]?.kernel_name || ''),[tool,setTool]=useState('');
   const [values,setValues]=useState<Record<string,string>>({safe:'5',allowance:'0',tolerance:'0.01'});
   const [origin,setOrigin]=useState(['0','0','0']);

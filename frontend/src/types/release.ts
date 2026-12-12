@@ -12,7 +12,7 @@ export interface ReleaseSource {
 export type { PurchaseField, DeliveryFormat, WorkOrderSpec } from './requirements';
 import type { PurchaseField, WorkOrderSpec } from './requirements';
 export interface WorkOrderInput {
-  checklist:WorkOrderSpec & {reviewed_revision_id:string; reviewed_fcstd_sha256:string; fields:Partial<Record<PurchaseField,string>>; source:string; review_note:string};
+  checklist:WorkOrderSpec & {reviewed_revision_id:string; reviewed_fcstd_sha256:string; reviewed_component_names:string[]; fields:Partial<Record<PurchaseField,string>>; source:string; review_note:string};
   drawing?:{filename:string; source:string; dimension_review:string; content_base64:string};
 }
 export interface ReleaseManifest {

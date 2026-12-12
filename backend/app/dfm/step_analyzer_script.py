@@ -301,6 +301,7 @@ else:
     # Derived metrics
     min_wall = min((w["thickness"] for w in wall_thicknesses), default=0)
     cnc = measure_cnc(shape.val())
+    features_mm = measure_brep(shape.val())
     min_draft_angle = min((d["angle"] for d in draft_angles if d["angle"] is not None), default=None)
 
     result = {
@@ -322,6 +323,8 @@ else:
         },
         "derived_metrics": {
             "min_wall_thickness": round(min_wall, 3) if min_wall > 0 else None,
+            "bridge_span_mm": features_mm.get("bridge_span_mm"),
+            "min_feature_size_mm": features_mm.get("min_feature_size_mm"),
             "min_fillet_radius": cnc.get("min_internal_radius_mm"),
             "max_hole_depth_ratio": cnc.get("max_hole_depth_ratio"),
             "min_hole_diameter": cnc.get("min_hole_diameter_mm"),

@@ -12,7 +12,7 @@ sys.path.insert(0, "/opt/cad-agent")
 import FreeCAD as App
 import Part
 import freecad_entry as runner
-from freecad_engineering import run_engineering
+from freecad_engineering import EngineeringError, run_engineering
 from freecad_release import run_release
 
 root = Path(os.environ.get("CAD_USECASE_OUTPUT") or tempfile.mkdtemp())
@@ -198,6 +198,7 @@ if os.environ.get("CAD_USECASE_ONLY") != "vase":
                     "filename_stem": "bracket",
                     "reviewed_revision_id": revision,
                     "reviewed_fcstd_sha256": source["fcstd_sha256"],
+                    "reviewed_component_names": ["Bracket"],
                     "required_formats": ["fcstd", "step", "bom_csv"],
                     "required_fields": ["material", "stock"],
                     "fields": {"material": "6061-T6", "stock": "100 x 65 x 65 mm"},
@@ -316,4 +317,38 @@ if os.environ.get("CAD_USECASE_ONLY") != "bracket":
     findings["release_sliced_layers"] = slicing["layers"]
     findings["changed_volume_mm3"] = changed
     print("CAD_VASE=" + json.dumps(findings), flush=True)
+
+    # A new instance must survive an earlier explicit export. Test the resulting
+    # solids in the actual slicer, both on the bed and in assembly position.
+    for label, offset in [("on-bed", [25, 0, 0]), ("floating", [0, 0, 4.6])]:
+        doc = App.newDocument("Pair")
+        part = doc.addObject("Part::Feature", "Base")
+        part.Shape = Part.makeBox(20, 12, 4)
+        formats = {"formats": ["fcstd", "step", "stl"]}
+        runner._document_export(doc, {**formats, "objects": ["Base"]})
+        runner._assembly_instance(doc, {"source": "Base", "object": "Second", "translation_mm": offset})
+        doc.recompute()
+        runner._document_export(doc, formats)
+        model = runner.INPUT_ROOT / f"{label}.FCStd"
+        doc.saveAs(str(model))
+        App.closeDocument(doc.Name)
+        target = root / label
+        target.mkdir(exist_ok=True)
+        params = {
+            "kind": "release_package", "release_name": label,
+            "source": {"revision_id": revision, "fcstd_sha256": hashlib.sha256(model.read_bytes()).hexdigest()},
+            "options": {"include_slice_preview": True},
+            "manufacturing_profile": {"process": "fdm", "material": "PETG", "nozzle_diameter_mm": 0.6,
+                                      "layer_height_mm": 0.3, "build_volume_mm": [220, 220, 250]},
+        }
+        try:
+            run_release({"params": params, "inputs": {"base": model.name}}, runner.INPUT_ROOT, target)
+        except EngineeringError as exc:
+            assert label == "floating" and exc.code == "release_slice_placement", exc
+            continue
+        assert label == "on-bed"
+        folder = target / "release"
+        assert len(Part.read(str(folder / "design.step")).Solids) == 2
+        assert json.loads((folder / "manifest.json").read_text())["bom"]["instance_count"] == 2
+        assert "; filament_type = PETG" in (folder / "reference-preview.gcode").read_text()
 print("CAD_USE_CASES_OK", flush=True)

@@ -34,6 +34,23 @@ def test_retry_preserves_original_objective_profile_outputs_and_generation():
     assert task==before
 
 
+def test_retry_carries_each_answer_once_without_plan_approvals_or_unanswered_questions():
+    task = original()
+    first = {'question': '开发板型号？', 'answer': 'DEV-A'}
+    task['request_payload']['clarifications'] = [first]
+    events = [
+        ('agent.requirements.question', {'question': 'USB 方向？'}),
+        ('workflow.confirmed', {'note': ' 朝左 '}),
+        ('workflow.confirmed', {'note': '批准方案'}),
+        ('agent.requirements.question', {'question': '颜色？'}),
+    ]
+    answers = retry_input(task, events)['clarifications']
+    assert answers == [first, {'question': 'USB 方向？', 'answer': '朝左'}]
+    assert task['request_payload']['clarifications'] == [first]
+    task['request_payload']['clarifications'] = answers
+    assert retry_input(task)['clarifications'] == answers
+
+
 @pytest.mark.parametrize('status',['running','planning','pending','waiting_confirmation','succeeded'])
 def test_active_and_successful_tasks_cannot_be_retried(status):
     task=original();task['status']=status

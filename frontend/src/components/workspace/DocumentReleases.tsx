@@ -72,11 +72,16 @@ export default function DocumentReleases({document}:{document:CloudDocument}) {
     };void poll();return ()=>{controller.abort();clearTimeout(timer);};
   },[document.document_id,document.head_revision_id,reload]);
   const choices=tasks.filter(t=>t.status==='succeeded' && t.source_revision_id===base.head_revision_id);
+  const changeScope=(name:string,checked:boolean)=>{
+    setOptions(v=>({...v,component_names:checked ? [...v.component_names,name] : v.component_names.filter(n=>n!==name)}));
+    setEvidence([]);
+    setOrder(d=>d && {...d,reviewed:false,note:'',file:null,drawingSource:'',dimensionReview:''});
+  };
   const submit=async()=>{
     if (submitting.current || stale || !document.can_commit || !name.trim()) return;
     submitting.current=true;
     setPending(true);setError('');
-    try {const response=await submitDocumentRelease(base,name.trim(),evidence,key,options,order ? await toWorkOrder(base,order) : undefined);setSelected(response.release_id);setReload(v=>v+1);}
+    try {const response=await submitDocumentRelease(base,name.trim(),evidence,key,options,order ? await toWorkOrder(base,order,options.component_names) : undefined);setSelected(response.release_id);setReload(v=>v+1);}
     catch(e) {setError(e instanceof Error ? e.message : '发布提交失败');}
     finally {submitting.current=false;setPending(false);}
   };
@@ -85,13 +90,13 @@ export default function DocumentReleases({document}:{document:CloudDocument}) {
     {document.can_commit ? <form className="space-y-2" onSubmit={e=>{e.preventDefault();void submit();}} onChange={()=>setKey(crypto.randomUUID())}>
       <label className="block type-caption">发布名称<input aria-label="发布名称" value={name} maxLength={120} onChange={e=>setName(e.target.value)} className="mt-1 w-full rounded border border-[var(--line)] bg-white p-2"/></label>
       <label><input type="checkbox" checked={!!order} disabled={!!base.work_order} onChange={e=>setOrder(e.target.checked ? newReleaseDraft() : null)}/>按单零件工单交付</label>
-      {order && <ReleaseWorkOrder key={base.head_revision_id} draft={order} locked={!!base.work_order} revision={base.head_revision_id} onChange={setOrder}/>}
+      {order && <ReleaseWorkOrder key={JSON.stringify([base.head_revision_id,options.component_names])} components={options.component_names} draft={order} locked={!!base.work_order} revision={base.head_revision_id} onChange={setOrder}/>}
       <label className="block type-caption">网格精度<select aria-label="发布网格精度" className="ww-field mt-1 w-full" value={options.mesh_precision} onChange={e=>setOptions(v=>({...v,mesh_precision:e.target.value as ReleaseOptions['mesh_precision']}))}><option value="coarse">粗略 · 0.8 mm</option><option value="medium">标准 · 0.15 mm</option><option value="fine">精细 · 0.03 mm</option></select></label>
       <label className="block type-caption"><input type="checkbox" checked={!!options.include_slice_preview} onChange={e=>setOptions(v=>({...v,include_slice_preview:e.target.checked}))}/> 附带 FDM 参考切片与逐层刀路（需本修订的打印参数）</label>
       <fieldset className="space-y-1 type-caption"><legend>发布范围 · 单位 mm</legend><p>不勾选时包含全部最终实体（含隐藏部件）；勾选时仅发布所选实体及对应 BOM。</p>
         {base.features.filter(f=>f.release_component ?? (f.type==='App::Link' || f.type==='PartDesign::Body' ||
           (f.is_valid && (f.shape?.volume || 0)>0 && !f.structure?.container_ids.length && f.type?.startsWith('Part::') &&
-           !base.features.some(parent=>['Part::Cut','Part::Fuse','Part::Common','Part::MultiFuse','Part::MultiCommon','Part::Fillet','Part::Chamfer','Part::Compound'].includes(parent.type || '') && parent.dependencies.includes(f.id))))).map(f=><label className="flex items-center gap-2" key={f.id}><input type="checkbox" checked={options.component_names.includes(f.kernel_name)} onChange={e=>setOptions(v=>({...v,component_names:e.target.checked ? [...v.component_names,f.kernel_name] : v.component_names.filter(n=>n!==f.kernel_name)}))}/><span>{f.label} · {f.kernel_name}</span></label>)}
+           !base.features.some(parent=>['Part::Cut','Part::Fuse','Part::Common','Part::MultiFuse','Part::MultiCommon','Part::Fillet','Part::Chamfer','Part::Compound'].includes(parent.type || '') && parent.dependencies.includes(f.id))))).map(f=><label className="flex items-center gap-2" key={f.id}><input type="checkbox" checked={options.component_names.includes(f.kernel_name)} onChange={e=>changeScope(f.kernel_name,e.target.checked)}/><span>{f.label} · {f.kernel_name}</span></label>)}
       </fieldset>
       <fieldset className="space-y-1 type-caption"><legend>附带当前修订的工程证据（最多 8 项）</legend>
         {!choices.length ? <p>当前修订暂无已完成工程任务，可发布 CAD 与 BOM。</p> : choices.map(t=><label key={t.workflow_run_id} className="flex items-start gap-2">
@@ -99,7 +104,7 @@ export default function DocumentReleases({document}:{document:CloudDocument}) {
             onChange={e=>setEvidence(ids=>e.target.checked ? [...ids,t.workflow_run_id] : ids.filter(id=>id!==t.workflow_run_id))}/>
           <span>{t.task_kind==='linear_static' ? '有限元' : t.task_kind==='native_measure' ? '原生测量' : '外轮廓'} · {t.task.component_name} · {new Date(t.created_at).toLocaleString()}</span></label>)}</fieldset>
       <button type="button" className="type-caption underline" onClick={()=>setReload(v=>v+1)}>刷新工程证据</button>
-      {stale ? <p className="type-caption">模型已更新。<button type="button" className="underline" onClick={()=>{setBase(document);setEvidence([]);setOrder(d=>document.work_order ? newReleaseDraft(document.work_order) : d ? {...d,reviewed:false,file:null,dimensionReview:'',note:''} : null);setKey(crypto.randomUUID());}}>核对并使用当前修订</button></p> : null}
+      {stale ? <p className="type-caption">模型已更新。<button type="button" className="underline" onClick={()=>{setBase(document);setOptions(v=>({...v,component_names:[]}));setEvidence([]);setOrder(d=>document.work_order ? newReleaseDraft(document.work_order) : d ? {...d,reviewed:false,file:null,dimensionReview:'',note:''} : null);setKey(crypto.randomUUID());}}>核对并使用当前修订</button></p> : null}
       <div><button className="workspace-button" type="submit" disabled={pending || stale || !name.trim() || !document.fcstd}>{pending ? '正在提交发布' : '创建不可变发布'}</button></div>
     </form> : <p className="type-caption">发布需要项目所有者或管理员权限。</p>}
     {error ? <p role="alert" className="my-2 type-caption text-red-700">{error}</p> : null}
