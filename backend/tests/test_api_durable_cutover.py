@@ -26,6 +26,17 @@ def _identity():
     }
 
 
+def test_native_app_exposes_document_delivery_without_retired_integrations():
+    from app.main import app
+
+    paths = set(app.openapi()["paths"])
+    retired = ("/api/cad/fusion360", "/api/onshape", "/api/agent/tools", "/api/capabilities",
+               "/api/capability-actions", "/api/capability-artifacts")
+    for prefix in retired:
+        assert not any(path == prefix or path.startswith(prefix + "/") for path in paths)
+    assert {"/api/documents/imports", "/api/local-bridge/poll"} <= paths
+
+
 def _confirmed_basis():
     return RequirementBasisV1(
         target="板，孔径6mm，孔要穿过整块板。", design_scope="geometry",

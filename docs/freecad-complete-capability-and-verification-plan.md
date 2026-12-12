@@ -7,7 +7,7 @@
 
 产品是 AI Native CAD。用户通过对话提出需求、补充条件、确认或拒绝修改，并获得模型、变化摘要和工程检查结果。FreeCAD 不成为用户直接操作的产品入口。API、Python、工作台和虚拟显示环境全部是工具内部的执行细节；需要图形环境的能力也由后台工具承接，不要求用户打开 FreeCAD 或编写脚本。
 
-2026-09-28 更新：`app/freecad/operation_generator.py` 已向模型发布四个函数工具：`freecad_discover`、`freecad_describe_operation`、`freecad_inspect`、`freecad_execute`。读取结果以匹配调用 ID 的 tool 消息返回；执行请求经过既有生成源码持久化、Temporal 执行、独立验证和候选机制。旧 JSON 输出继续兼容。`app/api/agent_tools.py` 仍只加载 Onshape，同步插件接口没有获得绕过持久化任务的 FreeCAD 写入入口。当前是工作流内的 CAD 工具协议；尚不是所有工具职责或逐操作检查点闭环全部完成。新增证据见 [工具接入报告](freecad-agent-tools-report-20260928.md)。
+2026-09-28 更新：`app/freecad/operation_generator.py` 已向模型发布四个函数工具：`freecad_discover`、`freecad_describe_operation`、`freecad_inspect`、`freecad_execute`。读取结果以匹配调用 ID 的 tool 消息返回；执行请求经过既有生成源码持久化、Temporal 执行、独立验证和候选机制。旧 JSON 输出继续兼容。当前是工作流内的 CAD 工具协议；尚不是所有工具职责或逐操作检查点闭环全部完成。新增证据见 [工具接入报告](freecad-agent-tools-report-20260928.md)。
 
 目标链路：用户对话 → Agent 理解与规划 → 版本化 CAD 工具接口 → 既有持久化工作流和隔离 FreeCAD 执行器 → 独立验收 → 结构化工具结果回到 Agent → 继续操作、修复或向用户询问关键缺项。
 

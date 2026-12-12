@@ -79,13 +79,6 @@ class Settings(BaseSettings):
     file_storage_dir: str = "./data/files"
     history_db_path: str = "./data/history.db"
     file_ttl_hours: int = 24  # generated files older than this are cleaned up
-    capability_upload_max_bytes: int = 64 * 1024 * 1024
-    # Physical-device networking is deployment opt-in. Request parameters and UI
-    # confirmations cannot turn this on.
-    cadskills_enable_bambu_lan: bool = False
-    # Optional deployment-owned command prefix for untrusted Python/JS generators.
-    # Leave empty to keep source execution blocked; never accept this from an API.
-    cadskills_isolated_executor: list[str] = []
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
     log_level: str = "info"
     example_retriever: str = "tfidf"
@@ -134,40 +127,12 @@ class Settings(BaseSettings):
     # auto-created (the safe default). Set to a strong value to provision admin.
     admin_password: str = ""
     rate_limit_per_minute: int = 30
-    # Autodesk Fusion 360 connector. Backend and Add-in use different Runtime
-    # credentials; real values belong in deployment-owned secret files/env only.
-    fusion_runtime_url: str = "http://127.0.0.1:8765"
-    fusion_runtime_backend_secret: str = ""
-    fusion_runtime_backend_secret_file: str = ""
-    fusion_runtime_timeout_s: float = 305.0
-    fusion_cloud_enabled: bool = False
-    fusion_aps_client_id: str = ""
-    fusion_aps_client_secret: str = ""
-    fusion_aps_redirect_uri: str = ""
-    fusion_token_encryption_key: str = ""
-    fusion_token_db_path: str = "./data/fusion360/tokens.db"
-    # Direct Fusion Desktop -> HTTPS Cloud Agent. These locations contain only
-    # bounded audit metadata and explicitly authorized export uploads.
-    fusion_agent_db_path: str = "./data/fusion360/agent-audit.db"
-    fusion_agent_artifact_dir: str = "./data/fusion360/agent-artifacts"
-    fusion_agent_artifact_max_bytes: int = Field(default=64 * 1024 * 1024, ge=1, le=64 * 1024 * 1024)
-    fusion_agent_plan_ttl_s: int = Field(default=300, ge=30, le=3_600)
-    # Empty means use LLM_MODEL; no separate credentials or hidden fallback.
-    fusion_agent_model: str = ""
-
     # 3D-printing feasibility gate (used by GeometryValidator in print/default mode)
     build_volume_mm: float = 256.0  # cubic build volume edge (Bambu A1 mini ≈ 180, generic FDM ≈ 256)
     min_wall_mm: float = 0.8  # minimum printable wall thickness (2x 0.4mm nozzle line)
 
-    # Onshape integration (server-side only; never expose the secret key to frontend)
-    onshape_base_url: str = "https://cad.onshape.com"
-    onshape_access_key: str | None = None
-    onshape_secret_key: str | None = None
-    onshape_timeout_s: float = 30.0
-    onshape_default_document_public: bool = False
-
-    # Model API waits have no application timeout. Legacy LLM_TIMEOUT_S is ignored.
-    # Transport failures may still be retried; tasks remain explicitly cancellable.
+    # A durable provider call may run for any length of time while it makes progress.
+    worker_provider_idle_timeout_s: float = Field(default=900.0, gt=0, allow_inf_nan=False)
     llm_max_retries: int = 1
     # Overall hard deadline for one generate()/modify() pipeline (planning + N×LLM +
     # N×sandbox). Beyond this we fail fast instead of hanging a tester's request.
@@ -214,17 +179,6 @@ class Settings(BaseSettings):
         if self.normalized_llm_provider == "moonshot":
             return "MOONSHOT_API_KEY is required when LLM_PROVIDER=moonshot"
         return "LLM credentials are required: set Azure OpenAI variables when LLM_PROVIDER=azure, MOONSHOT_API_KEY when LLM_PROVIDER=moonshot, or DASHSCOPE_API_KEY when LLM_PROVIDER=openai_compatible"
-
-    @property
-    def has_onshape_credentials(self) -> bool:
-        access_key = (self.onshape_access_key or "").strip()
-        secret_key = (self.onshape_secret_key or "").strip()
-        placeholders = {"<ONSHAPE_ACCESS_KEY>", "<ONSHAPE_SECRET_KEY>"}
-        return bool(access_key and secret_key and access_key not in placeholders and secret_key not in placeholders)
-
-    @property
-    def onshape_credentials_error(self) -> str:
-        return "ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY are required for Onshape operations"
 
     # Values that previously shipped as defaults and would silently weaken auth if
     # left in place. Refuse to boot with auth on while any of these is in effect.

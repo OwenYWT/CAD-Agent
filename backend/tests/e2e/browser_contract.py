@@ -41,7 +41,7 @@ with httpx.Client(base_url=os.environ['CAD_NATIVE_E2E_URL'], headers={'Authoriza
             page.on('request', lambda request: writes.append(request.url.split('?')[0])
                     if request.method in ('POST', 'PUT', 'PATCH', 'DELETE') and '/api/' in request.url else None)
             page.get_by_role('textbox', name='询问 Agent', exact=True).fill('保留中心孔，下一步核对厚度。')
-            page.get_by_role('button', name='审查请求', exact=True).click()
+            page.get_by_role('button', name='发送需求', exact=True).click()
             dialog = page.get_by_role('dialog', name='变更审查')
             expect(dialog.get_by_role('textbox', name='审查意见')).to_have_value('保留中心孔，下一步核对厚度。')
             assert not writes

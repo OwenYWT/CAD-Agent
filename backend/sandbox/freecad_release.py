@@ -88,7 +88,11 @@ def run_release(task,input_root,output_root):
     if digest!=source['fcstd_sha256']:
         raise EngineeringError('release_source_integrity','发布来源 FCStd 哈希不一致')
     directory=output_root/'release';directory.mkdir(exist_ok=True)
-    shutil.copyfile(base,directory/'design.FCStd')
+    delivery = params.get('delivery')
+    stem = delivery['filename_stem'] if delivery else 'design'
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}', stem) or stem.lower() == 'bom-source':
+        raise EngineeringError('release_work_order_name', '交付文件名无效或与原生 BOM 源文件重名')
+    shutil.copyfile(base,directory/f'{stem}.FCStd')
     document=App.openDocument(str(base))
     try:
         components=component_shapes(document)
@@ -101,15 +105,17 @@ def run_release(task,input_root,output_root):
             if not set(selected_names) <= {obj.Name for obj, _ in components}:
                 raise EngineeringError('release_scope_invalid', '发布范围包含非最终实体或已不存在的部件')
             components = [(obj, shape) for obj, shape in components if obj.Name in selected_names]
+        if delivery and (len(components) != 1 or len(components[0][1].Solids) != 1):
+            raise EngineeringError('release_work_order_scope', '单零件工单要求一个最终部件和一个实体，请核对发布范围')
         if not components or len(components)>1000 or any(not s.isValid() or s.Volume<=0 for _,s in components):
             raise EngineeringError('release_geometry_invalid','发布需要 1 至 1000 个有效实体部件/实例')
         export_names = [obj.Name for obj, _ in components]
         combined=Part.makeCompound([s for _,s in components])
-        combined.exportStep(str(directory/'design.step'))
+        combined.exportStep(str(directory/f'{stem}.step'))
         mesh=MeshPart.meshFromShape(Shape=combined,LinearDeflection=LOD[precision][0],AngularDeflection=LOD[precision][1],Relative=False)
         if not 1<=mesh.CountFacets<=2000000:
             raise EngineeringError('release_mesh_budget','发布 STL 网格为空或超过预算')
-        mesh.write(str(directory/'design.stl'))
+        mesh.write(str(directory/f'{stem}.stl'))
         bom,bom_json,bom_csv=_native_bom(components,directory,source,selected_scope=bool(selected_names))
         volume=sum(s.Volume for _,s in components)
         dimensions = []
@@ -123,15 +129,42 @@ def run_release(task,input_root,output_root):
                 'placement': list(shape.Placement.toMatrix().A),
                 'native_dimensions': {property: {'value': float(getattr(obj, property).Value), 'unit': str(getattr(obj, property).Unit)}
                     for property in ('Length','Width','Height','Depth','Diameter','Radius','Angle') if property in obj.PropertiesList and hasattr(getattr(obj, property), 'Value')}})
+        attachments = []
+        profile = params.get('manufacturing_profile') or {}
         handoff = {'schema_version': 'cad-engineering-handoff.v1', 'source': source, 'dimensions': dimensions,
             'manufacturing_profile': params.get('manufacturing_profile'), 'requirements': params.get('requirements'),
             'method': 'FreeCAD / OpenCASCADE native geometry',
             'scope': '原生文件、实体尺寸和制造上下文；不包含已关联三维的工程图或实物制造认证。'}
+        if profile.get('process') == 'cnc' and len(components) == 1:
+            from freecad_manufacturing import machining_draft
+            fields = (delivery or {}).get('fields', {})
+            handoff['material'], pdf = machining_draft(components[0][1], stem, directory, source,
+                fields.get('material') or profile.get('material') or '待确认', fields.get('stock'))
+            attachments.append(_file(pdf, 'drawing_draft_pdf'))
+        if options.get('include_slice_preview'):
+            from freecad_manufacturing import slice_preview
+            slicing, gcode = slice_preview(directory/f'{stem}.stl', directory, profile, source, combined.BoundBox)
+            attachments.extend([_file(slicing, 'slicing_report'), _file(gcode, 'reference_gcode')])
         (directory/'engineering-handoff.json').write_text(json.dumps(handoff, ensure_ascii=False, allow_nan=False))
     finally:
         App.closeDocument(document.Name)
-    files=[_file(directory/name,role) for name,role in [('design.FCStd','fcstd'),('design.step','step'),('design.stl','stl'),
-        ('bom.json','bom_json'),('bom.csv','bom_csv'),('bom-source.FCStd','bom_source'),('engineering-handoff.json','dimension_handoff')]]
+    files=[_file(directory/name,role) for name,role in [(f'{stem}.FCStd','fcstd'),(f'{stem}.step','step'),(f'{stem}.stl','stl'),
+        ('bom.json','bom_json'),('bom.csv','bom_csv'),('bom-source.FCStd','bom_source'),('engineering-handoff.json','dimension_handoff')]] + attachments
+    if delivery:
+        if (delivery['reviewed_revision_id'] != source['revision_id'] or delivery['reviewed_fcstd_sha256'] != digest
+                or set(delivery['required_fields']) != set(delivery['fields'])):
+            raise EngineeringError('release_work_order_source', '工单采购字段或复核来源不匹配')
+        drawing = delivery.get('drawing')
+        if drawing:
+            pdf = input_root/'drawing.pdf'
+            if (task['inputs'].get('drawing') != pdf.name or not pdf.is_file() or pdf.is_symlink()
+                    or pdf.stat().st_size != drawing['size_bytes'] or _file(pdf, 'pdf')['sha256'] != drawing['sha256']):
+                raise EngineeringError('release_drawing_integrity', '图纸与复核时的文件不一致')
+            dest = directory/f'{stem}.pdf'
+            shutil.copyfile(pdf,dest)
+            files.append(_file(dest,'pdf'))
+        if not set(delivery['required_formats']) <= {item['role'] for item in files}:
+            raise EngineeringError('release_work_order_incomplete', '缺少工单要求的实际文件')
     engineering=[]
     for index,reference in enumerate(params.get('engineering_artifacts',[])):
         input_name=task['inputs'].get(f'evidence_{index}')
@@ -159,6 +192,9 @@ def run_release(task,input_root,output_root):
         'fcstd_scope': 'complete immutable source document', 'total_component_volume_mm3':volume,'mesh_triangles':mesh.CountFacets,
         'scope':'原生 CAD、所选最终实体/实例的 BOM、STEP/STL 与同一修订的已选工程证据；此发布不代表实机制造验收。'}
     report_path=output_root/'engineering-report.json'
+    if delivery:
+        manifest['delivery'] = {**delivery, 'kernel_name':bom['rows'][0]['kernel_name'],
+                                'file_check':'passed', 'property_review':'manual', 'downstream_acceptance':'unverified'}
     report_path.write_text(json.dumps({**manifest,'kind':'release_package','source_fcstd_sha256':digest},ensure_ascii=False,allow_nan=False))
     manifest_path=directory/'manifest.json';manifest_path.write_text(json.dumps(manifest,ensure_ascii=False,allow_nan=False))
     if sum((directory/f['path']).stat().st_size for f in files)+manifest_path.stat().st_size>MAX_RELEASE_BYTES:
@@ -167,7 +203,7 @@ def run_release(task,input_root,output_root):
     with zipfile.ZipFile(archive,'w',compression=zipfile.ZIP_DEFLATED) as bundle:
         for name in ['manifest.json',*(f['path'] for f in files)]:bundle.write(directory/name,name)
     outputs={'engineering_report':report_path,'engineering_bundle':archive,'release_manifest':manifest_path,
-        'release_bom_json':bom_json,'release_bom_csv':bom_csv,'release_step':directory/'design.step','release_stl':directory/'design.stl'}
+        'release_bom_json':bom_json,'release_bom_csv':bom_csv,'release_step':directory/f'{stem}.step','release_stl':directory/f'{stem}.stl'}
     # The capability wrapper only exposes files directly inside output_root.
     for key,path in list(outputs.items()):
         if path.parent!=output_root:

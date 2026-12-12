@@ -19,6 +19,7 @@
 
 | 文档 | 作用 |
 | --- | --- |
+| [外部 CAD 插件退役验收](qa/code-review/2026-12-02-17657d3-codex-plugin-cleanup.md) | 备份分支、逐文件删除清单、原生建模与交付回归、数据归档及恢复条件 |
 | [`qa/task-state-2026-09-13.md`](qa/task-state-2026-09-13.md) | 手机壳反馈的五状态整改、原需求重试、候选/草稿边界、真实浏览器与独立量测证据及剩余限制 |
 | [`qa/native-coediting-2026-09-13.md`](qa/native-coediting-2026-09-13.md) | 最新方案差异、共同编辑实现、端云与 Agent 架构、T01–T19 真实验证及开发阶段额度 / CI 状态；后续上线见部署报告 |
 | [`qa/acceptance-remediation-2026-09-10.md`](qa/acceptance-remediation-2026-09-10.md) | 独立验收发现的问题、当前整改进展、真实复验证据与尚未通过的范围 |
@@ -29,26 +30,8 @@
 | [`qa/mcad-m0-report.md`](qa/mcad-m0-report.md) | 固定 Runtime、统一 ExecutionBackend 与隔离执行的 M0 证据 |
 | [`qa/mcad-m1-report.md`](qa/mcad-m1-report.md) | PostgreSQL、Temporal、不可变 Artifact、Revision、WebSocket 和真实 Podman 的 M1 验收结果 |
 
-## Fusion 360 Connector
+## 生成的测试资料
 
-这些文档各自承担不同职责，不互相复制完整内容：
-
-| 文档 | 作用 |
-| --- | --- |
-| [`fusion360-research.md`](fusion360-research.md) | Autodesk 官方 API 事实和来源索引 |
-| [`fusion360-architecture.md`](fusion360-architecture.md) | 系统边界、信任模型、状态机和验收拓扑 |
-| [`fusion360-api-contract.md`](fusion360-api-contract.md) | Web/Backend/Runtime/Add-in 的稳定字段和接口合同 |
-| [`fusion360-installation.md`](fusion360-installation.md) | 安装、配置、调试、卸载和真实 Fusion 验收矩阵 |
-| [`fusion360-web-example.md`](fusion360-web-example.md) | Cloud Agent 与兼容 Runtime 的调用示例 |
-| [`fusion360-limitations.md`](fusion360-limitations.md) | 已实现能力、已知限制和后续边界 |
-
-Fusion 自动化测试与真实桌面验收必须分开表述。没有完成 Windows/macOS 实机矩阵时，只能声明合同、服务、Palette/controller 和窄 facade 测试通过。
-
-## 上游与生成资料
-
-- [`third_party/cadskills/UPSTREAM.md`](../third_party/cadskills/UPSTREAM.md) 是 11 项 CAD Skills 的版本、commit、许可和刷新说明。
-- `third_party/cadskills/skills/**` 是固定的上游运行资料，供能力注册和运行时使用，不属于本项目的一方产品文档，不做语言或结构性清理。
-- `schemas/fusion360/**` 是由 `backend/app/fusion360/contract.py` 等源码生成的 wire schema，不手工编辑。
 - `.gstack/qa-reports/**`、`frontend/qa/**`、测试截图和 benchmark reports 是测试证据或 harness，不是产品文档入口；其中 `.gstack` 与 benchmark 输出已被 Git 忽略。
 
 ## 当前架构改造

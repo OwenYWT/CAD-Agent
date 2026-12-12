@@ -43,7 +43,7 @@ def main():
             assert value['status'] == 'succeeded', value.get('error_message')
             return value
         for action in ('accept', 'commit'):
-            call('POST', f'/api/change-sets/{fixture["change_set_id"]}/{action}', json={'note': 'Native geometry and unsupported DFM metrics are independently checked.'})
+            call('POST', f'/api/change-sets/{fixture["change_set_id"]}/{action}', json={'note': 'Native geometry and DFM rule measurements are independently checked.'})
         doc = call('GET', '/api/documents/' + fixture['document_id'])
         source = '/api/analyze/' + fixture['workflow_id']
         body = {'asynchronous': True, 'source_revision_id': doc['head_revision_id'], 'process': 'CNC', 'description': title}
@@ -74,8 +74,10 @@ def main():
             assert actual['cnc_max_size']['status'] == 'violated'
             assert actual['cnc_max_size']['actual_value'] > 59 and actual['cnc_max_size']['threshold_max'] == 1
             # A 12 mm diameter is a length, never the 9/12 depth ratio.
-            assert actual['cnc_max_depth_ratio']['status'] == 'indeterminate'
-            assert actual['cnc_max_depth_ratio']['actual_value'] is None
+            assert analysis['step_analysis']['available'] and analysis['step_analysis']['min_hole_diameter'] == 12
+            assert actual['cnc_max_depth_ratio']['status'] == 'passed'
+            assert actual['cnc_max_depth_ratio']['unit'] == 'ratio'
+            assert actual['cnc_max_depth_ratio']['actual_value'] == 9 / 12
             second = call('POST', source, json=body)
             terminal(second['workflow_run_id'])
             disabled = call('GET', '/api/analyze/tasks/' + second['workflow_run_id'])
@@ -104,7 +106,7 @@ def main():
             (out/'rules.json').write_text(json.dumps({'passed': True, 'classification': 'REAL_API_TEMPORAL_FREECAD',
                 'cases': ['owner_rules_applied', 'disabled_rules_not_executed', 'configuration_frozen_at_admission',
                 'transport_retry_reuses_original_configuration', 'changed_configuration_new_implicit_request',
-                'tenant_rules_isolated', 'depth_ratio_indeterminate_instead_of_diameter', 'native_volume_and_saved_head']}, indent=2))
+                'tenant_rules_isolated', 'depth_ratio_measured_from_depth_and_diameter', 'native_volume_and_saved_head']}, indent=2))
         finally:
             call('PUT', '/api/dfm/rules/cnc_max_size', json={key: original[key] for key in ('threshold_max', 'enabled')})
     print('ACCEPTANCE RULE CONTRACT PASSED')

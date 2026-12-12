@@ -1,0 +1,57 @@
+# Parametric lofted folds. All four walls and the floor share one invariant liner.
+def box(name, size, origin):
+    obj = document.addObject('Part::Box', name)
+    obj.Length, obj.Width, obj.Height = size
+    obj.Placement.Base = App.Vector(*origin)
+    return obj
+
+front = document.addObject('App::VarSet', 'FrontFolds')
+front.addProperty('App::PropertyDistance', 'Spread', 'Variables')
+front.Spread = 17
+hem = document.addObject('App::VarSet', 'LeftHem')
+hem.addProperty('App::PropertyLength', 'Opening', 'Variables')
+hem.Opening = 2
+liner = box('OuterLiner', (64, 64, 160), (-32, -32, 0))
+folds = []
+def fold(name, side, offset, scale, sign=None):
+    profiles = []
+    bottom = {'front': 2.5, 'back': 1.0 if offset < 0 else 5.0, 'right': 5.5, 'left': 2.5}[side]
+    for z, width, depth, drift in [(bottom,9,8,-2),(28,10,7,2),(94,7,4,-1),(156,5,.65,0)]:
+        drift *= -1 if side == 'left' or side == 'back' and offset < 0 else 1
+        section = document.addObject('Part::Ellipse', name+'Section')
+        section.MajorRadius, section.MinorRadius = width*scale, depth*scale
+        if side in ('left', 'right'):
+            center = (-32 if side == 'left' else 32, offset+drift, z)
+            angle = 90
+        else:
+            center = (offset+drift, -32 if side == 'front' else 32, z)
+            angle = 0
+        section.Placement = App.Placement(App.Vector(*center), App.Rotation(App.Vector(0,0,1), angle))
+        if sign is not None:
+            section.setExpression('Placement.Base.x', f'{sign} * FrontFolds.Spread + ({drift} mm)')
+        profiles.append(section)
+    loft = document.addObject('Part::Loft', name)
+    loft.Sections, loft.Solid, loft.Ruled = profiles, True, True
+    folds.append(loft)
+
+fold('FrontCentre','front',0,1.18)
+fold('FrontLeft','front',0,0.9,-1)
+fold('FrontRight','front',0,0.85,1)
+fold('BackLeft','back',-12,0.95)
+fold('BackRight','back',10,1.1)
+fold('LeftPleat','left',-15,1.08)
+fold('RightPleat','right',9,0.98)
+outer = document.addObject('Part::MultiFuse','Fabric')
+outer.Shapes = [liner, *folds]
+outer.Refine = True
+# The notch starts beyond the exterior liner face, so widening it cannot pierce the cavity.
+slit = document.addObject('Part::Wedge', 'HemSlit')
+slit.Xmin, slit.Xmax, slit.X2min, slit.X2max = 0, 18, 0, 18
+slit.Ymin, slit.Ymax, slit.Zmin, slit.Z2min, slit.Z2max = 0, 22, 0, 1, 1
+slit.setExpression('Zmax', 'LeftHem.Opening')
+slit.Placement = App.Placement(App.Vector(-50.25,-14,2.5),App.Rotation(App.Vector(1,0,0),90))
+skirt = document.addObject('Part::Cut','SplitSkirt')
+skirt.Base, skirt.Tool = outer, slit
+cavity = box('Cavity',(60, 60, 160),(-30, -30, 3))
+vase = document.addObject('Part::Cut','Vase')
+vase.Base, vase.Tool, vase.Refine = skirt, cavity, True

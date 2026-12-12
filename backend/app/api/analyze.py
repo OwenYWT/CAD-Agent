@@ -19,6 +19,7 @@ from app.execution.canonical import canonical_sha256
 from app.models.schemas import AnalyzeRequest, DesignAnalysisResponse
 from app.principal_context import current_principal
 from app.services.design_analysis import build_design_analysis_response
+from app.services.cloud_documents import revision_design_context
 from app.storage.file_ownership import request_belongs_to
 from app.workflows.temporal import start_mcad_check_workflow
 
@@ -83,11 +84,8 @@ async def _run_durable_check(
     if body.source_revision_id and body.source_revision_id != str(source_revision_id):
         raise HTTPException(409, "当前检查模型的版本已变化")
     async with tenant_transaction(principal.tenant_id, principal.principal_id) as connection:
-        source_payload = await connection.scalar(text("""
-            SELECT request_payload FROM workflow_runs
-            WHERE tenant_id=:tenant AND id=:workflow
-        """), {"tenant": principal.tenant_id, "workflow": source_workflow_id})
-    profile = (source_payload or {}).get("manufacturing_profile") or {}
+        design = await revision_design_context(connection, principal.tenant_id, project_id, source_revision_id)
+    profile = design['manufacturing_profile'] or {}
     process = body.process or profile.get("process")
     material = body.material or profile.get("material")
     if not process:
@@ -105,6 +103,7 @@ async def _run_durable_check(
             f"{body.idempotency_key or canonical_sha256(body_payload)}"
         ),
         configuration_scoped_idempotency=body.idempotency_key is None,
+        min_end_mill_diameter_mm=profile.get("min_end_mill_diameter_mm"),
         code=body.code,
         description=body.description,
         process=process,

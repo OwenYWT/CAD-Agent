@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 
 from app.agent.code_gen import CodeGenerator
-from app.execution.capability_adapter import CapabilityExecutionAdapter
+from tests.native_execution_adapter import CapabilityExecutionAdapter
 from app.execution.contracts import ExecutionStatus
 from app.freecad.bom_contracts import FreeCADBOMRequestV1
 from app.sandbox.executor import CadQueryExecutor

@@ -45,7 +45,8 @@ async def decompose(payload: dict[str, Any], *, planner: DurableAgentPlanner) ->
         plan = CADPlan.model_validate(payload["requirements"])
         if (
             (request.modeling_backend == "freecad" or bool(payload.get("backend_policy_v1")))
-            and plan.part_type not in {"assembly", "profile_2d"}
+            and plan.part_type != "profile_2d"
+            and (plan.part_type != "assembly" or payload.get("native_assembly"))
         ):
             decomposition = None
         else:

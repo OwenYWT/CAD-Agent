@@ -44,11 +44,7 @@ from app.api.dfm_rules import router as dfm_rules_router
 from app.api.knowledge import router as knowledge_router
 from app.api.feedback import router as feedback_router
 from app.api.login import router as login_router
-from app.api.capabilities import router as capabilities_router
-from app.api.capability_actions import router as capability_actions_router
-from app.api.onshape import router as onshape_router
 from app.api.local_bridge import router as local_bridge_router
-from app.api.agent_tools import router as agent_tools_router
 from app.api.tasks import (
     durable_task_websocket,
     router as durable_tasks_router,
@@ -56,8 +52,6 @@ from app.api.tasks import (
 from app.api.changes import router as changes_router
 from app.api.revisions import router as revisions_router
 from app.api.websocket import websocket_endpoint
-from app.fusion360.api import router as fusion360_router
-from app.fusion360.agent_api import router as fusion360_agent_router
 
 logger = logging.getLogger(__name__)
 
@@ -175,8 +169,6 @@ async def lifespan(app: FastAPI):
     # Shutdown
     cleanup_task.cancel()
     await asyncio.gather(cleanup_task, return_exceptions=True)
-    from app.services.capability_actions import close_viewers
-    await asyncio.to_thread(close_viewers)
     from app.storage.history import close_db
     await close_db()
     from app.storage.auth import close_db as close_auth_db
@@ -218,13 +210,7 @@ def create_app() -> FastAPI:
     app.include_router(login_router)
     from app.api.billing import router as billing_router
     app.include_router(billing_router)
-    app.include_router(capabilities_router)
-    app.include_router(capability_actions_router)
-    app.include_router(fusion360_router)
-    app.include_router(fusion360_agent_router)
-    app.include_router(onshape_router)
     app.include_router(local_bridge_router)
-    app.include_router(agent_tools_router)
     app.include_router(durable_tasks_router)
     app.include_router(changes_router)
     app.include_router(revisions_router)

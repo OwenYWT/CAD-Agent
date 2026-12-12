@@ -4,8 +4,6 @@ import { guardDraft } from "../stores/draftGuard";
 import { useRef, useState } from "react";
 import DFMRuleConfig from "./DFMRuleConfig";
 import KnowledgeGraph from "./KnowledgeGraph";
-import CapabilityCatalog from "./CapabilityCatalog";
-import CapabilityRunner from "./CapabilityRunner";
 import { Icon } from "./ui/Icon";
 import { LanguageSwitch } from "../i18n/LanguageSwitch";
 
@@ -14,7 +12,7 @@ interface SettingsDrawerProps {
   onClose: () => void;
 }
 
-type SettingsTab = "rules" | "knowledge" | "capabilities" | "runner";
+type SettingsTab = "rules" | "knowledge";
 
 export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
   const [tab, setTab] = useState<SettingsTab>("rules");
@@ -84,35 +82,11 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
           >
             工艺知识图谱
           </button>
-          <button
-            aria-controls="settings-panel-capabilities"
-            aria-selected={tab === "capabilities"}
-            className={`ww-settings-tab ${tab === "capabilities" ? "is-active" : ""}`}
-            id="settings-tab-capabilities"
-            onClick={() => selectTab("capabilities")}
-            role="tab"
-            type="button"
-          >
-            全部能力
-          </button>
-          <button
-            aria-controls="settings-panel-runner"
-            aria-selected={tab === "runner"}
-            className={`ww-settings-tab ${tab === "runner" ? "is-active" : ""}`}
-            id="settings-tab-runner"
-            onClick={() => selectTab("runner")}
-            role="tab"
-            type="button"
-          >
-            运行能力
-          </button>
         </div>
 
         <div className="ww-settings-content">
           {visited.has("rules") && <div hidden={tab !== "rules"} aria-labelledby="settings-tab-rules" id="settings-panel-rules" role="tabpanel"><DFMRuleConfig embedded /></div>}
           {visited.has("knowledge") && <div hidden={tab !== "knowledge"} aria-labelledby="settings-tab-knowledge" id="settings-panel-knowledge" role="tabpanel"><KnowledgeGraph embedded recommendationDraft={recommendationDraft} onRecommendationDraft={setRecommendationDraft} /></div>}
-          {visited.has("capabilities") && <div hidden={tab !== "capabilities"} aria-labelledby="settings-tab-capabilities" id="settings-panel-capabilities" role="tabpanel"><CapabilityCatalog /></div>}
-          {visited.has("runner") && <div hidden={tab !== "runner"} aria-labelledby="settings-tab-runner" id="settings-panel-runner" role="tabpanel"><CapabilityRunner /></div>}
         </div>
       </aside>
     </>, document.body

@@ -49,13 +49,6 @@ TENANT_TABLES = (
     "knowledge_nodes",
     "knowledge_edges",
     "product_feedback",
-    "connector_links",
-    "connector_tokens",
-    "connector_oauth_states",
-    "connector_records",
-    "connector_audit_records",
-    "connector_artifacts",
-    "capability_artifacts",
     "legacy_quarantine_records",
     "legacy_import_runs",
     "legacy_import_mappings",
@@ -72,13 +65,6 @@ RUNTIME_TABLES = (
     "knowledge_nodes",
     "knowledge_edges",
     "product_feedback",
-    "connector_links",
-    "connector_tokens",
-    "connector_oauth_states",
-    "connector_records",
-    "connector_audit_records",
-    "connector_artifacts",
-    "capability_artifacts",
 )
 
 
@@ -193,24 +179,6 @@ async def test_runtime_rows_are_visible_only_inside_the_owning_tenant():
                 "tenant": owner.tenant_id,
                 "project": project_id,
                 "principal": owner.principal_id,
-            },
-        )
-        await connection.execute(
-            text(
-                """
-                INSERT INTO connector_oauth_states (
-                    tenant_id, principal_id, connector, state,
-                    encrypted_verifier, expires_at
-                ) VALUES (
-                    :tenant, :principal, 'fusion360', 'oauth-state',
-                    :verifier, CURRENT_TIMESTAMP + INTERVAL '5 minutes'
-                )
-                """
-            ),
-            {
-                "tenant": owner.tenant_id,
-                "principal": owner.principal_id,
-                "verifier": b"encrypted-verifier",
             },
         )
         await connection.execute(
@@ -341,124 +309,6 @@ async def test_runtime_rows_are_visible_only_inside_the_owning_tenant():
                 "principal": owner.principal_id,
                 "project": project_id,
                 "request": request_id,
-            },
-        )
-        await connection.execute(
-            text(
-                """
-                INSERT INTO connector_links (
-                    tenant_id, principal_id, project_id, connector, request_id,
-                    document_id, workspace_id, status, external_url, mode
-                ) VALUES (
-                    :tenant, :principal, :project, 'onshape', :request,
-                    'doc', 'workspace', 'done', 'https://example.invalid/doc',
-                    'import_step'
-                )
-                """
-            ),
-            {
-                "tenant": owner.tenant_id,
-                "principal": owner.principal_id,
-                "project": project_id,
-                "request": request_id,
-            },
-        )
-        await connection.execute(
-            text(
-                """
-                INSERT INTO connector_tokens (
-                    tenant_id, principal_id, connector, encrypted_token,
-                    encryption_key_id
-                ) VALUES (:tenant, :principal, 'fusion360', :token, 'test-key')
-                """
-            ),
-            {
-                "tenant": owner.tenant_id,
-                "principal": owner.principal_id,
-                "token": b"encrypted",
-            },
-        )
-        await connection.execute(
-            text(
-                """
-                INSERT INTO connector_records (
-                    id, tenant_id, principal_id, connector, record_type,
-                    external_id, state, payload
-                ) VALUES (
-                    :id, :tenant, :principal, 'fusion360', 'task',
-                    :request, 'queued', CAST(:payload AS jsonb)
-                )
-                """
-            ),
-            {
-                "id": uuid4(),
-                "tenant": owner.tenant_id,
-                "principal": owner.principal_id,
-                "request": request_id,
-                "payload": now_payload,
-            },
-        )
-        await connection.execute(
-            text(
-                """
-                INSERT INTO connector_audit_records (
-                    id, tenant_id, principal_id, connector, request_id,
-                    event_type, payload
-                ) VALUES (
-                    :id, :tenant, :principal, 'fusion360', :request,
-                    'planned', CAST(:payload AS jsonb)
-                )
-                """
-            ),
-            {
-                "id": uuid4(),
-                "tenant": owner.tenant_id,
-                "principal": owner.principal_id,
-                "request": request_id,
-                "payload": now_payload,
-            },
-        )
-        await connection.execute(
-            text(
-                """
-                INSERT INTO connector_artifacts (
-                    id, tenant_id, principal_id, connector, request_id,
-                    filename, content_type, size_bytes, sha256, object_key
-                ) VALUES (
-                    :id, :tenant, :principal, 'fusion360', :request,
-                    'fusion.step', 'application/step', 1, :sha, :key
-                )
-                """
-            ),
-            {
-                "id": uuid4(),
-                "tenant": owner.tenant_id,
-                "principal": owner.principal_id,
-                "request": request_id,
-                "sha": "b" * 64,
-                "key": f"tests/{owner.tenant_id}/fusion/{request_id}",
-            },
-        )
-        await connection.execute(
-            text(
-                """
-                INSERT INTO capability_artifacts (
-                    id, tenant_id, principal_id, project_id, scope, request_id,
-                    filename, content_type, size_bytes, sha256, object_key
-                ) VALUES (
-                    :id, :tenant, :principal, :project, 'runs', :request,
-                    'mesh.stl', 'application/sla', 1, :sha, :key
-                )
-                """
-            ),
-            {
-                "id": uuid4(),
-                "tenant": owner.tenant_id,
-                "principal": owner.principal_id,
-                "project": project_id,
-                "request": request_id,
-                "sha": "c" * 64,
-                "key": f"tests/{owner.tenant_id}/capability/{request_id}",
             },
         )
 

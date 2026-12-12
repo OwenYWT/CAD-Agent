@@ -59,7 +59,8 @@ export function taskState(panel: PanelState, document?: CloudDocument | null) {
     : errorCode==='document_operation_in_progress' ? '文档已有任务进行中' : '本次任务失败'
     : phase==='running' ? panel.submissionPending ? '正在提交需求' : status==='cancelling' ? '正在取消任务' : operationLabel
     : phase==='candidate' ? '模型已生成，候选待确认'
-    : phase==='saved' ? '模型已保存为当前版本' : unconfirmed ? '等待确认任务是否受理' : snapshot?.confirmation ? '执行计划等待确认' : '等待补充需求';
+    : phase==='saved' ? '模型已保存为当前版本' : unconfirmed ? '等待确认任务是否受理'
+    : snapshot?.confirmation?.question_id ? '等待回答设计问题' : snapshot?.confirmation?.plan_hash ? '执行计划等待确认' : '等待补充需求';
   const failedSteps=(snapshot?.steps || []).filter(step=>['failed','timed_out'].includes(step.status) && step.error_message);
   const originalModelFailure=failedSteps.find(step=>['agent_freecad_operations','agent_model','agent_modeling'].includes(step.kind)) || null;
   const repairFailure=failedSteps.filter(step=>step.kind.includes('repair')).at(-1) || null;

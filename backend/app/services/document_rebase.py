@@ -54,6 +54,8 @@ async def resolve_parameter_rebase(context,document_id,doc,body):
         return body,None
     if not body.allow_rebase or body.action!='parameters.update' or body.modification is None:
         raise DocumentConflict('文档已更新，请读取当前版本后重新提交')
+    if body.work_order or body.modification.preserve or body.modification.expected_linkage:
+        raise DocumentConflict('改型验收值已绑定原修订，请核对新修订后重新提交')
     async with tenant_transaction(context.tenant_id,context.principal_id) as conn:
         known=await conn.scalar(text("""SELECT sequence FROM document_events WHERE document_id=:doc AND event_type='state_delta'
             AND ((payload->>'revision_id'=:revision AND (payload->>'state_version')::bigint=:version)

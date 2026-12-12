@@ -3,7 +3,7 @@
 from app.services import llm_usage
 import asyncio
 import os
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
@@ -216,49 +216,154 @@ async def test_other_tenant_cannot_read_job(request_job):
 
 
 @pytest.mark.asyncio
-async def test_provider_socket_cancellation_persists_real_usage_state(request_job,monkeypatch):
+@pytest.mark.parametrize('blocking_operation,expected_running', [
+    ('agent_v2.requirements', 3), ('agent_v2.execute_freecad', 4),
+])
+async def test_worker_reserves_capacity_only_for_cad(request_job, blocking_operation, expected_running):
+    started = 0
+    blocking_jobs_started = asyncio.Event()
+    cad_ran = asyncio.Event()
+
+    async def block(_):
+        nonlocal started
+        started += 1
+        if started == expected_running:
+            blocking_jobs_started.set()
+        await asyncio.Event().wait()
+
+    async def run_cad(_):
+        cad_ran.set()
+        return {}
+
+    blocking_jobs = [{**request_job, 'job_id': str(uuid4()), 'operation': blocking_operation} for _ in range(4)]
+    cad_job = {**request_job, 'job_id': str(uuid4()), 'operation': 'agent_v2.validate_geometry'}
+    for request in [*blocking_jobs, cad_job]:
+        await jobs.submit(request)
+    runner = asyncio.create_task(jobs.run_model_jobs({request_job['operation']: block,
+        blocking_operation: block, cad_job['operation']: run_cad}))
+    try:
+        await asyncio.wait_for(blocking_jobs_started.wait(), 4)
+        if expected_running == 3:
+            await asyncio.wait_for(cad_ran.wait(), 4)
+        else:
+            assert (await jobs.read(cad_job))['status'] == 'queued'
+        states = [(await jobs.read(request))['status'] for request in blocking_jobs]
+        assert states == ['running'] * expected_running + ['queued'] * (4 - expected_running)
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_provider_socket_cancellation_persists_real_usage_state(request_job, monkeypatch):
+    await _exercise_provider_socket(request_job, monkeypatch, stream=True, user_cancel=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stream', [False, True], ids=['silent-before-headers', 'stream-with-only-keepalives'])
+async def test_stalled_provider_releases_slot_and_persists_usage(request_job, monkeypatch, stream):
+    await _exercise_provider_socket(request_job, monkeypatch, stream=stream, user_cancel=False)
+
+
+async def _exercise_provider_socket(request_job, monkeypatch, *, stream, user_cancel):
     from app.llm import create_llm_client
     from app.config import Settings
-    monkeypatch.setattr(jobs,'HEARTBEAT_SECONDS',0.03)
-    connected=asyncio.Event();disconnected=asyncio.Event()
-    async def serve(reader,writer):
+    from app.workflows.errors import planning_error
+    monkeypatch.setattr(jobs, 'HEARTBEAT_SECONDS', 0.03)
+    connected = asyncio.Event()
+    disconnected = asyncio.Event()
+    next_job_started = asyncio.Event()
+    requests = []
+    keepalives = 0
+
+    async def serve(reader, writer):
+        nonlocal keepalives
         try:
-            headers=await reader.readuntil(b'\r\n\r\n')
-            size=next(int(x.split(b':',1)[1]) for x in headers.split(b'\r\n') if x.lower().startswith(b'content-length:'))
-            await reader.readexactly(size)
-            writer.write(b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n')
-            await writer.drain();connected.set()
-            assert await reader.read()==b''
+            headers = await reader.readuntil(b'\r\n\r\n')
+            size = next(int(x.split(b':', 1)[1]) for x in headers.split(b'\r\n') if x.lower().startswith(b'content-length:'))
+            requests.append(await reader.readexactly(size))
+            if stream:
+                writer.write(b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n'
+                             b'data: {"id":"s","created":1,"model":"test","object":"chat.completion.chunk",'
+                             b'"choices":[{"index":0,"delta":{"content":"partial"}}]}\n\n')
+                await writer.drain()
+            connected.set()
+            while True:
+                try:
+                    assert await asyncio.wait_for(reader.read(1), 0.05) == b''
+                    break
+                except TimeoutError:
+                    if stream:
+                        writer.write(b': heartbeat\n\ndata: {"id":"s","created":1,"model":"test",'
+                                     b'"object":"chat.completion.chunk","choices":[]}\n\n')
+                        await writer.drain()
+                        keepalives += 1
+        except ConnectionError:
+            pass  # The client can reset a socket with unread keepalives.
         finally:
-            writer.close();await writer.wait_closed();disconnected.set()
-    server=await asyncio.start_server(serve,'127.0.0.1',0)
-    port=server.sockets[0].getsockname()[1]
-    client=create_llm_client(Settings(_env_file=None,moonshot_api_key='test-only',llm_max_retries=0,
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except ConnectionError:
+                pass
+            disconnected.set()
+
+    server = await asyncio.start_server(serve, '127.0.0.1', 0)
+    port = server.sockets[0].getsockname()[1]
+    client = create_llm_client(Settings(_env_file=None, moonshot_api_key='test-only', llm_max_retries=1,
+        worker_provider_idle_timeout_s=60 if user_cancel else 0.4,
         llm_base_url=f'http://127.0.0.1:{port}/v1'), sink=llm_usage)
-    async def operation(_):return await client.chat.completions.create(model='transport-test',messages=[],stream=True)
-    await jobs.submit(request_job);job=await jobs.claim()
-    task=asyncio.create_task(jobs.execute(job,{request_job['operation']:operation}))
+
+    async def operation(payload):
+        if payload.get('next'):
+            next_job_started.set()
+            return {}
+        try:
+            response = await client.chat.completions.create(model='transport-test', messages=[], stream=stream)
+        except Exception as exc:
+            raise planning_error(exc) from exc
+        return {'content': response.choices[0].message.content}
+
+    p = request_job['payload']
+    await jobs.submit(request_job)
+    await jobs.submit({**request_job, 'job_id': str(uuid4()), 'payload': {**p, 'next': True}})
+    runner = asyncio.create_task(jobs.run_model_jobs({request_job['operation']: operation}, concurrency=1))
     try:
-        await asyncio.wait_for(connected.wait(),10)
-        await jobs.cancel(request_job)
-        await asyncio.wait_for(task,10)
-        await asyncio.wait_for(disconnected.wait(),5)
-        async with tenant_transaction(job['tenant_id'],job['principal_id']) as conn:
-            calls=(await conn.execute(text('SELECT status,principal_id,total_tokens FROM llm_calls WHERE workflow_run_id=:id'),
-                {'id':job['workflow_run_id']})).mappings().all()
-            reservations=(await conn.execute(text('SELECT status,actual_amount FROM provider_budget_reservations WHERE model_job_id=:id'),
-                {'id':job['id']})).mappings().all()
-        assert len(calls)==1 and calls[0]['status']=='cancelled'
-        assert calls[0]['principal_id']==job['principal_id'] and calls[0]['total_tokens'] is None
-        assert len(reservations)==1 and reservations[0]['status']=='unknown' and reservations[0]['actual_amount'] is None
+        await asyncio.wait_for(connected.wait(), 5)
+        if user_cancel:
+            await jobs.cancel(request_job)
+        await asyncio.wait_for(next_job_started.wait(), 4)
+        await asyncio.wait_for(disconnected.wait(), 2)
+        assert len(requests) == 1
+        state = await jobs.read(request_job)
+        expected_status = 'cancelled' if user_cancel else 'failed'
+        assert state['status'] == expected_status and state['result'] is None
+        if not user_cancel:
+            if stream:
+                assert keepalives > 0
+            assert state['error']['code'] == 'ProviderIdleTimeout'
+            assert state['error']['details'][0]['provider_attempts'][0]['transport']['request_headers_started']
+        async with tenant_transaction(UUID(p['tenant_id']), UUID(p['principal_id'])) as conn:
+            calls = (await conn.execute(text('SELECT status,error_code,principal_id,total_tokens FROM llm_calls WHERE workflow_run_id=:id'),
+                {'id': UUID(p['workflow_run_id'])})).mappings().all()
+            reservations = (await conn.execute(text('SELECT status,actual_amount FROM provider_budget_reservations WHERE model_job_id=:id'),
+                {'id': UUID(request_job['job_id'])})).mappings().all()
+        assert len(calls) == 1 and calls[0]['status'] == expected_status
+        assert calls[0]['error_code'] == ('CancelledError' if user_cancel else 'ProviderIdleTimeout')
+        assert str(calls[0]['principal_id']) == p['principal_id'] and calls[0]['total_tokens'] is None
+        assert len(reservations) == 1 and reservations[0]['status'] == 'unknown' and reservations[0]['actual_amount'] is None
     finally:
-        task.cancel();await asyncio.gather(task,return_exceptions=True)
-        await client.close();server.close();await server.wait_closed()
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+        await client.close()
+        server.close()
+        await server.wait_closed()
 
 
 @pytest.mark.asyncio
 async def test_real_temporal_wait_and_cancellation(request_job,monkeypatch):
     if not os.getenv('CAD_MODEL_JOB_TEST_TEMPORAL'):pytest.skip('real Temporal requested separately')
+    from temporalio import activity
     from temporalio.client import Client, WorkflowFailureError
     from temporalio.worker import Worker
     from app.workflows.model_job import ModelJobWorkflow
@@ -267,6 +372,18 @@ async def test_real_temporal_wait_and_cancellation(request_job,monkeypatch):
     queue='model-job-test-'+str(uuid4())
     monkeypatch.setattr(jobs,'HEARTBEAT_SECONDS',0.05)
     started=asyncio.Event();closed=asyncio.Event();count=0
+    cancel_during_read = asyncio.Event()
+    read_started = asyncio.Event()
+    release_read = asyncio.Event()
+
+    @activity.defn(name='model_jobs.read')
+    async def read_before_cancel(request: dict) -> dict:
+        state = await jobs.read(request)
+        if cancel_during_read.is_set():
+            read_started.set()
+            await release_read.wait()
+        return state
+
     async def operation(payload):
         nonlocal count
         count+=1;started.set()
@@ -275,14 +392,20 @@ async def test_real_temporal_wait_and_cancellation(request_job,monkeypatch):
     runner=asyncio.create_task(jobs.run_model_jobs({request_job['operation']:operation},concurrency=1))
     try:
         async with Worker(client,task_queue=queue,workflows=[ModelJobWorkflow],
-                activities=[jobs.submit_activity,jobs.read_activity,jobs.cancel_activity]):
+                activities=[jobs.submit_activity,read_before_cancel,jobs.cancel_activity]):
             handle=await client.start_workflow(ModelJobWorkflow.run,request_job,id='job-test-'+str(uuid4()),task_queue=queue)
             await asyncio.wait_for(started.wait(),15)
             # Optional 310s proves the old five-minute cutoff does not retry or fail.
             await asyncio.sleep(float(os.environ.get('CAD_MODEL_JOB_TEST_WAIT_SECONDS','0.2')))
             assert (await jobs.read(request_job))['status']=='running' and count==1
-            await handle.cancel()
-            with pytest.raises(WorkflowFailureError):await asyncio.wait_for(handle.result(),15)
+            cancel_during_read.set()
+            await asyncio.wait_for(read_started.wait(), 15)
+            try:
+                await handle.cancel()
+                with pytest.raises(WorkflowFailureError):
+                    await asyncio.wait_for(handle.result(), 15)
+            finally:
+                release_read.set()
             await asyncio.wait_for(closed.wait(),10)
             for _ in range(100):
                 if (await jobs.read(request_job))['status']=='cancelled':break

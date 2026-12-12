@@ -16,7 +16,6 @@ decorator==5.3.1
 executing==2.2.1
 ezdxf==1.4.2
 fonttools==4.63.0
-greenlet==3.5.4
 idna==3.18
 ipython==9.15.0
 ipython-pygments-lexers==1.1.1
@@ -39,14 +38,13 @@ packaging==26.2
 parso==0.8.7
 pexpect==4.9.0
 pillow==11.2.1
-playwright==1.60.0
 prompt-toolkit==3.0.52
 psutil==7.2.2
 ptyprocess==0.7.0
 pure-eval==0.2.3
-pyee==13.0.1
 Pygments==2.20.0
 pyparsing==3.3.2
+pypdf==7.2.0
 python-dateutil==2.9.0.post0
 requests==2.34.2
 rtree==1.4.1

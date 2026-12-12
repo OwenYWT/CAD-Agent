@@ -64,7 +64,7 @@ requirements -> design -> execute -> inspect evidence -> revise -> version -> ex
 
 - 项目入口：[`../../README.md`](../../README.md)
 - 当前开发边界：[`../development.md`](../development.md)
-- Fusion 能力与限制：[`../fusion360-limitations.md`](../fusion360-limitations.md)
+- Fusion 能力与限制：[归档的 Fusion 说明](https://github.com/OwenYWT/CAD-Agent/blob/17657d37ef63474d41f2267e2c284c18f812522c/docs/fusion360-limitations.md)
 - 实际 API 与类型：`backend/app/**`、`frontend/src/**`
 
 本归档不保留旧文件行号。代码变更后行号会失效，新的实施计划必须引用符号、测试和可运行命令。

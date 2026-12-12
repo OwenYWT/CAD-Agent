@@ -2,7 +2,7 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel,ConfigDict,Field,TypeAdapter,model_validator
+from pydantic import BaseModel,ConfigDict,Field,TypeAdapter,model_validator,model_serializer
 
 from app.freecad.contracts import ObjectName
 from app.topology.contracts import FreeCADTopologySelector
@@ -28,13 +28,18 @@ class BoundaryPlane(EngineeringContract):
     side: Literal['min','max']
 
 
+class BoundaryFaces(EngineeringContract):
+    """An interior point on each selected face of the frozen, world-space solid."""
+    points_mm: tuple[tuple[float, float, float], ...] = Field(min_length=1, max_length=64)
+
+
 class LinearStaticTask(EngineeringContract):
     kind: Literal['linear_static']='linear_static'
     component_name: ObjectName
     material: ElasticMaterial
     mesh_size_mm: float=Field(ge=0.001,le=1e6)
-    fixed_face: BoundaryPlane
-    loaded_face: BoundaryPlane
+    fixed_face: BoundaryPlane | BoundaryFaces
+    loaded_face: BoundaryPlane | BoundaryFaces
     force_n: tuple[float,float,float]
 
     @model_validator(mode='after')
@@ -77,9 +82,17 @@ class ContourMillingTask(EngineeringContract):
 class NativeMeasurementTask(EngineeringContract):
     kind: Literal['native_measure'] = 'native_measure'
     component_name: ObjectName
-    measurement: Literal['volume', 'solid_count', 'face_distance', 'circle_diameter', 'component_clearance', 'intersection_volume']
+    measurement: Literal['volume', 'solid_count', 'face_distance', 'circle_diameter', 'component_clearance', 'intersection_volume', 'axial_sweep_intersection']
     other_component_name: ObjectName | None = None
+    travel_mm: float | None = Field(default=None, gt=0, le=10000)
     selectors: tuple[FreeCADTopologySelector, ...] = Field(default=(), max_length=2)
+
+    @model_serializer(mode='wrap')
+    def serialize_measurement(self, handler):
+        result = handler(self)
+        if self.travel_mm is None:
+            result.pop('travel_mm', None)
+        return result
 
     @model_validator(mode='after')
     def selection_contract(self):
@@ -92,7 +105,9 @@ class NativeMeasurementTask(EngineeringContract):
             raise ValueError('第一个测量子元素必须属于当前对象')
         if self.measurement == 'face_distance' and parsed[0] == parsed[1]:
             raise ValueError('两面距离需要两个不同的子元素')
-        if (self.measurement in {'component_clearance','intersection_volume'}) != (self.other_component_name is not None):
+        if (self.measurement == 'axial_sweep_intersection') != (self.travel_mm is not None):
+            raise ValueError('圆柱工具的轴向行程必须大于零')
+        if (self.measurement in {'component_clearance','intersection_volume','axial_sweep_intersection'}) != (self.other_component_name is not None):
             raise ValueError('部件间检查需要第二个实体；其他测量不能带额外对象')
         if self.other_component_name==self.component_name:
             raise ValueError('请选择两个不同的部件或实例')

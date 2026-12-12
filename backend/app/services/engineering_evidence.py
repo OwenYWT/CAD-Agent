@@ -41,7 +41,7 @@ async def verified_engineering_context(connection, references, document_id, revi
               'force_balance_relative_error','fixed_face','loaded_face','maximum','solver','mesher','scope',
               'tool','postprocessor','work_origin_mm','passes','stepdown_mm','feed_mm_min','plunge_mm_min','spindle_rpm',
               'minimum_target_clearance_mm','radial_allowance_mm','internal_loops_not_machined',
-              'measurement','value','unit','method','selectors','native_resolution','status')
+              'measurement','other_component_name','travel_mm','axis_world','tool_radius_mm','value','unit','method','selectors','native_resolution','status')
         summary={key:report[key] for key in keys if key in report}
         if len(json.dumps(summary,ensure_ascii=False))>8000:
             raise ValueError('Agent 工程参考超过单报告上下文预算')

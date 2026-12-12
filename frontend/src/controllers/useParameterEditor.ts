@@ -16,6 +16,8 @@ export function useParameterEditor({feature, document, onSubmitted, operations =
   onSubmitted: (id: string, document: CloudDocument) => void; durable?: DurablePanelContext;
 }) {
   const history = useDraftHistory<Record<string,string>>({});
+  const [order,setOrder] = useState<import('../types/release').WorkOrderSpec|null>(null);
+  const [checks, setChecks] = useState<Record<string, string | null>>({});
   const values=history.value, setValues=history.set;
   const [editBase, setEditBase] = useState<CloudDocument | null>(null);
   const lease = useFeatureLease(document, feature.id);
@@ -41,7 +43,7 @@ export function useParameterEditor({feature, document, onSubmitted, operations =
   if (submittedId && (saved || failed)) {
     setSubmittedId(null); setAttemptToken(null); setUncertain(false); setIdempotencyKey(crypto.randomUUID());
     if (saved) {
-      history.reset({}); setEditBase(null); setError(""); setSavedMessage(`已保存修订 ${document.head_revision_id.slice(0,8)}，可继续编辑`);
+      history.reset({}); setChecks({}); setOrder(null); setEditBase(null); setError(""); setSavedMessage(`已保存修订 ${document.head_revision_id.slice(0,8)}，可继续编辑`);
     } else {
       setError(`本次参数修改${PARAMETER_STATUS[submittedOperation!.status] || submittedOperation!.status}，输入已保留，可修正后重新提交。${submittedOperation?.error_code || ""}`);
     }
@@ -50,12 +52,15 @@ export function useParameterEditor({feature, document, onSubmitted, operations =
   const stale = Boolean(editBase && (editBase.head_revision_id !== document.head_revision_id || editBase.state_version !== document.state_version));
   const updates = originalFeature.parameters.filter((p) => p.editable && values[p.id] !== undefined && Number(values[p.id]) !== p.value)
     .map((p) => ({ parameter_id: p.id, value: Number(values[p.id]) }));
-  const valid = updates.length > 0 && originalFeature.parameters.every(p => values[p.id] === undefined || (
+  const validChecks = Object.entries(checks).every(([id, value]) => !updates.some(u => u.parameter_id === id)
+    && (value === null || (!!value.trim() && Number.isFinite(Number(value)))));
+  const validOrder = !order || (!!order.work_order.trim() && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(order.filename_stem) && order.required_formats.length>0);
+  const valid = validOrder && validChecks && updates.length > 0 && originalFeature.parameters.every(p => values[p.id] === undefined || (
     !!values[p.id].trim() && Number.isFinite(Number(values[p.id]))
     && (p.minimum === null || Number(values[p.id]) >= p.minimum)
     && (p.maximum === null || Number(values[p.id]) <= p.maximum)));
-  const dirty = Object.keys(values).length > 0 && !submittedId;
-  const reset = () => { history.reset({}); setEditBase(null); setSubmittedId(null); setAttemptToken(null); setUncertain(false); setError(""); setIdempotencyKey(crypto.randomUUID()); void lease.release().catch(() => {}); };
+  const dirty = (Object.keys(values).length > 0 || Object.keys(checks).length > 0 || !!order) && !submittedId;
+  const reset = () => { history.reset({}); setChecks({}); setOrder(null); setEditBase(null); setSubmittedId(null); setAttemptToken(null); setUncertain(false); setError(""); setIdempotencyKey(crypto.randomUUID()); void lease.release().catch(() => {}); };
   useDraftGuard(dirty || pending, `${feature.label} 参数`, reset);
   const submit = async () => {
     if (!valid || (stale && !uncertain) || submittedId || !document.can_edit) return;
@@ -63,7 +68,11 @@ export function useParameterEditor({feature, document, onSubmitted, operations =
     try {
       const token = attemptToken || await lease.ensure();
       setAttemptToken(token);
-      const task = await updateDocumentParameters(editBase || document, updates, idempotencyKey, token);
+      const task = await updateDocumentParameters(editBase || document, updates, idempotencyKey, token,
+        Object.keys(checks).length ? {
+          preserve: Object.keys(checks).filter(id => checks[id] === null),
+          expected_linkage: Object.entries(checks).flatMap(([parameter_id, value]) => value === null ? [] : [{parameter_id, value:Number(value)}]),
+        } : undefined, order);
       setSubmittedId(task.workflow_run_id); setUncertain(false);
       onSubmitted(task.workflow_run_id, editBase || document);
       void lease.release().catch(() => {});
@@ -76,5 +85,5 @@ export function useParameterEditor({feature, document, onSubmitted, operations =
   };
   const undo=()=>{history.undo();setIdempotencyKey(crypto.randomUUID());};
   const redo=()=>{history.redo();setIdempotencyKey(crypto.randomUUID());};
-  return { values, setValues, editBase, setEditBase, lease, pending, error, setError, setIdempotencyKey, submittedId, uncertain, confirmation, confirming, confirm, savedMessage, setSavedMessage, submittedOperation, originalFeature, stale, valid, dirty, reset, submit,undo,redo,canUndo:history.canUndo,canRedo:history.canRedo };
+  return { values, setValues, checks, setChecks, order, setOrder, editBase, setEditBase, lease, pending, error, setError, setIdempotencyKey, submittedId, uncertain, confirmation, confirming, confirm, savedMessage, setSavedMessage, submittedOperation, originalFeature, stale, valid, dirty, reset, submit,undo,redo,canUndo:history.canUndo,canRedo:history.canRedo };
 }

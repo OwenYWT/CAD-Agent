@@ -9,6 +9,7 @@ export interface ManufacturingProfile {
   nozzle_diameter_mm?: number | null;
   layer_height_mm?: number | null;
   build_volume_mm: number[];
+  min_end_mill_diameter_mm?: number;
 }
 
 
@@ -174,6 +175,10 @@ export interface DesignBrief {
   printability_targets: string[];
   acceptance_criteria: string[];
   open_questions: string[];
+  part_references?: Array<{
+    designation: string; source?: string; manufacturer?: string; drawing?: string; datasheet?: string; model_download_page?: string;
+    mount_face_max_mm?: number[]; mount_pitch_mm?: number[]; mount_threads?: string;
+  }>;
 }
 
 export interface CADPlanBrief {
@@ -471,13 +476,14 @@ export interface DurableAffectedObject {
   change: "create" | "modify" | "remove" | "inspect";
 }
 
-export interface DurableConfirmationProjection {
+export type DurableConfirmationProjection = {
   status: "waiting";
   workflow_run_id: string;
   reason: string;
-  plan_hash: string;
-  affected_objects: DurableAffectedObject[];
-}
+} & (
+  | { question_id: string; plan_hash?: never; affected_objects?: never; part_references?: DesignBrief["part_references"] }
+  | { question_id?: never; plan_hash: string; affected_objects: DurableAffectedObject[] }
+);
 
 export interface StructuredExecutionError {
   category: "user_input" | "user_code" | "cad_kernel" | "validation"
@@ -553,64 +559,5 @@ export type DurableWSMessage =
       data: { earliest_sequence: number; current_sequence: number };
     };
 
-export type CapabilityId =
-  | "cad"
-  | "cad-viewer"
-  | "step-parts"
-  | "dxf"
-  | "urdf"
-  | "srdf"
-  | "sdf"
-  | "sendcutsend"
-  | "gcode"
-  | "bambu-labs"
-  | "implicit-cad";
-
-/** Capabilities currently routed by the conversational WebSocket entry point. */
-export type ChatCapabilityId = Extract<CapabilityId, "cad" | "dxf">;
-export type CapabilitySelection = "auto" | ChatCapabilityId;
-
-export type CapabilityRiskLevel =
-  | "read_only"
-  | "compute"
-  | "external_write"
-  | "physical_action";
-
-export interface CapabilityAction {
-  id: string;
-  name: string;
-  mode?: CapabilityRiskLevel;
-  requires_confirmation?: boolean;
-  available?: boolean;
-  blocked_reason?: string | null;
-}
-
-export interface CapabilityDependency {
-  id: string;
-  label: string;
-  kind: string;
-  required: boolean;
-  available?: boolean | null;
-  detail?: string | null;
-}
-
-export interface CapabilityDefinition {
-  id: CapabilityId;
-  name: string;
-  group: string;
-  summary: string;
-  maturity: "stable" | "beta" | "experimental";
-  risk_level: CapabilityRiskLevel;
-  actions: CapabilityAction[];
-  accepts: string[];
-  produces: string[];
-  dependencies: CapabilityDependency[];
-  available?: boolean;
-  blocked_reasons?: string[];
-  upstream?: {
-    version: string;
-    commit: string;
-    url: string;
-  };
-}
+export type CapabilitySelection = "auto" | "cad" | "dxf";
 export type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected";

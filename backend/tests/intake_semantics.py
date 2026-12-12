@@ -12,6 +12,7 @@ from app.contracts.acceptance_v2 import AcceptanceContractV2
 from app.domain.requirement_basis import RequirementBasisV1
 from app.freecad.contracts import FreeCADOperationPlan
 from app.freecad.operation_generator import FreeCADOperationGenerationResult
+from app.freecad.operation_identity import scope_plan_to_base
 from app.validation.requirement_binding import require_bound_sources
 from tests.constraint_incident import IncidentRequirements, fixture_provenance
 from tests.test_freecad_agent_tools import ProviderTurns, call
@@ -24,7 +25,9 @@ def intake_case(name):
     if name in {'fdm', 'context'}:
         saved = RECEIPTS[0 if name == 'fdm' else 1]
         return saved['objective'], RequirementBasisV1.model_validate(saved['requirement_basis'])
-    objective = {'diameter':'生成圆柱体几何模型。圆柱体直径为40 mm，圆柱体高度为25 mm。',
+    objective = {'motor_bracket': '设计一个 NEMA 17 步进电机安装支架，采用6061铝合金，厚度5 mm，底部需要四个固定孔，增加加强筋，适合 CNC 加工。底座孔距60×40 mm，轴心距底座安装面35 mm，最小立铣刀直径6 mm。',
+        'draped_vase': '我想打印一个方口空心花器，筒身有布料垂落的纵向褶皱，外摆下缘自然分开。方口内宽60 mm，高度160 mm，内腔封底。',
+        'diameter':'生成圆柱体几何模型。圆柱体直径为40 mm，圆柱体高度为25 mm。',
         'annular':'Create three joined coaxial annular segments with diameters 24, 16, 30 mm and '
             'successive heights 7, 11, 5 mm, and one centered 6 mm axial through bore.',
         'radius':'生成圆柱体几何模型。圆柱体半径为20 mm，圆柱体高度为25 mm。',
@@ -53,12 +56,25 @@ def intake_case(name):
 
 
 class IntakeSemanticsRequirements(IncidentRequirements):
-    def __init__(self, name):
+    def __init__(self, name, question=None, *, inspect_fillet=False):
         super().__init__()
         self.name = name
         self.provider = None
+        self.question = question
+        self.inspect_fillet = inspect_fillet
+
+    def compose_freecad_generation(self, *args, **kwargs):
+        if self.inspect_fillet:
+            return DurableAgentPlanner.compose_freecad_generation(self, *args, **kwargs)
+        return super().compose_freecad_generation(*args, **kwargs)
 
     async def requirements_generation(self, objective, **kwargs):
+        if self.question and not any(s['source_input_id'] == 'answer-1' for s in kwargs['requirement_sources']):
+            turns = [[call('ask_design_question', {'question': self.question})]]
+            if self.name == 'motor_bracket':
+                turns.insert(0, [call('lookup_standard_part', {'designation':'NEMA 17'})])
+            self.planner._client = ProviderTurns(*turns)
+            return await DurableAgentPlanner.requirements_generation(self, objective, **kwargs)
         if self.name in {'fdm','context'}:
             saved = RECEIPTS[0 if self.name == 'fdm' else 1]
             proposal = deepcopy(saved['calls'][-1]['acceptance'])
@@ -66,10 +82,11 @@ class IntakeSemanticsRequirements(IncidentRequirements):
             from tests.e2e.annular_segment_contract import fixtures
             proposal=fixtures()[0]['contract']
             proposal['objective']=objective
-            for check in proposal['checks']:check['source_quote']=objective
+            quote = next(s['text'] for s in kwargs['requirement_sources'] if s['source_input_id'] == 'objective')
+            for check in proposal['checks']:check['source_quote']=quote
             for kind,value,unit in [('hole_diameter',6.,'mm'),('hole_through',1.,'count')]:
                 proposal['checks'].append({'check_id':kind,'kind':kind,'binding_ref':'objective',
-                    'source_quote':objective,'description':kind,'comparison':{'op':'eq','value':value,'unit':unit},
+                    'source_quote':quote,'description':kind,'comparison':{'op':'eq','value':value,'unit':unit},
                     'scope':{'axis':[0,0,1]}})
         else:
             extracted = require_bound_sources(objective, requirement_sources=kwargs.get('requirement_sources'))
@@ -77,16 +94,29 @@ class IntakeSemanticsRequirements(IncidentRequirements):
                 {'check_id':r['requirement_id'],'binding_ref':r['requirement_id'], 'kind':r['kind'],
                  'source_kind':r['source_kind'], 'source_quote':r['source_quote'],'description':r['property'],
                  'comparison':r['comparison'], 'scope':r['scope']} for r in extracted['requirements']]}).model_dump(mode='json')
-        self.provider = ProviderTurns([call('submit_cad_plan', {'description':objective, 'part_type':'bracket',
+        self.provider = ProviderTurns([call('submit_cad_plan', {'description':objective, 'part_type':'assembly' if self.name == 'motor_bracket' else 'custom' if self.name == 'draped_vase' else 'bracket',
             'dimensions':{}, 'features':[], 'constraints':[], 'design_brief':{'intent_summary':objective,
             'artifact_type':'custom', 'acceptance':proposal}})])
         self.planner._client = self.provider
         return await DurableAgentPlanner.requirements_generation(self, objective, **kwargs)
 
+    async def requirements_modification(self, existing_code, objective, **kwargs):
+        assert self.name == 'draped_vase' and 'FrontFolds' in existing_code
+        checks = [{'check_id':kind, 'binding_ref':'objective', 'source_quote':quote, 'description':quote,
+                   'kind':kind, 'comparison':{'op':'eq', 'value':value, 'unit':unit}}
+                  for kind,quote,value,unit in [('square_mouth_width','60 mm 方口',60,'mm'), ('sealed_cavity','封底',1,'count')]]
+        self.provider = ProviderTurns([call('submit_modification_plan', {'description':objective,
+            'modification_type':'local_edit', 'new_features':['正面褶皱收拢，左下摆打开'],
+            'acceptance':{'schema_version':'engineering-acceptance.v2','objective':objective,'checks':checks}})])
+        self.planner._client = self.provider
+        return await super().requirements_modification(existing_code, objective, **kwargs)
+
 
 class IntakeSemanticsOperations:
-    def __init__(self, name, valid=True):
+    def __init__(self, name, valid=True, *, inspect_fillet=False):
         self.name, self.valid, self.calls = name, valid, 0
+        self.inspect_fillet = inspect_fillet
+        self.repairs = 0
 
     async def generate(self, **kwargs):
         self.calls += 1
@@ -94,7 +124,32 @@ class IntakeSemanticsOperations:
         def add(action, **args):
             operations.append({'op_id':'op-'+str(len(operations)), 'action':action, 'args':args})
         add('sketch.create', name='Base')
-        if self.name=='annular':
+        target = 'Body'
+        checkpoint = self.inspect_fillet and not kwargs.get('base_state')
+        if self.inspect_fillet and kwargs.get('base_state'):
+            operations.clear()
+            target = 'Bracket'
+        elif self.name == 'draped_vase' and kwargs.get('base_state'):
+            operations.clear()
+            target = 'Vase'
+            add('property.set', object='FrontFolds', property='Spread', value=0)
+            add('property.set', object='LeftHem', property='Opening', value=6)
+        elif self.name in {'motor_bracket', 'draped_vase'}:
+            operations.clear()
+            motor = self.name == 'motor_bracket'
+            target = 'Bracket' if motor else 'Vase'
+            fixture = 'bracket.FCMacro' if motor else 'draped_vase.FCMacro'
+            source = (Path(__file__).parent / 'fixtures/native_use_cases' / fixture).read_text()
+            if motor:
+                source = f'corner_radius = {2 if checkpoint else 4}\n' + source
+                if not self.valid:
+                    source = source.replace('(92, 58, 5)', '(92, 58, 6)')
+            elif not self.valid:
+                source += "\ndocument.recompute()\nleak=document.addObject('Part::Feature','PiercedVase')\n"
+                source += "leak.Shape=document.getObject('Vase').Shape.cut(Part.makeCylinder(1,6,App.Vector(0,0,-1)))"
+                target = 'PiercedVase'
+            add('api.execute', source=source, environment='headless', modules=['Part'])
+        elif self.name=='annular':
             operations.clear()
             add('api.execute',source="body=document.addObject('PartDesign::Body','Body')\n"
                 "feature=body.newObject('PartDesign::Feature','Segments')\n"
@@ -146,8 +201,22 @@ class IntakeSemanticsOperations:
                 add('sketch.add_profile', sketch='Cavity', geometry={'kind':'rectangle',
                     'corner':{'x':wall,'y':wall},'width_mm':90-2*wall,'height_mm':60-2*wall})
                 add('feature.pocket', name='CavityCut', profile='Cavity', length_mm=height-floor)
-        add('document.export', objects=['Body'], formats=['fcstd','step','stl'])
-        plan = FreeCADOperationPlan.model_validate({'operations':operations})
+        add('document.export', objects=[target], formats=['fcstd','step','stl'])
+        plan = FreeCADOperationPlan.model_validate({'operations':operations, 'execution_mode':'checkpoint' if checkpoint else 'final'})
+        if kwargs.get('base_state'):
+            plan = scope_plan_to_base(plan, kwargs['base_state'])
         source = plan.model_dump_json()
         return FreeCADOperationGenerationResult(operation_plan=plan, source_code=source,
             generator_kind='controlled-intake-semantics', provenance=fixture_provenance(source))
+
+    async def repair(self, *, failure, base_state, **kwargs):
+        assert self.inspect_fillet and failure['error_code'] == 'dfm_validation_failed'
+        assert 'cnc_min_fillet' in failure['error_message'] and base_state
+        self.repairs += 1
+        edit = (Path(__file__).parent / 'fixtures/native_use_cases/bracket_fillet_edit.FCMacro').read_text()
+        operations = [{'op_id':'edit-radius', 'action':'api.execute', 'args':{'source':edit, 'modules':['Part']}},
+                      {'op_id':'export-edit', 'action':'document.export', 'args':{'objects':['Bracket'], 'formats':['fcstd','step','stl']}}]
+        plan = scope_plan_to_base(FreeCADOperationPlan.model_validate({'operations':operations}), base_state)
+        source = plan.model_dump_json()
+        return FreeCADOperationGenerationResult(operation_plan=plan, source_code=source,
+            generator_kind='controlled-fillet-edit', provenance=fixture_provenance(source))

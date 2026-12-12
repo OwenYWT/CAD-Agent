@@ -182,10 +182,7 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
             if not text or len(text) > 10000:
                 raise ValueError("提示词为空或超过长度限制")
             if capability not in {"auto", "cad", "dxf"}:
-                raise ValueError(
-                    "该能力需要结构化输入或已有产物，请使用 "
-                    "/api/capability-actions"
-                )
+                raise ValueError("请选择自动、三维 CAD 或二维 DXF 建模模式")
             if operation_intent not in {None, "generate", "modify"}:
                 raise ValueError("operation_intent must be generate or modify")
         elif msg_type == "modify_part":

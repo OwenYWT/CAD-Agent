@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.execution.capability_adapter import CapabilityExecutionAdapter
+from tests.native_execution_adapter import CapabilityExecutionAdapter
 from app.execution.contracts import ExecutionStatus
 from tests.native_runtime import native_backend
 from app.freecad.contracts import FreeCADOperationPlan

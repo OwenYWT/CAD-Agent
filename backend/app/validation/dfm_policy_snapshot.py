@@ -206,6 +206,9 @@ async def resolve_dfm_policy_snapshot(
         ).mappings().one_or_none()
         if material_knowledge is not None:
             constraints.update(dict(material_knowledge["properties"] or {}))
+    if process == "CNC" and profile.get("min_end_mill_diameter_mm") is not None:
+        from app.models.schemas import ManufacturingProfile
+        constraints["min_end_mill_diameter_mm"] = ManufacturingProfile.model_validate(profile).min_end_mill_diameter_mm
     return DFMPolicySnapshot(
         schema_version="dfm-policy-snapshot.v1",
         tenant_id=tenant_id,

@@ -5,11 +5,21 @@ import asyncio
 import json
 import os
 import time
+from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 
 from app.config import Settings
 from app.llm import create_llm_client, get_last_chat_completion_provenance
+from app.model_job_context import ModelJobContext, model_job_context
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "inf", "nan"])
+def test_worker_idle_window_requires_finite_positive_seconds(monkeypatch, value):
+    monkeypatch.setenv("WORKER_PROVIDER_IDLE_TIMEOUT_S", value)
+    with pytest.raises(ValidationError, match="worker_provider_idle_timeout_s"):
+        Settings(_env_file=None)
 
 
 @pytest.mark.parametrize("provider", ["moonshot", "openai_compatible", "azure"])
@@ -74,7 +84,8 @@ async def test_real_http_wait_survives_caller_timeout_override(stream):
     server = await asyncio.start_server(handle, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     client = create_llm_client(Settings(_env_file=None, moonshot_api_key="test-only",
-                                       llm_base_url=f"http://127.0.0.1:{port}/v1", llm_max_retries=0), sink=llm_usage)
+                                       llm_base_url=f"http://127.0.0.1:{port}/v1", llm_max_retries=0,
+                                       worker_provider_idle_timeout_s=0.01), sink=llm_usage)
     started = time.monotonic()
     try:
         result = await asyncio.wait_for(client.chat.completions.create(
@@ -90,6 +101,49 @@ async def test_real_http_wait_survives_caller_timeout_override(stream):
         await server.wait_closed()
         if handlers:
             await asyncio.gather(*handlers)
+
+
+@pytest.mark.asyncio
+async def test_durable_stream_can_outlive_idle_window_while_model_makes_progress():
+    deltas = ([{"reasoning_content": "r"}] * 8 + [{"content": "c"}] * 8
+              + [{"tool_calls": [{"index": 0, "id": "call", "type": "function",
+                                  "function": {"name": "inspect", "arguments": "{"}}]}]
+              + [{"tool_calls": [{"index": 0, "function": {"arguments": " "}}]}] * 8
+              + [{"tool_calls": [{"index": 0, "function": {"arguments": "}"}}]}])
+
+    async def serve(reader, writer):
+        try:
+            headers = await reader.readuntil(b"\r\n\r\n")
+            size = next(int(h.split(b":", 1)[1]) for h in headers.split(b"\r\n") if h.lower().startswith(b"content-length:"))
+            await reader.readexactly(size)
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+            for i, delta in enumerate(deltas):
+                await asyncio.sleep(0.06)
+                packet = {"id": "s", "created": 1, "model": "test", "object": "chat.completion.chunk",
+                          "choices": [{"index": 0, "delta": delta,
+                                       "finish_reason": "tool_calls" if i == len(deltas) - 1 else None}]}
+                writer.write(("data: " + json.dumps(packet) + "\n\n").encode())
+                await writer.drain()
+            writer.write(b"data: [DONE]\n\n")
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    client = create_llm_client(Settings(_env_file=None, moonshot_api_key="test-only",
+        llm_base_url=f"http://127.0.0.1:{port}/v1", worker_provider_idle_timeout_s=0.35), sink=llm_usage)
+    context = model_job_context.set(ModelJobContext(uuid4(), 1))
+    try:
+        async with server:
+            response = await client.chat.completions.create(model="test", messages=[], stream=True)
+        message = response.choices[0].message
+        assert message.content == "c" * 8 and message.reasoning_content == "r" * 8
+        assert message.tool_calls[0].function.arguments == "{" + " " * 8 + "}"
+    finally:
+        model_job_context.reset(context)
+        await client.close()
 
 
 @pytest.mark.asyncio

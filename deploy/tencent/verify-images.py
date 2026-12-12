@@ -40,13 +40,11 @@ def main():
     for path, digest in sources.items():
         if path.startswith(("backend/app/", "backend/examples/", "backend/alembic/")):
             backend["/app/" + path] = digest
-        elif path.startswith("third_party/cadskills/"):
-            backend["/app/" + path] = digest
-    sandbox = {}
+    sandbox = {"/opt/cad-agent/default_knowledge.json": sources["backend/app/dfm/default_knowledge.json"]}
     names = (
         "executor_entry.py", "capability_entry.py", "freecad_entry.py", "step_import_normalization.py", "freecad_api.py", "freecad_catalog.py", "freecad_cut_diagnostics.py",
         "freecad_edge_scope.py", "freecad_bom.py", "freecad_constraint_validation.py",
-        "freecad_scene.py", "freecad_engineering.py", "freecad_cam.py", "freecad_release.py", "freecad_result_channel.py",
+        "freecad_scene.py", "freecad_engineering.py", "freecad_cam.py", "freecad_release.py", "freecad_manufacturing.py", "freecad_result_channel.py",
         "geometry_validation.py", "feature_verification.py", "machined_features.py", "material_measurements.py", "rectangular_assembly.py", "measurement_source.py", "mesh_normalization.py", "visual_render.py", "dfm_brep.py", "dfm_validation.py",
         "runtime_probe.py", "freecad_runtime_probe.py", "runtime-lock.json",
         "runtime-requirements.txt", "patch_build123d.py",
@@ -66,9 +64,6 @@ def main():
     for name in ("geometry_request.py", "acceptance_comparison.py", "hole_populations.py", "measurement_binding.py", "assembly_measurements.py", "machined_feature_values.py"):
         sandbox["/opt/cad-agent/" + name] = sources["backend/app/contracts/" + name]
     sandbox["/opt/cad-agent/freecad_native_reference_contracts.py"] = sources["backend/app/contracts/native_references.py"]
-    for path, digest in sources.items():
-        if path.startswith("third_party/cadskills/skills/"):
-            sandbox[path.replace("third_party/cadskills/", "/opt/cadskills/", 1)] = digest
     report = {
         "backend": check_image(args.backend_image, backend),
         "sandbox": check_image(args.sandbox_image, sandbox),

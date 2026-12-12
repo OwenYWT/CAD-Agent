@@ -19,7 +19,7 @@ from app.contracts.machined_feature_values import principal_axis
 
 Quantity = Annotated[float, Field(strict=True, ge=0)]
 Unit = Literal['mm', 'mm3', 'count']
-_COUNT_KINDS = frozenset({'rectangular_opening_count', 'solid_count', 'hole_count', 'hole_through',
+_COUNT_KINDS = frozenset({'square_mouth', 'sealed_cavity', 'base_mount_hole_count', 'rectangular_opening_count', 'solid_count', 'hole_count', 'hole_through',
                           'void_connected', 'assembly_count', 'assembly_predicate',
                           'cube_shape', 'sphere_shape', 'cylinder_shape'})
 
@@ -200,10 +200,16 @@ class AcceptanceCheckV2(AcceptanceModel):
                   'assembly_dimension', 'assembly_count', 'assembly_predicate',
                   'cylinder_diameter', 'cylinder_radius', 'cylinder_height', 'sphere_diameter', 'sphere_radius',
                   'annular_segment_diameter', 'annular_segment_height', 'solid_segment_diameter', 'solid_segment_height',
+                  'square_mouth', 'square_mouth_width', 'sealed_cavity', 'mounting_plate_gauge', 'base_mount_hole_count',
+                  'motor_axis_height', 'base_pitch_short', 'base_pitch_long',
                   'fillet_radius', 'rectangular_opening_count', 'rectangular_opening_bounds',
                   'semicircular_cut_diameter', 'semicircular_cut_position',
                   'notched_tube_outer_diameter', 'notched_tube_bore_diameter', 'notched_tube_wall_thickness',
                   'cube_edge', 'cube_shape', 'sphere_shape', 'cylinder_shape'] = Field(description=(
+        'square_mouth_width measures the four straight inner edges of a unique square rim at the top (+Z). '
+        'sealed_cavity proves that closing only this rim isolates a positive-volume cavity. '
+        'mounting_plate_gauge measures straight through-bore lengths on both orthogonal bracket plates. '
+        'base_mount_hole_count counts cylindrical passages opening at the bottom mounting plane. '
         'bounding_box compares zero residual against all six world-coordinate bounds of one whole solid. '
         'For an axis-aligned rectangular prism centered at a specified world position, derive min/max '
         'as center minus/plus half the given dimensions and use scope.component_region. '
@@ -332,6 +338,11 @@ class AcceptanceCheckV2(AcceptanceModel):
                 raise ValueError('counts must be integers')
             if isinstance(comparison, EqualComparison) and (comparison.tolerance_minus or comparison.tolerance_plus):
                 raise ValueError('counts do not accept engineering tolerance')
+        if kind in {'square_mouth', 'square_mouth_width', 'sealed_cavity', 'mounting_plate_gauge', 'base_mount_hole_count',
+                    'base_pitch_short', 'base_pitch_long', 'motor_axis_height'} and scope != MeasurementScopeV2(component_region=scope.component_region):
+            raise ValueError('this measurement requires the entire upright manufactured solid')
+        if kind in {'square_mouth', 'sealed_cavity'} and (not isinstance(comparison, EqualComparison) or comparison.value != 1):
+            raise ValueError('cavity shape requires an exact positive predicate')
         if kind == 'hole_through' and (not isinstance(comparison, EqualComparison) or comparison.value != 1):
             raise ValueError('hole_through requires an exact unobstructed passage predicate (1)')
         if kind in {'cube_shape', 'sphere_shape', 'cylinder_shape'} and (

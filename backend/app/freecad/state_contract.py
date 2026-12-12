@@ -188,6 +188,27 @@ def project_state_parameters(state: dict[str, Any]) -> list[CADParameter]:
     return [parameter.to_cad_parameter() for parameter in validated.parameters]
 
 
+def observed_quantities(state):
+    objects = {obj['name']: obj for obj in state.get('objects', []) if obj.get('is_valid') is True}
+    quantities = {}
+    for p in state.get('parameters', []):
+        if p['object_name'] in objects:
+            quantities[p['id']] = (p['value'], p['unit'], objects[p['object_name']]['type_id'], p['property_type'])
+    for name, obj in objects.items():
+        shape = obj.get('shape') or {}
+        bounds = shape.get('bounds_mm')
+        if not bounds or not shape.get('solids') or any(
+            len(bounds.get(end, [])) != 3 or not all(isinstance(v, (float, int)) and math.isfinite(v) for v in bounds[end])
+            for end in ('min', 'max')
+        ):
+            continue
+        for i, axis in enumerate('XYZ'):
+            lo, hi = bounds['min'][i], bounds['max'][i]
+            for suffix, value in [('Min', lo), ('Max', hi), ('Length', hi - lo)]:
+                quantities[f'{name}.{axis}{suffix}'] = (value, 'mm', obj['type_id'], 'shape.bounds_mm')
+    return quantities
+
+
 def compile_parameter_operation_plan(
     state: dict[str, Any],
     modification: dict[str, Any],
@@ -195,6 +216,11 @@ def compile_parameter_operation_plan(
     output_formats: tuple[str, ...],
 ) -> FreeCADOperationPlan:
     validated = FreeCADStateV2.model_validate(state)
+    if modification.get('preserve') or modification.get('expected_linkage'):
+        observed = observed_quantities(state)
+        for key in [*modification.get('preserve', ()), *(u['parameter_id'] for u in modification.get('expected_linkage', ()))]:
+            if key not in observed:
+                raise ParameterStateError('measurement_unavailable', f'当前修订缺少量测依据：{key}')
     by_id = {parameter.id: parameter for parameter in validated.parameters}
     raw_updates = modification.get("parameter_updates")
     native_edits = modification.get('native_edits') or []

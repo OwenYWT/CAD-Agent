@@ -9,8 +9,9 @@ from app.agent.durable_plan import AgentPlan, normalize_agent_plan_backend, enfo
 from app.agent.durable_planner import DurableAgentPlanner
 from app.db import tenant_transaction
 from app.execution.canonical import canonical_sha256
+from app.repositories.runs import append_workflow_event
 from app.freecad.state_contract import ParameterStateError, compile_parameter_operation_plan
-from app.models.schemas import CADPlan, ModificationPlan
+from app.models.schemas import CADPlan, DesignQuestion, ManufacturingProfile, ModificationPlan
 from app.workflows.logical_steps import _stored_agent_step_result, _start_agent_logical_step, _complete_agent_logical_step, _fail_agent_logical_step
 from app.workflows.inputs import _agent_v2_request
 from app.workflows.handlers.legacy_modeling import plan
@@ -18,22 +19,27 @@ from app.workflows.revision_inputs import _freecad_revision_artifact
 from app.workflows.revision_inputs import _freecad_revision_state
 from app.workflows.errors import planning_error
 
-def requirements_objective(request) -> str:
+def requirements_objective(request, clarifications=()) -> str:
     """The same frozen user inputs reach new-design and modification planning."""
     basis = request.operation_context.requirement_basis if request.operation_context else None
-    return request.objective + ('\n\n' + basis.planning_context() if basis else '')
+    objective = request.objective + ('\n\n' + basis.planning_context() if basis else '')
+    for turn in clarifications:
+        objective += f"\n设计问题：{turn['question']}\n用户补充：{turn['answer']}"
+    return objective
 
 
-def requirements_sources(request) -> list[dict]:
+def requirements_sources(request, clarifications=()) -> list[dict]:
     sources = [{'source_input_id':'objective', 'source_kind':'user', 'text':request.objective}]
     basis = request.operation_context.requirement_basis if request.operation_context else None
     if basis:
-        for key in ('dimensions', 'fit_notes'):
+        for key in ('dimensions', 'fit_notes', 'preserve', 'expected_linkage'):
             value = getattr(basis, key)
             if value:
                 if key == 'dimensions' and _dimension_echo(request.objective, value):
                     continue
                 sources.append({'source_input_id':'basis-'+key.replace('_','-'), 'source_kind':'confirmed', 'text':value})
+    sources.extend({'source_input_id':f'answer-{i}', 'source_kind':'confirmed', 'text':turn['answer']}
+                   for i, turn in enumerate(clarifications, 1))
     # Only saved user consent authorizes concept geometry. This metadata is
     # supplied by the server, never inferred from a model's proposed contract.
     for source in sources:
@@ -80,9 +86,15 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
     tenant_id = request.tenant_id
     principal_id = request.principal_id
     workflow_id = request.workflow_run_id
-    step_key = "agent-requirements"
+    clarifications = payload.get('clarifications', [])
+    step_key = 'agent-requirements'
+    question_key = f'{step_key}-question-{len(clarifications)}'
     event_type = "agent.requirements.completed"
     async with tenant_transaction(tenant_id, principal_id) as connection:
+        previous_question = await _stored_agent_step_result(connection, workflow_id=workflow_id,
+            event_type='agent.requirements.question', step_key=question_key)
+        if previous_question is not None:
+            return previous_question
         replay = await _stored_agent_step_result(
             connection,
             workflow_id=workflow_id,
@@ -101,7 +113,14 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
         )
     try:
         base_state: dict[str, Any] | None = None
-        sources = requirements_sources(request) if payload.get('acceptance_bindings_v2') and payload.get('engineering_acceptance_v1') else None
+        objective = requirements_objective(request, clarifications)
+        sources = requirements_sources(request, clarifications) if payload.get('acceptance_bindings_v2') and payload.get('engineering_acceptance_v1') else None
+        profile = request.manufacturing_profile
+        references = {record['designation']: record for turn in clarifications for record in turn.get('part_references', [])}
+        if clarifications:
+            supplied = ManufacturingProfile.model_validate(profile) if profile else None
+            confirmed = ManufacturingProfile.generation_profile('\n'.join(turn['answer'] for turn in clarifications), supplied)
+            profile = confirmed.model_dump(mode='json') if confirmed else None
         if request.operation_context and request.operation_context.native_import:
             source = request.operation_context.native_import
             requirements = CADPlan(description=f'导入 {source.filename}', part_type='custom', dimensions={}, features=[],
@@ -116,10 +135,11 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
             )
         elif request.operation == "generate":
             requirements = await durable_planner.requirements_generation(
-                requirements_objective(request),
+                objective,
                 source_objective=request.objective,
                 output_formats=request.output_formats,
-                **({'manufacturing_profile': request.manufacturing_profile} if request.manufacturing_profile is not None else {}),
+                **({'manufacturing_profile': profile} if profile is not None else {}),
+                **({'part_references': list(references.values())} if references else {}),
                 **({"require_acceptance": True} if payload.get("engineering_acceptance_v1") else {}),
                 **({'acceptance_version': 'engineering-acceptance.v2'} if payload.get('acceptance_bindings_v2') else {}),
                 **({'requirement_sources':sources} if sources is not None else {}),
@@ -194,16 +214,22 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
             acceptance_options = modification_acceptance_options(request, payload, sources=sources, base_state=base_state)
             requirements = await durable_planner.requirements_modification(
                 model_context,
-                requirements_objective(request),
-                **({'manufacturing_profile': request.manufacturing_profile} if request.manufacturing_profile is not None else {}),
+                objective,
+                **({'manufacturing_profile': profile} if profile is not None else {}),
+                **({'part_references': list(references.values())} if references else {}),
                 **acceptance_options,
             )
-            if acceptance_options.get('require_acceptance') and requirements.acceptance is None:
+            if (acceptance_options.get('require_acceptance') and isinstance(requirements, ModificationPlan)
+                    and requirements.acceptance is None):
                 raise ApplicationError('修改任务缺少必需的工程验收合同',
                     type='engineering_verification_unavailable', non_retryable=True)
         acceptance = (requirements.design_brief.acceptance
             if isinstance(requirements, CADPlan) and requirements.design_brief
             else getattr(requirements, 'acceptance', None))
+        brief = requirements.design_brief if isinstance(requirements, CADPlan) else requirements
+        if brief is not None:
+            references.update((row['designation'], row) for row in brief.part_references)
+            brief.part_references = list(references.values())
         result = {
             "step_key": step_key,
             "operation": request.operation,
@@ -211,9 +237,22 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
             "base_state": base_state,
         }
         if acceptance and acceptance.schema_version == 'engineering-acceptance.v2':
-            result.update(requirements_digest=canonical_sha256({'objective': requirements_objective(request)}),
+            result.update(requirements_digest=canonical_sha256({'objective': objective}),
                 acceptance_version=acceptance.schema_version,
                 comparison_policy_id=acceptance.comparison_policy_id)
+        if profile != request.manufacturing_profile:
+            result['confirmed_manufacturing_profile'] = profile
+        question = requirements.question if isinstance(requirements, DesignQuestion) else (
+            acceptance.unresolved[0] if sources and acceptance and acceptance.unresolved else None)
+        if question:
+            result = {'step_key': question_key, 'question': question,
+                      'question_id': canonical_sha256([str(workflow_id), question_key, question])}
+            if references:
+                result['part_references'] = list(references.values())
+            async with tenant_transaction(tenant_id, principal_id) as connection:
+                await append_workflow_event(connection, tenant_id=tenant_id, workflow_id=workflow_id,
+                    event_type='agent.requirements.question', payload=result)
+            return result
         if base_state and (base_state.get('engineering_evidence') or base_state.get('selection_context')):
             from app.llm import get_last_chat_completion_provenance
             provider = get_last_chat_completion_provenance()
@@ -278,7 +317,8 @@ async def agent_plan(payload: dict[str, Any], *, durable_planner: DurableAgentPl
             requirements = CADPlan.model_validate(payload["requirements"])
             if (
                 (request.modeling_backend == "freecad" or bool(payload.get("backend_policy_v1")))
-                and requirements.part_type not in {"assembly", "profile_2d"}
+                and requirements.part_type != "profile_2d"
+                and (requirements.part_type != "assembly" or payload.get("native_assembly"))
             ):
                 plan = durable_planner.compose_freecad_generation(
                     request.objective,
@@ -350,6 +390,8 @@ async def agent_plan(payload: dict[str, Any], *, durable_planner: DurableAgentPl
             "confirmation_reason": plan.confirmation_reason,
             "plan_hash": canonical_sha256(plan_payload),
         }
+        if request.manufacturing_profile:
+            result["manufacturing_profile"] = request.manufacturing_profile
         if payload.get('repair_accounting_v2'):
             from app.config import settings
             from app.workflows.work_accounting import WorkBudgetPolicy

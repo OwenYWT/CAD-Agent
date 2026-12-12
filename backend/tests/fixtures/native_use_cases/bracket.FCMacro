@@ -1,0 +1,83 @@
+# Nominal interface fixture. The motor and rotating driver envelope are references.
+def box(name, size, origin):
+    obj = document.addObject('Part::Box', name)
+    obj.Length, obj.Width, obj.Height = size
+    obj.Placement.Base = App.Vector(*origin)
+    return obj
+
+def cylinder(name, radius, height, origin, axis):
+    obj = document.addObject('Part::Cylinder', name)
+    obj.Radius, obj.Height = radius, height
+    obj.Placement = App.Placement(App.Vector(*origin), App.Rotation(App.Vector(0, 0, 1), App.Vector(*axis)))
+    return obj
+
+def fuse(name, objects):
+    obj = document.addObject('Part::MultiFuse', name)
+    obj.Shapes = objects
+    obj.Refine = True
+    return obj
+
+base = box('BasePlate', (92, 58, 5), (-46, 0, 0))
+upright = box('MotorPlate', (92, 5, 62), (-46, 0, 0))
+ribs = []
+for side, x in [('Left', -40), ('Right', 36)]:
+    points = [App.Vector(x, y, z) for y, z in [(5, 5), (39, 5), (5, 49), (5, 5)]]
+    rib = document.addObject('Part::Feature', side+'Rib')
+    rib.Shape = Part.Face(Part.makePolygon(points)).extrude(App.Vector(4, 0, 0))
+    ribs.append(rib)
+blank = fuse('RibbedBlank', [base, upright, *ribs])
+document.recompute()
+indices = [i for i, edge in enumerate(blank.Shape.Edges, 1)
+           if edge.BoundBox.ZLength > 40 and edge.BoundBox.YLength < 1e-6
+           and abs(edge.CenterOfMass.y-5) < 1e-6 and 35 < abs(edge.CenterOfMass.x) < 41]
+assert len(indices) == 4
+blend = document.addObject('Part::Fillet', 'MilledCorners')
+blend.Base = blank
+blend.Edges = [(i, corner_radius, corner_radius) for i in indices]
+mount = document.addObject('App::VarSet', 'BaseMount')
+mount.addProperty('App::PropertyLength', 'PitchX', 'Variables')
+mount.addProperty('App::PropertyLength', 'PitchY', 'Variables')
+mount.PitchX, mount.PitchY = 60, 40
+holes = []
+for x_sign in (-1, 1):
+    for y_sign in (-1, 1):
+        hole = cylinder('BaseHole', 2.75, 9, (0, 32, -2), (0, 0, 1))
+        hole.setExpression('Placement.Base.x', f'{x_sign} * BaseMount.PitchX / 2')
+        hole.setExpression('Placement.Base.y', f'{y_sign} * BaseMount.PitchY / 2 + 32 mm')
+        holes.append(hole)
+holes += [cylinder('MotorHole', 1.8, 9, (x, -2, z), (0, 1, 0))
+          for x in (-15.5, 15.5) for z in (19.5, 50.5)]
+holes.append(cylinder('PilotBore', 11.2, 9, (0, -2, 35), (0, 1, 0)))
+tools = document.addObject('Part::Compound', 'HoleTools')
+tools.Links = holes
+bracket = document.addObject('Part::Cut', 'Bracket')
+bracket.Base, bracket.Tool = blend, tools
+bracket.Refine = True
+motor_blank = fuse('MotorBlank', [box('MotorFrame', (42.3, 48, 42.3), (-21.15, -48, 13.85)),
+                       cylinder('MotorPilot', 11, 2, (0, 0, 35), (0, 1, 0)),
+                       cylinder('Shaft', 2.5, 24, (0, 0, 35), (0, 1, 0))])
+def reference_cut(name, material, voids):
+    cutters = document.addObject('Part::Compound', name+'Bores')
+    cutters.Links = voids
+    cut = document.addObject('Part::Cut', name)
+    cut.Base, cut.Tool = material, cutters
+    return cut
+
+# Nominal thread envelopes check alignment, usable engagement and bottoming.
+# Thread flanks, tolerances and loads require the purchased hardware.
+motor_points = [(15.5,19.5),(-15.5,19.5),(15.5,50.5),(-15.5,50.5)]
+base_points = [(x,y) for x in (-30,30) for y in (12,52)]
+motor = reference_cut('Motor', motor_blank,
+    [cylinder('M3ThreadEnvelope',1.5,4.5,(x,0,z),(0,-1,0)) for x,z in motor_points])
+table = reference_cut('MountingBase', box('MachinePlate',(85,60,12),(-42.5,0,-12)),
+    [cylinder('M5ThreadEnvelope',2.5,10,(x,y,0),(0,0,-1)) for x,y in base_points])
+for i,(x,z) in enumerate(motor_points):
+    cylinder('MotorDriver'+str(i),3,14,(x,5,z),(0,1,0))
+    fuse('MotorScrew'+str(i), [cylinder('M3Shank',1.5,8,(x,-3,z),(0,1,0)),
+                              cylinder('M3Head',2.75,3,(x,5,z),(0,1,0))])
+for i,(x,y) in enumerate(base_points):
+    cylinder('BaseDriver'+str(i),4.5,14,(x,y,5),(0,0,1))
+    fuse('BaseScrew'+str(i), [cylinder('M5Shank',2.5,12,(x,y,-7),(0,0,1)),
+                              cylinder('M5Head',4.25,5,(x,y,5),(0,0,1))])
+# This removable obstruction crosses only the middle of the driver withdrawal.
+obstruction = box('Obstruction', (8, 4, 8), (11.5, 30, 15.5))

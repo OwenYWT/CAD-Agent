@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import json
 import mimetypes
-import os
 import re
 import sqlite3
 from dataclasses import asdict, dataclass, field
@@ -74,11 +73,6 @@ STORE_INVENTORY: dict[str, dict[str, Any]] = {
         "entities": ("feedback",),
         "target": "product_feedback",
     },
-    "onshape": {
-        "source": "history.db:onshape_links",
-        "entities": ("onshape_links",),
-        "target": "connector_links",
-    },
     "generated_files": {
         "source": "FILE_STORAGE_DIR",
         "entities": ("request files",),
@@ -93,36 +87,6 @@ STORE_INVENTORY: dict[str, dict[str, Any]] = {
         "source": "knowledge_graph.db",
         "entities": ("kg_nodes", "kg_edges"),
         "target": "knowledge_nodes/knowledge_edges",
-    },
-    "fusion_runtime": {
-        "source": "fusion360/runtime.db",
-        "entities": ("connectors", "tasks", "approvals", "snapshots"),
-        "target": "connector_records",
-    },
-    "fusion_agent": {
-        "source": "fusion360/agent-audit.db + agent-artifacts",
-        "entities": (
-            "agent_plans",
-            "agent_reports",
-            "agent_connectors",
-            "agent_artifacts",
-        ),
-        "target": "connector_records/connector_audit_records/connector_artifacts",
-    },
-    "fusion_tokens": {
-        "source": "fusion360/tokens.db",
-        "entities": ("oauth_tokens", "oauth_states"),
-        "target": "connector_tokens/connector_oauth_states (encrypted bytes only)",
-    },
-    "fusion_artifacts": {
-        "source": "FUSION_ARTIFACT_ROOT",
-        "entities": ("request files",),
-        "target": "S3 immutable objects + connector_artifacts",
-    },
-    "capability_artifacts": {
-        "source": "FILE_STORAGE_DIR/capability_users",
-        "entities": ("uploads", "runs"),
-        "target": "S3 immutable objects + capability_artifacts",
     },
 }
 
@@ -140,20 +104,11 @@ SQLITE_TABLES: dict[str, tuple[str, ...]] = {
         "messages",
         "model_snapshots",
         "feedback",
-        "onshape_links",
         "local_workflow_runs",
         "local_workflow_events",
     ),
     "dfm": ("rule_sets", "rules"),
     "knowledge": ("kg_nodes", "kg_edges"),
-    "fusion_runtime": ("connectors", "tasks", "approvals", "snapshots"),
-    "fusion_agent": (
-        "agent_plans",
-        "agent_reports",
-        "agent_artifacts",
-        "agent_connectors",
-    ),
-    "fusion_tokens": ("oauth_tokens", "oauth_states"),
 }
 
 
@@ -176,12 +131,6 @@ class LegacySourcePaths:
     dfm_db: Path | None = None
     knowledge_db: Path | None = None
     generated_files_root: Path | None = None
-    fusion_runtime_db: Path | None = None
-    fusion_agent_db: Path | None = None
-    fusion_token_db: Path | None = None
-    fusion_runtime_artifact_root: Path | None = None
-    fusion_agent_artifact_root: Path | None = None
-    capability_artifact_root: Path | None = None
 
     @classmethod
     def from_settings(cls) -> "LegacySourcePaths":
@@ -193,24 +142,6 @@ class LegacySourcePaths:
             dfm_db=history.with_name("dfm_rules.db"),
             knowledge_db=history.with_name("knowledge_graph.db"),
             generated_files_root=files,
-            fusion_runtime_db=Path(
-                os.environ.get(
-                    "FUSION_RUNTIME_DB",
-                    str(history.parent / "fusion360" / "runtime.db"),
-                )
-            ).expanduser(),
-            fusion_agent_db=Path(settings.fusion_agent_db_path).expanduser(),
-            fusion_token_db=Path(settings.fusion_token_db_path).expanduser(),
-            fusion_runtime_artifact_root=Path(
-                os.environ.get(
-                    "FUSION_ARTIFACT_ROOT",
-                    str(history.parent / "fusion360" / "artifacts"),
-                )
-            ).expanduser(),
-            fusion_agent_artifact_root=Path(
-                settings.fusion_agent_artifact_dir
-            ).expanduser(),
-            capability_artifact_root=files / "capability_users",
         )
 
 
@@ -283,16 +214,10 @@ _DB_FIELD_NAMES = {
     "history": "history_db",
     "dfm": "dfm_db",
     "knowledge": "knowledge_db",
-    "fusion_runtime": "fusion_runtime_db",
-    "fusion_agent": "fusion_agent_db",
-    "fusion_tokens": "fusion_token_db",
 }
 
 _FILE_ROOTS = {
     "generated_files": "generated_files_root",
-    "fusion_artifacts": "fusion_runtime_artifact_root",
-    "fusion_agent_artifacts": "fusion_agent_artifact_root",
-    "capability_artifacts": "capability_artifact_root",
 }
 
 _SAFE_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -410,6 +335,8 @@ def _scan_root(store: str, root: Path | None) -> tuple[LegacyFile, ...]:
             raise LegacyImportError(
                 f"{store} file escaped its configured root"
             ) from exc
+        if _request_from_generated_path(relative) is None:
+            continue
         size, digest = _hash_file(resolved)
         items.append(
             LegacyFile(
@@ -2119,7 +2046,7 @@ async def _request_owner(
     return result
 
 
-async def _import_feedback_and_onshape(state: _ImportState) -> None:
+async def _import_feedback(state: _ImportState) -> None:
     rows = state.snapshot.rows["history"]
     for row in sorted(rows["feedback"], key=lambda item: int(item["id"])):
         request_id = str(row["request_id"])
@@ -2188,103 +2115,6 @@ async def _import_feedback_and_onshape(state: _ImportState) -> None:
                 )
             state.counted("product_feedback")
 
-    imported_users = {
-        str(row["id"]) for row in state.snapshot.rows["auth"]["users"]
-    }
-    for row in sorted(rows["onshape_links"], key=lambda item: int(item["id"])):
-        request_id = str(row["request_id"])
-        user_id = str(row.get("user_id") or "")
-        if user_id and user_id in imported_users:
-            context = user_principal(user_id)
-            known = state.requests.get(request_id)
-            if known and known[0].tenant_id == context.tenant_id:
-                project_id = known[1]
-            else:
-                project_id = await _orphan_project(
-                    state,
-                    context,
-                    store="onshape",
-                    owner=request_id,
-                )
-        else:
-            context, project_id, _ = await _request_owner(
-                state,
-                request_id,
-                source="onshape",
-            )
-        source_id = str(row["id"])
-        checksum = _content_sha(row)
-        async with tenant_transaction(
-            context.tenant_id,
-            context.principal_id,
-            role="migrator",
-        ) as connection:
-            if not await _mapping_status(
-                connection,
-                tenant_id=context.tenant_id,
-                source_store="history",
-                entity_type="onshape_links",
-                source_id=source_id,
-                content_sha256=checksum,
-                target_table="connector_links",
-                target_id=None,
-            ):
-                target_id = await connection.scalar(
-                    text(
-                        """
-                        INSERT INTO connector_links (
-                            tenant_id, principal_id, project_id, connector,
-                            request_id, document_id, workspace_id, element_id,
-                            translation_id, status, external_url,
-                            document_name, source_filename, mode,
-                            raw_response, created_at, updated_at
-                        ) VALUES (
-                            :tenant, :principal, :project, 'onshape',
-                            :request, :document, :workspace, :element,
-                            :translation, :status, :url,
-                            :document_name, :filename, :mode,
-                            CAST(:raw AS jsonb), :created, :updated
-                        )
-                        RETURNING id
-                        """
-                    ),
-                    {
-                        "tenant": context.tenant_id,
-                        "principal": context.principal_id,
-                        "project": project_id,
-                        "request": request_id,
-                        "document": row["document_id"],
-                        "workspace": row["workspace_id"],
-                        "element": row.get("element_id"),
-                        "translation": row.get("translation_id"),
-                        "status": row["status"],
-                        "url": row["onshape_url"],
-                        "document_name": row.get("document_name") or "",
-                        "filename": row.get("step_filename") or "",
-                        "mode": row.get("mode") or "import_step",
-                        "raw": (
-                            _dump_json(_load_json(row["raw_response"]))
-                            if row.get("raw_response")
-                            else None
-                        ),
-                        "created": _dt(row.get("created_at")),
-                        "updated": _dt(row.get("updated_at")),
-                    },
-                )
-                await _record_mapping(
-                    connection,
-                    state,
-                    context,
-                    source_store="history",
-                    entity_type="onshape_links",
-                    source_id=source_id,
-                    target_table="connector_links",
-                    target_id=target_id,
-                    content_sha256=checksum,
-                )
-            state.counted("connector_links")
-
-
 def _media_type(filename: str) -> str:
     suffix = Path(filename).suffix.lower()
     explicit = {
@@ -2292,7 +2122,6 @@ def _media_type(filename: str) -> str:
         ".stp": "application/step",
         ".stl": "application/sla",
         ".dxf": "application/dxf",
-        ".f3d": "application/vnd.autodesk.fusion360",
     }
     return explicit.get(
         suffix,
@@ -2334,23 +2163,20 @@ async def _import_file_metadata(
     item: LegacyFile,
     *,
     context: PrincipalContext,
-    project_id: UUID | None,
+    project_id: UUID,
     revision_id: UUID | None,
     request_id: str,
     filename: str,
-    target_table: str,
-    source_store: str,
-    scope: str | None = None,
 ) -> None:
     target_id = _stable_uuid(
         "file",
         context.tenant_id,
-        source_store,
+        "generated_files",
         item.relative_path,
         item.sha256,
     )
     object_key = (
-        f"legacy/tenants/{context.tenant_id}/{source_store}/"
+        f"legacy/tenants/{context.tenant_id}/generated_files/"
         f"{request_id}/{item.sha256}/{filename}"
     )
     async with tenant_transaction(
@@ -2361,11 +2187,11 @@ async def _import_file_metadata(
         replayed = await _mapping_status(
             connection,
             tenant_id=context.tenant_id,
-            source_store=source_store,
+            source_store="generated_files",
             entity_type="files",
             source_id=item.relative_path,
             content_sha256=item.sha256,
-            target_table=target_table,
+            target_table="project_files",
             target_id=str(target_id),
         )
     if replayed:
@@ -2392,445 +2218,70 @@ async def _import_file_metadata(
             context.principal_id,
             role="migrator",
         ) as connection:
-            if target_table == "project_files":
-                if project_id is None:
-                    raise LegacyImportError(
-                        "project file import requires a project"
+            await connection.execute(
+                text(
+                    """
+                    INSERT INTO project_files (
+                        id, tenant_id, project_id, revision_id,
+                        request_id, filename, content_type,
+                        size_bytes, sha256, object_key, source
+                    ) VALUES (
+                        :id, :tenant, :project, :revision,
+                        :request, :filename, :content_type,
+                        :size, :sha, :key, 'legacy'
                     )
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO project_files (
-                            id, tenant_id, project_id, revision_id,
-                            request_id, filename, content_type,
-                            size_bytes, sha256, object_key, source
-                        ) VALUES (
-                            :id, :tenant, :project, :revision,
-                            :request, :filename, :content_type,
-                            :size, :sha, :key, 'legacy'
-                        )
-                        ON CONFLICT (id) DO NOTHING
-                        """
-                    ),
-                    {
-                        "id": target_id,
-                        "tenant": context.tenant_id,
-                        "project": project_id,
-                        "revision": revision_id,
-                        "request": request_id,
-                        "filename": filename,
-                        "content_type": _media_type(filename),
-                        "size": item.size_bytes,
-                        "sha": item.sha256,
-                        "key": object_key,
-                    },
-                )
-            elif target_table == "connector_artifacts":
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO connector_artifacts (
-                            id, tenant_id, principal_id, connector,
-                            request_id, filename, content_type,
-                            size_bytes, sha256, object_key
-                        ) VALUES (
-                            :id, :tenant, :principal, 'fusion360',
-                            :request, :filename, :content_type,
-                            :size, :sha, :key
-                        )
-                        ON CONFLICT (id) DO NOTHING
-                        """
-                    ),
-                    {
-                        "id": target_id,
-                        "tenant": context.tenant_id,
-                        "principal": context.principal_id,
-                        "request": request_id,
-                        "filename": filename,
-                        "content_type": _media_type(filename),
-                        "size": item.size_bytes,
-                        "sha": item.sha256,
-                        "key": object_key,
-                    },
-                )
-            elif target_table == "capability_artifacts":
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO capability_artifacts (
-                            id, tenant_id, principal_id, project_id,
-                            scope, request_id, filename, content_type,
-                            size_bytes, sha256, object_key
-                        ) VALUES (
-                            :id, :tenant, :principal, :project,
-                            :scope, :request, :filename, :content_type,
-                            :size, :sha, :key
-                        )
-                        ON CONFLICT (id) DO NOTHING
-                        """
-                    ),
-                    {
-                        "id": target_id,
-                        "tenant": context.tenant_id,
-                        "principal": context.principal_id,
-                        "project": project_id,
-                        "scope": scope,
-                        "request": request_id,
-                        "filename": filename,
-                        "content_type": _media_type(filename),
-                        "size": item.size_bytes,
-                        "sha": item.sha256,
-                        "key": object_key,
-                    },
-                )
-            else:
-                raise LegacyImportError(
-                    f"unsupported file target table {target_table}"
-                )
+                    ON CONFLICT (id) DO NOTHING
+                    """
+                ),
+                {
+                    "id": target_id,
+                    "tenant": context.tenant_id,
+                    "project": project_id,
+                    "revision": revision_id,
+                    "request": request_id,
+                    "filename": filename,
+                    "content_type": _media_type(filename),
+                    "size": item.size_bytes,
+                    "sha": item.sha256,
+                    "key": object_key,
+                },
+            )
             await _record_mapping(
                 connection,
                 state,
                 context,
-                source_store=source_store,
+                source_store="generated_files",
                 entity_type="files",
                 source_id=item.relative_path,
-                target_table=target_table,
+                target_table="project_files",
                 target_id=target_id,
                 content_sha256=item.sha256,
             )
     state.object_count += 1
     state.object_bytes += item.size_bytes
-    state.counted(target_table)
+    state.counted("project_files")
 
 
 async def _import_files(state: _ImportState) -> None:
     for item in state.snapshot.files:
         parts = Path(item.relative_path).parts
-        if item.store == "generated_files":
-            request_id = _request_from_generated_path(item.relative_path)
-            if request_id is None:
-                continue
-            context, project_id, revision_id = await _request_owner(
-                state,
-                request_id,
-                source="generated-files",
-            )
-            await _import_file_metadata(
-                state,
-                item,
-                context=context,
-                project_id=project_id,
-                revision_id=revision_id,
-                request_id=request_id,
-                filename=parts[-1],
-                target_table="project_files",
-                source_store="generated_files",
-            )
-        elif item.store in {
-            "fusion_artifacts",
-            "fusion_agent_artifacts",
-        }:
-            if len(parts) < 2:
-                continue
-            request_id = parts[-2]
-            owner_reference = parts[0]
-            context = quarantine_principal(
-                f"fusion-artifact-owner:{owner_reference}"
-            )
-            state.quarantined_sources.add(
-                f"{item.store}.files:{item.relative_path}"
-            )
-            await _import_file_metadata(
-                state,
-                item,
-                context=context,
-                project_id=None,
-                revision_id=None,
-                request_id=request_id,
-                filename=parts[-1],
-                target_table="connector_artifacts",
-                source_store=item.store,
-            )
-        elif item.store == "capability_artifacts":
-            if len(parts) < 4:
-                continue
-            owner_reference, scope, request_id = parts[:3]
-            if scope not in {"uploads", "runs"}:
-                continue
-            context = quarantine_principal(
-                f"capability-owner:{owner_reference}"
-            )
-            project_id = await _orphan_project(
-                state,
-                context,
-                store="capability",
-                owner=owner_reference,
-            )
-            state.quarantined_sources.add(
-                f"capability_artifacts.files:{item.relative_path}"
-            )
-            await _import_file_metadata(
-                state,
-                item,
-                context=context,
-                project_id=project_id,
-                revision_id=None,
-                request_id=request_id,
-                filename=parts[-1],
-                target_table="capability_artifacts",
-                source_store="capability_artifacts",
-                scope=scope,
-            )
-
-
-def _fusion_context(owner_id: Any, source: str) -> PrincipalContext:
-    return quarantine_principal(
-        f"{source}-owner:{str(owner_id or 'ownerless')}"
-    )
-
-
-async def _import_fusion_records(state: _ImportState) -> None:
-    tokens = state.snapshot.rows["fusion_tokens"]
-    for row in tokens["oauth_tokens"]:
-        owner_id = str(row["owner_id"])
-        context = _fusion_context(owner_id, "fusion-token")
-        checksum = _content_sha(row)
-        state.quarantined_sources.add(f"fusion_tokens.oauth_tokens:{owner_id}")
-        async with tenant_transaction(
-            context.tenant_id,
-            context.principal_id,
-            role="migrator",
-        ) as connection:
-            await _ensure_context(
-                connection,
-                context,
-                display_name="待认领的 Fusion 凭据",
-            )
-            if not await _mapping_status(
-                connection,
-                tenant_id=context.tenant_id,
-                source_store="fusion_tokens",
-                entity_type="oauth_tokens",
-                source_id=owner_id,
-                content_sha256=checksum,
-                target_table="connector_tokens",
-                target_id=owner_id,
-            ):
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO connector_tokens (
-                            tenant_id, principal_id, connector,
-                            encrypted_token, encryption_key_id,
-                            created_at, updated_at
-                        ) VALUES (
-                            :tenant, :principal, 'fusion360',
-                            :token, 'legacy-fernet',
-                            :updated, :updated
-                        )
-                        ON CONFLICT (
-                            tenant_id, principal_id, connector
-                        ) DO NOTHING
-                        """
-                    ),
-                    {
-                        "tenant": context.tenant_id,
-                        "principal": context.principal_id,
-                        "token": bytes(row["encrypted_token"]),
-                        "updated": _dt(row.get("updated_at")),
-                    },
-                )
-                await _record_mapping(
-                    connection,
-                    state,
-                    context,
-                    source_store="fusion_tokens",
-                    entity_type="oauth_tokens",
-                    source_id=owner_id,
-                    target_table="connector_tokens",
-                    target_id=owner_id,
-                    content_sha256=checksum,
-                )
-            state.counted("connector_tokens")
-    for row in tokens["oauth_states"]:
-        owner_id = str(row["owner_id"])
-        context = _fusion_context(owner_id, "fusion-token")
-        source_id = str(row["state"])
-        checksum = _content_sha(row)
-        state.quarantined_sources.add(f"fusion_tokens.oauth_states:{source_id}")
-        async with tenant_transaction(
-            context.tenant_id,
-            context.principal_id,
-            role="migrator",
-        ) as connection:
-            await _ensure_context(
-                connection,
-                context,
-                display_name="待认领的 Fusion 凭据",
-            )
-            if not await _mapping_status(
-                connection,
-                tenant_id=context.tenant_id,
-                source_store="fusion_tokens",
-                entity_type="oauth_states",
-                source_id=source_id,
-                content_sha256=checksum,
-                target_table="connector_oauth_states",
-                target_id=source_id,
-            ):
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO connector_oauth_states (
-                            tenant_id, principal_id, connector, state,
-                            encrypted_verifier, expires_at,
-                            consumed_at, created_at
-                        ) VALUES (
-                            :tenant, :principal, 'fusion360', :state,
-                            :verifier, :expires, :consumed, :created
-                        )
-                        ON CONFLICT (tenant_id, connector, state) DO NOTHING
-                        """
-                    ),
-                    {
-                        "tenant": context.tenant_id,
-                        "principal": context.principal_id,
-                        "state": source_id,
-                        "verifier": bytes(row["encrypted_verifier"]),
-                        "expires": _dt(row["expires_at"]),
-                        "consumed": (
-                            _dt(row["consumed_at"])
-                            if row.get("consumed_at")
-                            else None
-                        ),
-                        "created": _dt(
-                            row.get("expires_at"),
-                        ),
-                    },
-                )
-                await _record_mapping(
-                    connection,
-                    state,
-                    context,
-                    source_store="fusion_tokens",
-                    entity_type="oauth_states",
-                    source_id=source_id,
-                    target_table="connector_oauth_states",
-                    target_id=source_id,
-                    content_sha256=checksum,
-                )
-            state.counted("connector_oauth_states")
-
-    record_sources = (
-        ("fusion_runtime", state.snapshot.rows["fusion_runtime"]),
-        ("fusion_agent", state.snapshot.rows["fusion_agent"]),
-    )
-    for source_store, tables in record_sources:
-        for table_name, source_rows in tables.items():
-            for index, row in enumerate(source_rows):
-                owner_id = row.get("owner_id")
-                context = _fusion_context(owner_id, source_store)
-                preferred_keys = {
-                    "agent_reports": ("report_id", "request_id"),
-                    "agent_artifacts": ("request_id", "filename"),
-                    "agent_plans": ("request_id",),
-                    "agent_connectors": ("connector_instance_id",),
-                    "connectors": ("connector_instance_id",),
-                    "tasks": ("request_id",),
-                    "approvals": ("approval_id",),
-                    "snapshots": ("snapshot_id",),
-                }.get(table_name, ())
-                source_parts = [
-                    str(row[key])
-                    for key in preferred_keys
-                    if row.get(key) is not None
-                ]
-                source_id = ":".join(source_parts) or f"row-{index}"
-                checksum = _content_sha(row)
-                target_id = _stable_uuid(
-                    "connector-record",
-                    context.tenant_id,
-                    source_store,
-                    table_name,
-                    source_id,
-                )
-                state.quarantined_sources.add(
-                    f"{source_store}.{table_name}:{source_id}"
-                )
-                payload = {
-                    key: _safe_for_fingerprint(value)
-                    for key, value in row.items()
-                }
-                async with tenant_transaction(
-                    context.tenant_id,
-                    context.principal_id,
-                    role="migrator",
-                ) as connection:
-                    await _ensure_context(
-                        connection,
-                        context,
-                        display_name="待认领的 Fusion 数据",
-                    )
-                    if not await _mapping_status(
-                        connection,
-                        tenant_id=context.tenant_id,
-                        source_store=source_store,
-                        entity_type=table_name,
-                        source_id=source_id,
-                        content_sha256=checksum,
-                        target_table="connector_records",
-                        target_id=str(target_id),
-                    ):
-                        await connection.execute(
-                            text(
-                                """
-                                INSERT INTO connector_records (
-                                    id, tenant_id, principal_id, connector,
-                                    record_type, external_id, state,
-                                    payload, created_at, updated_at
-                                ) VALUES (
-                                    :id, :tenant, :principal, 'fusion360',
-                                    :record_type, :external_id, :state,
-                                    CAST(:payload AS jsonb), :created, :updated
-                                )
-                                ON CONFLICT (id) DO NOTHING
-                                """
-                            ),
-                            {
-                                "id": target_id,
-                                "tenant": context.tenant_id,
-                                "principal": context.principal_id,
-                                "record_type": table_name,
-                                "external_id": source_id,
-                                "state": row.get("status"),
-                                "payload": _dump_json(payload),
-                                "created": _dt(
-                                    row.get("created_at")
-                                    or row.get("registered_at")
-                                    or row.get("received_at")
-                                    or row.get("last_seen_at")
-                                ),
-                                "updated": _dt(
-                                    row.get("updated_at")
-                                    or row.get("last_heartbeat")
-                                    or row.get("received_at")
-                                    or row.get("last_seen_at")
-                                    or row.get("created_at")
-                                ),
-                            },
-                        )
-                        await _record_mapping(
-                            connection,
-                            state,
-                            context,
-                            source_store=source_store,
-                            entity_type=table_name,
-                            source_id=source_id,
-                            target_table="connector_records",
-                            target_id=target_id,
-                            content_sha256=checksum,
-                        )
-                    state.counted("connector_records")
+        request_id = _request_from_generated_path(item.relative_path)
+        if request_id is None:
+            continue
+        context, project_id, revision_id = await _request_owner(
+            state,
+            request_id,
+            source="generated-files",
+        )
+        await _import_file_metadata(
+            state,
+            item,
+            context=context,
+            project_id=project_id,
+            revision_id=revision_id,
+            request_id=request_id,
+            filename=parts[-1],
+        )
 
 
 async def _finalize_runs(
@@ -2963,8 +2414,7 @@ async def import_legacy_data(
         await _import_history(state)
         await _import_local_workflows(state)
         await _import_dfm_and_knowledge(state)
-        await _import_feedback_and_onshape(state)
-        await _import_fusion_records(state)
+        await _import_feedback(state)
         await _import_files(state)
         await _persist_quarantine_records(state)
         report = LegacyImportReport(
@@ -2990,6 +2440,8 @@ async def rollback_legacy_import(source_fingerprint: str) -> dict[str, Any]:
     """
     object_keys: list[str] = []
     async with get_database_engine().begin() as connection:
+        # Mappings from older imports can reference preserved connector records.
+        await connection.execute(text("SET LOCAL search_path TO pg_catalog, public, cad_plugin_archive"))
         mappings = (
             await connection.execute(
                 text(

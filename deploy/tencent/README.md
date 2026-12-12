@@ -6,7 +6,7 @@
 线上旧版的 Alembic 分支是 `0013_guest_project_lifecycle`，本地新版为
 `0027_document_scene_tasks`，两者在 `0010_agent_candidate_seal_links` 后分叉。
 本配置使用独立的 `cad-native` Compose 项目、网络、PostgreSQL、MinIO 和 Temporal，
-没有修改旧库迁移标记，也没有把旧版游客/Onshape 数据强行导入新版。
+没有修改旧库迁移标记，也没有把旧版游客数据强行导入新版。
 新旧站账号和项目分别存储；新版 bootstrap 管理员沿用现有部署的管理员密码。
 
 ## 文件与启动
@@ -75,6 +75,7 @@ MinIO，并保留原始 URI 和含端口的 Host，以便校验 S3 SigV4。
 升级 FreeCAD 时须用标准构建文件生成并验证新的运行时基础镜像。
 `Dockerfile.sandbox` 的增量路径只复制项目脚本，不替换 FreeCAD 二进制；
 它的 `VERIFIED_SANDBOX_IMAGE` 必须指向已经验证的 1.1.4 基础镜像。
+从含旧插件的版本升级时，先用 `backend/sandbox/Dockerfile` 完整构建沙箱。FreeCAD 图形工作台需要 Xvfb，历史工程标注使用系统字体。运行时探针和原生 GUI 契约通过后，再以该镜像进行增量构建。
 重新生成 `backend/app/freecad/api_catalog.json` 时，须运行新镜像中的
 `freecad_catalog.discover()`（GUI 环境），不能仅修改目录中的版本字段。
 
@@ -82,8 +83,7 @@ MinIO，并保留原始 URI 和含端口的 Host，以便校验 S3 SigV4。
 `Dockerfile.frontend` 打包平台无关的 `dist/`。传输时只包含普通应用文件，
 排除 macOS AppleDouble (`._*`) 和扩展元数据。发布前比较容器中的实际静态文件哈希。
 
-`verify-images.py` 使用真实镜像读取文件字节，核对后端、内核入口和 vendored
-CAD Skills 是否与源码 manifest 一致。它不加载应用凭据，也不替换任何工具响应。
+`verify-images.py` 使用真实镜像读取文件字节，核对后端和原生内核文件是否与源码 manifest 一致。它不加载应用凭据，也不替换任何工具响应。
 
 运行时必须在限制网络、内存、权限且根文件系统只读的真实容器中执行
 `/opt/cad-agent/runtime_probe.py --json`，检查所有操作结果。仅成功导出镜像清单或

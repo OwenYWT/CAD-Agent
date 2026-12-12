@@ -1,12 +1,12 @@
 """Durable model execution independent of Temporal activity wall clocks.
 
-Only short enqueue/read/cancel operations run as Temporal activities. A separate
-worker loop owns provider calls with no elapsed-time deadline. Leases detect dead
-workers; they are renewed while a healthy call is still waiting for data.
+Only short enqueue/read/cancel operations run as Temporal activities. Worker
+leases guard ownership. The provider adapter detects stalled model responses.
 """
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Collection
 from contextlib import asynccontextmanager
 import json
 import logging
@@ -20,7 +20,7 @@ from app.db import get_database_engine, tenant_transaction
 from app.execution.canonical import canonical_sha256
 from app.model_job_context import ModelJobContext, model_job_context
 from app.services.llm_usage import UsageContext, usage_context
-from app.contracts.model_operations import DURABLE_OPERATIONS, ModelHandlers
+from app.contracts.model_operations import CAD_OPERATIONS, DURABLE_OPERATIONS, MODEL_OPERATIONS, ModelHandlers
 from app.contracts.provider_budget import provider_budget_context
 from app.services.provider_budgets import PgProviderBudget, admit as admit_provider_budget, freeze_policy, run_provider_settlements
 
@@ -92,15 +92,16 @@ async def cancel(request: dict) -> dict:
     return {'status': 'cancellation_requested'}
 
 
-async def claim() -> dict | None:
+async def claim(operations: Collection[str] = DURABLE_OPERATIONS) -> dict | None:
     async with dispatcher() as conn:
         row = (await conn.execute(text("""WITH next AS (
-            SELECT id FROM model_jobs WHERE status='queued'
-               OR (status='running' AND lease_until < now())
+            SELECT id FROM model_jobs WHERE operation=ANY(CAST(:operations AS text[]))
+              AND (status='queued' OR (status='running' AND lease_until < now()))
             ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1
         ) UPDATE model_jobs j SET status='running',generation=generation+1,
             lease_until=now()+(:lease * interval '1 second')
-            FROM next WHERE j.id=next.id RETURNING j.*"""), {'lease': LEASE_SECONDS})).mappings().one_or_none()
+            FROM next WHERE j.id=next.id RETURNING j.*"""),
+            {'lease': LEASE_SECONDS, 'operations': list(operations)})).mappings().one_or_none()
         return dict(row) if row else None
 
 
@@ -193,22 +194,27 @@ async def execute(job: dict, operations: ModelHandlers):
 
 
 async def run_model_jobs(operations: ModelHandlers, *, concurrency: int = 4):
-    running = set()
+    running: dict[asyncio.Task, str] = {}
+    cad_operations = CAD_OPERATIONS.intersection(operations)
+    # A mixed worker keeps one slot available for CAD even when model calls stall.
+    model_limit = max(1, concurrency - 1) if cad_operations else concurrency
     settlements = asyncio.create_task(run_provider_settlements())
     try:
         while True:
             for task in tuple(running):
                 if task.done():
-                    running.remove(task)
+                    del running[task]
                     if not task.cancelled() and task.exception():
                         exc = task.exception()
                         logger.error('Model job worker failed; expired lease will recover',
                                      exc_info=(type(exc),exc,exc.__traceback__))
             while len(running) < concurrency:
-                job = await claim()
+                model_count = sum(name in MODEL_OPERATIONS for name in running.values())
+                eligible = operations.keys() if model_count < model_limit else cad_operations
+                job = await claim(eligible)
                 if job is None:
                     break
-                running.add(asyncio.create_task(execute(job,operations)))
+                running[asyncio.create_task(execute(job, operations))] = job['operation']
             await asyncio.sleep(0.5)
     finally:
         settlements.cancel()

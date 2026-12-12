@@ -11,7 +11,6 @@ from fastapi.testclient import TestClient
 import app.api.websocket as ws_api
 from app.config import settings
 from app.main import app
-from app.capabilities import registry
 from app.repositories import identity as identity_repository
 from app.storage import history
 from app.storage.file_ownership import claim_request_owner
@@ -164,29 +163,6 @@ def test_generated_files_are_isolated_between_authenticated_users(tmp_path, monk
     assert owner.status_code == 200
     assert other.status_code == 404
 
-
-@pytest.mark.parametrize("node_available", [True, False])
-def test_capability_actions_report_runtime_blockers(monkeypatch, node_available):
-    monkeypatch.setattr(settings, "cadskills_isolated_executor", [])
-    monkeypatch.setattr(registry, "_module_available", lambda name: name == "ezdxf")
-    # This tests catalog policy, not the host's installed executable set. The
-    # backend image may correctly omit the optional standalone Node viewer.
-    monkeypatch.setattr(registry, "_command_path", lambda *names:
-        "/test-runtime/node" if node_available and "node" in names else None)
-
-    dxf = registry.get_capability("dxf")
-    viewer = registry.get_capability("cad-viewer")
-
-    assert dxf is not None and dxf.available is False
-    assert all(action.available is False for action in dxf.actions)
-    assert all(action.blocked_reason for action in dxf.actions)
-    assert dxf.blocked_reasons
-    assert viewer is not None
-    assert viewer.available is node_available
-    assert all(action.available is node_available for action in viewer.actions)
-    if not node_available:
-        assert all(action.blocked_reason for action in viewer.actions)
-        assert any("node executable was not found" in reason for reason in viewer.blocked_reasons)
 
 @pytest.mark.asyncio
 async def test_history_cursor_disambiguates_timestamps_and_survives_new_session(isolated_history):

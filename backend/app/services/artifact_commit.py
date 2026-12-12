@@ -491,6 +491,7 @@ async def _load_candidate_seal_selection(
             if (
                 gate == "bom"
                 and plan["model_kind"] == "assembly"
+                and plan.get("modeling_backend") != "freecad"
                 and supplied["step_key"] != next(
                 step["step_key"]
                 for step in plan["steps"]
@@ -650,6 +651,17 @@ async def seal_agent_candidate(
             plan=plan,
             selected=selected_manifests,
         )
+        modification, source_candidate_id = (await connection.execute(text("""
+            SELECT request_payload->'structured_modification',
+                   CAST(request_payload #>> '{operation_context,source_candidate_revision_id}' AS uuid)
+            FROM workflow_runs WHERE tenant_id=:tenant AND id=:workflow
+        """), {'tenant': tenant_id, 'workflow': workflow_id})).one()
+        base_rows = None
+        if modification and any(modification.get(k) for k in ('parameter_updates', 'preserve', 'expected_linkage')):
+            base_rows = (await connection.execute(text("""SELECT artifact_kind, object_key, size_bytes, sha256 FROM artifacts
+                WHERE tenant_id=:tenant AND project_id=:project AND revision_id=:revision AND artifact_kind='state'"""),
+                {'tenant':tenant_id, 'project':candidate['project_id'],
+                 'revision':source_candidate_id or candidate['base_revision_id']})).mappings().all()
         seal = await create_candidate_seal(
             connection,
             tenant_id=tenant_id,
@@ -676,6 +688,7 @@ async def seal_agent_candidate(
         manifests=manifests,
         evidence_rows=evidence,
     )
+    checked_modification = None
     try:
         for index, row in enumerate(artifact_rows):
             await _verified_copy_if_absent(
@@ -688,6 +701,9 @@ async def seal_agent_candidate(
                 fault_hook("after_partial_copy")
         if fault_hook is not None:
             fault_hook("after_all_copies")
+        if base_rows is not None:
+            from app.freecad.modification_checks import verify_saved_modification
+            checked_modification = await verify_saved_modification(base_rows, artifact_rows, modification)
     except Exception as exc:
         async with tenant_transaction(tenant_id, principal_id) as connection:
             await connection.execute(
@@ -709,6 +725,13 @@ async def seal_agent_candidate(
         raise
 
     validation_summary, risk_summary = build_agent_change_set_evidence(evidence)
+    if checked_modification is not None:
+        checks, state_hashes = checked_modification
+        validation_summary.update(modification_checks=checks, modification_state_sha256=state_hashes)
+        issues = [c for c in checks if c['status'] != 'passed']
+        if issues:
+            validation_summary.update(status='failed', issue_count=validation_summary.get('issue_count', 0) + len(issues),
+                                      summary='改型验收未通过：' + '、'.join(c['quantity'] for c in issues))
     for selected in selected_manifests:
         failure = selected.get('optional_repair_failure')
         if failure:
@@ -716,6 +739,7 @@ async def seal_agent_candidate(
                 if risk['gate'] == 'dfm' and risk['evidence_id'] == selected.get('dfm_evidence_id'):
                     risk['optional_repair_failure'] = failure
                     risk['issues'].append('制造建议的自动优化未完成，已保留优化前通过几何检查的模型；制造风险仍需审查。')
+    bom_evidence_id = next((str(row["id"]) for row in evidence if row["gate"] == "bom"), None)
     candidate_manifest = {
         "schema_version": "mcad-agent-revision-manifest.v1",
         "candidate_build_id": str(candidate_build_id),
@@ -746,24 +770,11 @@ async def seal_agent_candidate(
         "validation": validation_summary,
         "risks": risk_summary,
         "bom": {
-            "status": (
-                "succeeded" if plan.get("model_kind") == "assembly"
-                else "not_applicable"
-            ),
-            "evidence_id": next(
-                (
-                    str(row["id"])
-                    for row in evidence
-                    if row["gate"] == "bom"
-                ),
-                None,
-            ),
-            "json_artifact_kind": (
-                "bom_json" if plan.get("model_kind") == "assembly" else None
-            ),
-            "csv_artifact_kind": (
-                "bom_csv" if plan.get("model_kind") == "assembly" else None
-            ),
+            "status": ("succeeded" if bom_evidence_id else
+                       "missing" if plan.get("model_kind") == "assembly" else "not_applicable"),
+            "evidence_id": bom_evidence_id,
+            "json_artifact_kind": "bom_json" if bom_evidence_id else None,
+            "csv_artifact_kind": "bom_csv" if bom_evidence_id else None,
         },
     }
     committed: list[CommittedArtifact] = []

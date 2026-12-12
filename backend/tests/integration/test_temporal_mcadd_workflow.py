@@ -29,7 +29,7 @@ from app.agent.multi_step import BuildPhase, BuildPlan, BuildStep
 from app.db import close_database, get_database_engine, tenant_transaction
 from app.domain.identity import user_principal
 from app.execution.composition import get_execution_backend
-from app.execution.capability_adapter import CapabilityExecutionAdapter
+from tests.native_execution_adapter import CapabilityExecutionAdapter
 from app.execution.contracts import ExecutionStatus
 from app.object_store import delete_object, get_object, reset_object_store_client
 from app.services.event_relay import (
@@ -4094,6 +4094,9 @@ async def test_freecad_checkpoint_survives_worker_restart_without_rebuilding_bas
     client=await get_temporal_client()
     generator=_RestartCheckpointFixture() if interruption=='generation' else _SlowCheckpointFixture()
     backend=get_execution_backend()
+    # Inspect the real image before shortening the legacy modeling deadline.
+    # Image inspection has its own test for the deliberately short deadline.
+    await asyncio.to_thread(backend.runtime_snapshot)
     # A configured legacy one-second fallback must not kill the new leased CAD
     # job, including its deliberately slower real FreeCAD program.
     monkeypatch.setattr(settings,'sandbox_timeout_s',1)
@@ -4393,7 +4396,8 @@ async def test_original_hook_intake_binds_external_input_and_gates_persisted_can
 @pytest.mark.parametrize('name', ['fdm','context','diameter','radius','wall','floor','annular',
                                  'cube','cube_split','cube_rectangular','chinese_box','sphere_bounds','cylinder_bounds',
                                  'source_context','source_units','source_units_split',
-                                 'source_global','source_global_split','source_global_reverse','source_design_global'])
+                                 'source_global','source_global_split','source_global_reverse','source_design_global',
+                                 'motor_bracket', 'draped_vase'])
 @pytest.mark.parametrize('valid', [True,False], ids=['correct','wrong-geometry'])
 async def test_intake_semantics_admission_native_measurement_and_commit(name, valid):
     from app.models.workflow_requests import OperationContextV1
@@ -5932,9 +5936,9 @@ async def test_native_reference_survives_checkpoint_commit_reload_and_selected_m
 
     def acceptance(objective, diameter):
         return AcceptanceContractV2.model_validate({'objective':objective,'checks':[
-            {'check_id':'count','binding_ref':'count','kind':'hole_count',
+            {'check_id':'count','binding_ref':'objective','kind':'hole_count',
              'comparison':{'op':'eq','value':6,'unit':'count'},'description':'six holes','source_quote':objective},
-            {'check_id':'diameter','binding_ref':'diameter','kind':'hole_diameter',
+            {'check_id':'diameter','binding_ref':'objective','kind':'hole_diameter',
              'comparison':{'op':'eq','value':diameter,'unit':'mm'},'description':'hole diameter','source_quote':objective},
         ]})
 

@@ -217,3 +217,25 @@ async def test_generation_brief_shows_manufacturing_profile_in_chinese():
     assert "\u6210\u578b\u7a7a\u95f4\uff1a220 x 220 x 250 mm" in targets
     assert all("Manufacturing process:" not in item for item in targets)
     assert all("Nozzle diameter:" not in item for item in targets)
+
+
+def test_cnc_intake_distinguishes_tool_from_part_dimensions_and_needs_explicit_temper():
+    profile = ManufacturingProfile.generation_profile('6061 铝合金电机支架，最小立铣刀是 Ø6 mm', None)
+    assert (profile.process, profile.material, profile.min_end_mill_diameter_mm) == ('cnc', '6061', 6)
+    assert profile.nozzle_diameter_mm is None and profile.build_volume_mm == []
+    with pytest.raises(ValueError, match='多个值'):
+        ManufacturingProfile.generation_profile('CNC 加工，最小立铣刀直径 4 mm，最小立铣刀直径 6 mm', None)
+    with pytest.raises(ValueError, match='制造工艺'):
+        ManufacturingProfile.generation_profile('最小立铣刀直径 6 mm', ManufacturingProfile.fdm_pla_default())
+    assert ManufacturingProfile.generation_profile('不要使用 CNC，加工一个孔', None) is None
+    assert ManufacturingProfile.generation_profile('CNC 加工，钻孔 Ø6 mm', None).min_end_mill_diameter_mm is None
+
+
+def test_native_assembly_resolves_to_one_document():
+    from app.agent.durable_plan import normalize_agent_plan_backend
+    from app.agent.durable_planner import DurableAgentPlanner
+    requirements = CADPlan(description='支架与电机装配', part_type='assembly', dimensions={}, features=[])
+    candidate = DurableAgentPlanner().compose_freecad_generation(requirements.description, requirements)
+    plan = normalize_agent_plan_backend(operation='generate', request_modeling_backend='auto', plan_candidate=candidate)
+    assert (plan.model_kind, plan.modeling_backend, plan.affected_objects[0].object_type) == ('assembly', 'freecad', 'assembly')
+    assert [step.kind for step in plan.steps] == ['model']

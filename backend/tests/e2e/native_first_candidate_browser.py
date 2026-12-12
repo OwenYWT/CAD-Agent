@@ -99,7 +99,7 @@ def main():
             panel.get_by_role('treeitem',name='Pad',exact=True).click()
             expect(panel.get_by_role('spinbutton',name='Pad.Length',exact=True)).to_be_disabled()
             page.locator('textarea[aria-label="询问 Agent"]:visible').first.fill('创建一个长方形板，先保持新建意图')
-            expect(page.get_by_role('button',name='审查请求',exact=True)).to_be_disabled()
+            expect(page.get_by_role('button',name='发送需求',exact=True)).to_be_disabled()
             page.locator('textarea[aria-label="询问 Agent"]:visible').first.fill('')
             page.screenshot(path=str(out/'uncommitted-candidate.png'))
             button = page.get_by_role('button',name='查看已提交版本',exact=True)
@@ -107,8 +107,7 @@ def main():
             expect(page.get_by_test_id('view-identity')).to_have_attribute('data-mode','committed')
             expect(page.get_by_test_id('view-identity')).to_have_attribute('data-revision',before['head_revision_id'])
             page.locator('textarea[aria-label="询问 Agent"]:visible').first.fill('Create a plate 60 by 40 by 8 mm with one centered 6 mm through hole')
-            page.get_by_role('button',name='审查请求',exact=True).click()
-            page.get_by_role('button',name='确认并执行',exact=True).click()
+            page.get_by_role('button',name='发送需求',exact=True).click()
             for _ in range(100):
                 if held:break
                 page.wait_for_timeout(100)

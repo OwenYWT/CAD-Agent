@@ -28,7 +28,7 @@ def _canonical_hash(payload: dict[str, Any]) -> str:
     ).hexdigest()
 
 
-def _metrics(stl_path: Path) -> tuple[dict[str, Any], str | None]:
+def _metrics(stl_path: Path, *, cnc=False) -> tuple[dict[str, Any], str | None]:
     import numpy as np
     import trimesh
 
@@ -40,10 +40,15 @@ def _metrics(stl_path: Path) -> tuple[dict[str, Any], str | None]:
         mesh_source = Path("/tmp/dfm-source.stl")
         model = cq.importers.importStep(str(stl_path))
         try:
-            from dfm_brep import measure_brep
+            from dfm_brep import measure_brep, measure_cnc, sample_wall_thickness
         except ModuleNotFoundError:
-            from sandbox.dfm_brep import measure_brep
+            from sandbox.dfm_brep import measure_brep, measure_cnc, sample_wall_thickness
         analytic = measure_brep(model.val())
+        if cnc:
+            analytic.update(measure_cnc(model.val()))
+            wall_samples = sample_wall_thickness(model.val())
+            if wall_samples:
+                analytic["min_wall_thickness_mm"] = min(row["thickness"] for row in wall_samples)
         cq.exporters.export(model, str(mesh_source), exportType="STL")
     try:
         from mesh_normalization import load_normalized_mesh
@@ -98,9 +103,8 @@ def _metrics(stl_path: Path) -> tuple[dict[str, Any], str | None]:
                     # not material and must not let a too-thin wall pass.
                     values.append(float(np.min(valid)) - 0.01)
         if values:
-            metrics["min_wall_thickness_mm"] = round(
-                float(np.percentile(values, 5)), 6
-            )
+            mesh_wall = round(float(np.percentile(values, 5)), 6)
+            metrics["min_wall_thickness_mm"] = min(mesh_wall, analytic.get("min_wall_thickness_mm", mesh_wall))
         else:
             thickness_issue = "wall_thickness_unmeasurable"
     except Exception as exc:
@@ -142,7 +146,7 @@ def _thresholds(rule: dict[str, Any], constraints: dict[str, Any], *, configured
 def _suggestion(rule, actual, minimum, maximum):
     template=str(rule.get("suggestion_template") or "")
     try:
-        return template.format(actual=actual,min=minimum,max=maximum)
+        return template.format(actual=actual,min=minimum,max=maximum,min_x2=2*minimum if minimum is not None else None)
     except (KeyError,ValueError,TypeError,AttributeError):
         return f"{rule.get('description') or rule['id']}: measured {actual:g}; min={minimum}, max={maximum}"
 
@@ -158,7 +162,8 @@ def evaluate_dfm(
         raise ValueError("DFM policy snapshot hash mismatch")
     if policy.get("schema_version") != "dfm-policy-snapshot.v1":
         raise ValueError("unsupported DFM policy snapshot")
-    metrics, thickness_issue = _metrics(stl_path)
+    cnc = policy["process"] == "CNC"
+    metrics, thickness_issue = _metrics(stl_path, cnc=True) if cnc else _metrics(stl_path)
     evaluated: list[str] = []
     unevaluated: list[str] = []
     violations: list[dict[str, Any]] = []
@@ -170,11 +175,18 @@ def evaluate_dfm(
             unevaluated.append(rule_id)
             continue
         actual = metrics.get("bridge_span_mm") if bridge_rule and rule.get("unit") == "mm" else _actual(str(rule["category"]), metrics, str(rule.get("unit") or ""))
+        if cnc:
+            cnc_metric = {('hole', 'mm'): 'min_hole_diameter_mm', ('hole', 'ratio'): 'max_hole_depth_ratio',
+                          ('fillet', 'mm'): 'min_internal_radius_mm'}.get((rule['category'], rule.get('unit')))
+            if cnc_metric:
+                actual = metrics.get(cnc_metric)
         if actual is None or not math.isfinite(float(actual)):
             unevaluated.append(rule_id)
             continue
         evaluated.append(rule_id)
         minimum, maximum = _thresholds(rule, constraints, configured_rules=policy.get("threshold_precedence") == "configured_rules")
+        if cnc and rule["category"] == "fillet" and rule.get('unit') == 'mm' and "min_end_mill_diameter_mm" in constraints:
+            minimum = max(minimum or 0, constraints["min_end_mill_diameter_mm"] / 2)
         # Older tenant policy snapshots used a heuristic bridge rule without
         # a calibrated span. Preserve the policy: any measured bridge needs
         # review until the user supplies a tested positive threshold.
@@ -203,7 +215,7 @@ def evaluate_dfm(
     issues: list[str] = []
     if not policy.get("rules"):
         issues.append("no_active_rules")
-    if metrics.get("unanchored_roof_area_mm2",0)>1e-6:
+    if policy["process"] == "FDM" and metrics.get("unanchored_roof_area_mm2",0)>1e-6:
         issues.append("horizontal_roof_requires_support")
     if not metrics["is_watertight"]:
         issues.append("mesh_not_watertight")

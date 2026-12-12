@@ -201,6 +201,8 @@ class DFMRuleEngine:
         cat = rule.category
         dm = step_data.derived_metrics if step_data and not step_data.error else None
 
+        if cat == "hole" and rule.unit == "ratio":
+            return dm.max_hole_depth_ratio if dm else None
         # A category alone does not identify a physical quantity. In particular,
         # hole diameter (mm) cannot prove depth/diameter (ratio), and minimum
         # wall thickness cannot prove wall-thickness uniformity. Unsupported

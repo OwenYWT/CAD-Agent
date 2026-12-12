@@ -120,6 +120,9 @@ def project_semantic_state(document_id: UUID, state: dict[str, Any], *,
             "container_ids": [feature_id(document_id, n) for n in parents[name]],
             "member_ids": [feature_id(document_id, n) for n in structure.get("members", []) if n in names],
             "body_tip_id": feature_id(document_id, structure["body_tip"]) if structure.get("body_tip") in names else None} if hierarchy_known else None
+        if "release_component" in obj:
+            feature["release_component"] = obj["release_component"]
+            feature["measurement_component"] = obj["measurement_component"]
         features.append(feature)
     return {"schema_version": "cad-semantic-state.v1", "features": features,
             "hierarchy_status": "measured" if hierarchy_known else "unavailable",

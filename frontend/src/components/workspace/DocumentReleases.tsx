@@ -6,6 +6,9 @@ import { cancelEngineeringTask } from "../../services/clients/tasks";
 import { downloadReleaseArtifact, listDocumentReleases, readDocumentRelease, readReleaseBOM, submitDocumentRelease } from "../../services/clients/delivery";
 import { listEngineeringTasks } from "../../services/clients/engineering";
 
+import { ReleaseWorkOrder } from './ReleaseWorkOrder';
+import { newReleaseDraft, toWorkOrder } from '../../adapters/releaseWorkOrder';
+
 const active=(status:string)=>['pending','planning','running','cancelling'].includes(status);
 const statuses:Record<string,string>={pending:'排队中',planning:'准备发布',running:'正在打包',succeeded:'已发布',failed:'发布失败',cancelled:'已取消',cancelling:'正在取消',timed_out:'发布超时'};
 
@@ -26,6 +29,11 @@ function ReleaseDetails({document,releaseId}:{document:CloudDocument;releaseId:s
     <p className="type-section-heading">{result.report.release_name}</p>
     <p className="my-2 type-caption">修订 {result.source_revision_id} · {result.source_revision_id===document.head_revision_id ? '当前修订' : '历史修订'} · {bom.instance_count} 个实例 / {bom.definition_count} 个定义</p>
     <p className="type-caption">STEP、STL、BOM 与尺寸交接说明采用同一发布范围。FCStd 保留完整原生文档。隐藏状态不改变发布范围。</p>
+    {!result.report.delivery && <p className="type-caption">此发布未关联交付工单。</p>}
+    {result.report.delivery && <div className="type-caption"><p>工单 {result.report.delivery.work_order} · 必需文件自动核验通过 · 下游接收待确认</p>
+      <p>采购属性 {Object.entries(result.report.delivery.fields).map(([key,val])=>key+' '+val).join(' / ') || '本单未要求'}</p>
+      <p>人工复核 {result.report.delivery.reviewed_by} · {result.report.delivery.source} · {result.report.delivery.review_note}</p>
+      {result.report.delivery.drawing && <p>图纸 {result.report.delivery.drawing.filename} · 来源 {result.report.delivery.drawing.source} · 人工尺寸复核 {result.report.delivery.drawing.dimension_review}</p>}</div>}
     {result.report.mesh_settings ? <p className="type-caption">单位 mm · 网格精度 {result.report.mesh_settings.precision} · 线性偏差 {result.report.mesh_settings.linear_deflection_mm} mm</p> : null}
     <div className="my-2 overflow-x-auto"><table className="w-full text-left type-caption" aria-label="发布 BOM"><thead><tr><th>部件</th><th>数量</th><th>定义</th></tr></thead>
       <tbody>{bom.rows.map(row=><tr key={row.kernel_name}><td className="py-1">{row.name}<span className="block text-[var(--muted)]">{row.kernel_name}</span></td><td>{row.quantity}</td><td>{row.definition_name}</td></tr>)}</tbody></table></div>
@@ -42,6 +50,7 @@ export default function DocumentReleases({document}:{document:CloudDocument}) {
   const [releases,setReleases]=useState<DocumentRelease[]>([]),[tasks,setTasks]=useState<EngineeringTaskSummary[]>([]);
   const [name,setName]=useState(''),[evidence,setEvidence]=useState<string[]>([]),[selected,setSelected]=useState('');
   const [reload,setReload]=useState(0),[pending,setPending]=useState(false),[error,setError]=useState('');
+  const [order,setOrder]=useState<ReturnType<typeof newReleaseDraft>|null>(()=>document.work_order ? newReleaseDraft(document.work_order) : null);
   const [base,setBase]=useState(document),[key,setKey]=useState(()=>crypto.randomUUID());
   const [options,setOptions]=useState<ReleaseOptions>({component_names:[],mesh_precision:'medium',units:'mm'});
   const submitting=useRef(false);
@@ -67,7 +76,7 @@ export default function DocumentReleases({document}:{document:CloudDocument}) {
     if (submitting.current || stale || !document.can_commit || !name.trim()) return;
     submitting.current=true;
     setPending(true);setError('');
-    try {const response=await submitDocumentRelease(base,name.trim(),evidence,key,options);setSelected(response.release_id);setReload(v=>v+1);}
+    try {const response=await submitDocumentRelease(base,name.trim(),evidence,key,options,order ? await toWorkOrder(base,order) : undefined);setSelected(response.release_id);setReload(v=>v+1);}
     catch(e) {setError(e instanceof Error ? e.message : '发布提交失败');}
     finally {submitting.current=false;setPending(false);}
   };
@@ -75,9 +84,14 @@ export default function DocumentReleases({document}:{document:CloudDocument}) {
     <p className="my-2 type-caption">固定当前模型、BOM、STEP/STL 与选定工程证据，生成可追溯的发布包。</p>
     {document.can_commit ? <form className="space-y-2" onSubmit={e=>{e.preventDefault();void submit();}} onChange={()=>setKey(crypto.randomUUID())}>
       <label className="block type-caption">发布名称<input aria-label="发布名称" value={name} maxLength={120} onChange={e=>setName(e.target.value)} className="mt-1 w-full rounded border border-[var(--line)] bg-white p-2"/></label>
+      <label><input type="checkbox" checked={!!order} disabled={!!base.work_order} onChange={e=>setOrder(e.target.checked ? newReleaseDraft() : null)}/>按单零件工单交付</label>
+      {order && <ReleaseWorkOrder key={base.head_revision_id} draft={order} locked={!!base.work_order} revision={base.head_revision_id} onChange={setOrder}/>}
       <label className="block type-caption">网格精度<select aria-label="发布网格精度" className="ww-field mt-1 w-full" value={options.mesh_precision} onChange={e=>setOptions(v=>({...v,mesh_precision:e.target.value as ReleaseOptions['mesh_precision']}))}><option value="coarse">粗略 · 0.8 mm</option><option value="medium">标准 · 0.15 mm</option><option value="fine">精细 · 0.03 mm</option></select></label>
+      <label className="block type-caption"><input type="checkbox" checked={!!options.include_slice_preview} onChange={e=>setOptions(v=>({...v,include_slice_preview:e.target.checked}))}/> 附带 FDM 参考切片与逐层刀路（需本修订的打印参数）</label>
       <fieldset className="space-y-1 type-caption"><legend>发布范围 · 单位 mm</legend><p>不勾选时包含全部最终实体（含隐藏部件）；勾选时仅发布所选实体及对应 BOM。</p>
-        {base.features.filter(f=>f.type==='App::Link' || f.type==='PartDesign::Body' || (f.is_valid && (f.shape?.volume || 0)>0 && !f.structure?.container_ids.length && f.type?.startsWith('Part::'))).map(f=><label className="flex items-center gap-2" key={f.id}><input type="checkbox" checked={options.component_names.includes(f.kernel_name)} onChange={e=>setOptions(v=>({...v,component_names:e.target.checked ? [...v.component_names,f.kernel_name] : v.component_names.filter(n=>n!==f.kernel_name)}))}/><span>{f.label} · {f.kernel_name}</span></label>)}
+        {base.features.filter(f=>f.release_component ?? (f.type==='App::Link' || f.type==='PartDesign::Body' ||
+          (f.is_valid && (f.shape?.volume || 0)>0 && !f.structure?.container_ids.length && f.type?.startsWith('Part::') &&
+           !base.features.some(parent=>['Part::Cut','Part::Fuse','Part::Common','Part::MultiFuse','Part::MultiCommon','Part::Fillet','Part::Chamfer','Part::Compound'].includes(parent.type || '') && parent.dependencies.includes(f.id))))).map(f=><label className="flex items-center gap-2" key={f.id}><input type="checkbox" checked={options.component_names.includes(f.kernel_name)} onChange={e=>setOptions(v=>({...v,component_names:e.target.checked ? [...v.component_names,f.kernel_name] : v.component_names.filter(n=>n!==f.kernel_name)}))}/><span>{f.label} · {f.kernel_name}</span></label>)}
       </fieldset>
       <fieldset className="space-y-1 type-caption"><legend>附带当前修订的工程证据（最多 8 项）</legend>
         {!choices.length ? <p>当前修订暂无已完成工程任务，可发布 CAD 与 BOM。</p> : choices.map(t=><label key={t.workflow_run_id} className="flex items-start gap-2">
@@ -85,7 +99,7 @@ export default function DocumentReleases({document}:{document:CloudDocument}) {
             onChange={e=>setEvidence(ids=>e.target.checked ? [...ids,t.workflow_run_id] : ids.filter(id=>id!==t.workflow_run_id))}/>
           <span>{t.task_kind==='linear_static' ? '有限元' : t.task_kind==='native_measure' ? '原生测量' : '外轮廓'} · {t.task.component_name} · {new Date(t.created_at).toLocaleString()}</span></label>)}</fieldset>
       <button type="button" className="type-caption underline" onClick={()=>setReload(v=>v+1)}>刷新工程证据</button>
-      {stale ? <p className="type-caption">模型已更新。<button type="button" className="underline" onClick={()=>{setBase(document);setEvidence([]);setKey(crypto.randomUUID());}}>核对并使用当前修订</button></p> : null}
+      {stale ? <p className="type-caption">模型已更新。<button type="button" className="underline" onClick={()=>{setBase(document);setEvidence([]);setOrder(d=>document.work_order ? newReleaseDraft(document.work_order) : d ? {...d,reviewed:false,file:null,dimensionReview:'',note:''} : null);setKey(crypto.randomUUID());}}>核对并使用当前修订</button></p> : null}
       <div><button className="workspace-button" type="submit" disabled={pending || stale || !name.trim() || !document.fcstd}>{pending ? '正在提交发布' : '创建不可变发布'}</button></div>
     </form> : <p className="type-caption">发布需要项目所有者或管理员权限。</p>}
     {error ? <p role="alert" className="my-2 type-caption text-red-700">{error}</p> : null}

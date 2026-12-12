@@ -1,6 +1,6 @@
 # 本地开发与项目交接
 
-本文是当前开发环境的唯一入口。生产部署见 [`DEPLOY.md`](../DEPLOY.md)，Fusion 360 工作站安装见 [`fusion360-installation.md`](fusion360-installation.md)。
+本文是当前开发环境的唯一入口。生产部署见 [`DEPLOY.md`](../DEPLOY.md)。
 
 2026-09-13 新版方案的本机隔离联调入口为 `http://127.0.0.1:8100/`；正式镜像无源码挂载的独立验证入口为 `http://127.0.0.1:8101/`，后者只包含该轮新建模型。进展、测试和未关闭门禁见 [本轮实施报告](qa/native-coediting-2026-09-13.md)。2026-09-09 的 `8087` 环境保留为历史验收环境，不代表新版。通用首次安装仍按下方 Compose/热更新步骤执行。
 
@@ -24,18 +24,11 @@ backend/app/freecad/        原生 typed operation、语义状态、检查与工
 backend/app/services/       云文档、协作、分支、工程证据、发布及持久派发
 backend/app/workflows/      Temporal Workflow 定义
 backend/app/workers/        独立 Workflow/Activity Worker
-backend/app/capabilities/   CAD Skills 产品 adapter 与依赖检查
-backend/app/tools/          三层 Agent 工具插件、会话工具池、权限、确认与审计执行边界
-backend/app/fusion360/      Fusion typed contract、Runtime、Agent 与 APS adapter
 backend/benchmark/          需要真实模型与沙箱的手动评测工具
 backend/sandbox/            FreeCAD/CadQuery/ezdxf、Gmsh/CalculiX 与 CAM 隔离执行镜像
 frontend/                   React/Vite/Three.js 工程工作区
-fusion_addin/               Fusion 360 用户级 Add-in
-schemas/fusion360/          由代码生成并校验的 Fusion JSON Schema
-scripts/fusion360/          Fusion 安装、升级、Runtime 和 schema 脚本
 scripts/local_bridge.py     本地发布交付客户端入口（与 API 下载的客户端复用实现）
-third_party/cadskills/      固定版本的上游运行资料，不放产品逻辑
-docs/                       当前开发、Fusion 专题和历史归档
+docs/                       当前开发与历史归档
 ```
 
 核心运行数据保存在 PostgreSQL 和 S3 兼容对象存储：数据库保存项目、Revision、任务、事件、审计与 Artifact 元数据，对象存储保存不可变 CAD 字节和检查报告。`backend/data/` 仍可能包含未迁入核心工作流的可选 Connector/辅助能力状态，不得把这些本地文件当作核心任务事实来源。
@@ -65,7 +58,9 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 - Azure OpenAI：设置 `LLM_PROVIDER=azure`、endpoint、key、API version 和部署名。
 - 其他 OpenAI-compatible：设置 `LLM_PROVIDER=openai_compatible`、base URL、key 和 model。
 
-应用不再向模型服务传入 `max_tokens`、`max_completion_tokens` 或 `max_output_tokens`，包括规划、装配拆解、代码生成、修改、修复和视觉检查。旧 `PLANNER_MAX_TOKENS` 环境变量不再生效。服务自身仍有上下文、输出和网络时限；`finish_reason=length` 必须如实判定为截断，不把缺失代码补成成功。流式调用保留真实终止标记检查，无应用字符数截断。网络无数据超时、任务取消与 Temporal Activity 总时限继续生效。
+应用不再向模型服务传入 `max_tokens`、`max_completion_tokens` 或 `max_output_tokens`，包括规划、装配拆解、代码生成、修改、修复和视觉检查。旧 `PLANNER_MAX_TOKENS` 环境变量不再生效。服务自身仍有上下文、输出和网络时限；`finish_reason=length` 必须如实判定为截断，不把缺失代码补成成功。流式调用保留真实终止标记检查，无应用字符数截断。
+
+V2 Worker 从发出模型请求开始计算连续无响应时间。流式正文、推理片段、工具调用增量和终止标记会刷新计时，空数据包、SSE 心跳和数据库租约心跳均不计入进展。非流式调用须在窗口内返回完整响应。窗口由 `WORKER_PROVIDER_IDLE_TIMEOUT_S` 配置，默认 900 秒。超时后 Worker 关闭连接，记录 `ProviderIdleTimeout` 并释放槽位。已经发出且未取得完整回执的请求保留待核对的预算记录。持续输出的任务可以跨越多个窗口，用户仍可随时取消。
 
 CadQuery 内核／制造修复与外观修复使用已有流式模型适配器。外观修复直接依据实际检查意见生成完整代码，不再先生成长篇分析再调用一次模型。确定性装配组合器把规划允许、但 OCCT 不识别的 `silver` 名称转为等价 RGB，不因此重写零件几何。
 
@@ -96,7 +91,7 @@ SANDBOX_COMMAND=podman
 SANDBOX_IMAGE=cad-agent-sandbox:dev
 ```
 
-Runtime 的 Python、FreeCAD、CadQuery、build123d、OCP、Gmsh、CalculiX、Node 和上游 CAD Skills 版本由 `backend/sandbox/runtime-lock.json`、Dockerfile 及固定依赖锁定。生产镜像必须使用 OCI digest；本地 tag 只允许开发环境。
+Runtime 的 Python、FreeCAD、CadQuery、build123d、OCP、Gmsh 和 CalculiX 版本由 `backend/sandbox/runtime-lock.json`、Dockerfile 及固定依赖锁定。生产镜像必须使用 OCI digest；本地 tag 只允许开发环境。
 
 ## 启动开发服务
 
@@ -180,7 +175,7 @@ curl http://localhost:8000/ready
 ```bash
 cd backend
 APP_ENVIRONMENT=test DURABLE_CONTROL_PLANE_ENABLED=false \
-python -m pytest -m "not docker and not llm and not fusion_e2e" -q
+python -m pytest -m "not docker and not llm" -q
 ```
 
 这组命令与 CI 的隔离回归环境一致，只在测试进程中关闭外部控制平面依赖。实际启动和下方真实服务验收必须启用 Durable 控制平面；不能用这一测试配置启动产品。
@@ -232,19 +227,6 @@ API 真实生成门槛需显式设置 `CAD_AGENT_TEST_LLM=1`；V2 provider 专�
 
 `cloud_engineering_controls.py` 通过 `CAD_NATIVE_E2E_WORKER` 指定要停启的测试 Worker。`cloud_proxy_restart.py` 及 Bridge 重启验收需要显式指定 `CAD_NATIVE_E2E_API` 和 `CAD_NATIVE_E2E_FRONTEND`；它们会重启该 API，并验证 Nginx 未重启时的 HTTP、原会话与文档 WebSocket 恢复。`CAD_NATIVE_E2E_REQUIRE_ADDRESS_CHANGE=1` 要求实际发生容器 IP 变化，防止没有覆盖地址缓存问题却判为通过。只有隔离验收容器可用于这些故障测试。
 
-Fusion 专项：
-
-```bash
-cd backend
-PYTHONPATH=.. python -m pytest tests/fusion360
-
-cd ..
-python scripts/fusion360/generate_schema.py --check
-python -m compileall -q backend/app/fusion360 fusion_addin/CADAgentFusionConnector scripts/fusion360
-```
-
-评测 harness 需要真实 LLM key 和沙箱，不进入普通 PR CI，按 [`backend/benchmark/README.md`](../backend/benchmark/README.md) 执行。
-
 ## 数据与安全边界
 
 - 组件内不要新增散落的后端请求；前端 API 调用集中在 service/adapter/hook 层。
@@ -253,8 +235,6 @@ python -m compileall -q backend/app/fusion360 fusion_addin/CADAgentFusionConnect
 - 核心写操作必须携带幂等键；修改必须携带 `expected_base_revision_id`。
 - Artifact 必须使用不可变对象路径并记录 SHA-256、来源 Workflow/Attempt、Runtime 版本和创建时间。
 - 上传的 Python/JavaScript generator 不能直接在宿主机执行；没有隔离 runner 时保持阻塞。
-- `third_party/cadskills` 是上游快照。更新必须同时修改 [`UPSTREAM.md`](../third_party/cadskills/UPSTREAM.md) 的版本/commit，并运行上游和本项目测试。
-- Fusion 模拟/窄替身测试不能写成真实 Fusion E2E 通过；人工矩阵见 [`fusion360-installation.md`](fusion360-installation.md)。
 
 ## 常见问题
 
@@ -270,6 +250,21 @@ python -m compileall -q backend/app/fusion360 fusion_addin/CADAgentFusionConnect
 
 先确认后端 `http://localhost:8000/health` 可访问。开发模式依赖 Vite 的 `/api`、`/ws` 代理；非同源部署应使用反向代理，不要把模型密钥放进前端环境变量。
 
-### Fusion 功能离线
+### FreeCAD 单零件改型与交付工单
 
-基础 Web CAD 不依赖 Fusion。Fusion 状态、安装和 `local_runtime` 诊断分别见 [`fusion360-limitations.md`](fusion360-limitations.md) 与 [`fusion360-installation.md`](fusion360-installation.md)。
+从工作台上传 FCStd、STEP 或 STP。导入成功后可在文档详情检查来源文件、长度单位和当前修订开放的驱动参数。FreeCAD 按 mm 量测，旧导入未记录的单位显示为未知。跨文件 FCStd 链接需要先在来源文档内联。STEP 导入为实体，混用或无法识别的长度单位会阻止导入。
+
+在特征属性填写目标参数，可增加“保持原值”和“指定联动值”。清单可选已记录的原生参数，以及有实体形状对象的 X/Y/Z Min、Max、Length，均来自保存后重开文档的 Shape 包围盒。原生长度按 mm、角度按度比较。数字比较使用内核数值精度，工艺公差应另行提供。变更审查显示对象、基线、目标、实测值和结果。未测或未达到目标的候选可拒绝或修正，接受与提交均经过服务端检查。
+
+在参数编辑器勾选“指定本次改型的交付清单”可以预先固定工单标识、CAD/PDF 文件名、必需格式和采购字段。AI 和 API 可以通过同一 `documents.operation` 的 `work_order` 字段提交。已提交修订及后续修订继承该清单。发布页会要求本次修订的采购字段来源、实际值及复核记录。必需 PDF 通过同一发布请求上传，当前模板限单个 2 MiB 文件。服务端绑定当前身份、修订及原生文件哈希，Worker 校验图纸字节，在沙箱读取未加密 PDF 的页树和页面尺寸后打包。更新部署时需按 runtime-lock.json 重建沙箱镜像。工程 BOM 保留原生数量，工单采购字段和人工图纸记录位于包内 `manifest.json` 的 `delivery`。尺寸一致性的证据由复核人填写。模型切换后需重新复核。下载或提交发布包后，下游接收结果单独登记。
+
+试点评测使用现有观察报告。启动 API 和 Worker 时设置 `CAD_EVALUATION_MODE=observe`。从 `backend` 目录运行以下命令，附带发布包时，用认证发布详情填写 release_id 和 engineering_bundle 的 SHA-256（release_sha256）。按时间顺序为每次工作流提供一个 `--evaluation`，包含拒绝的候选。对没有发布包的跳过或退回案例省略 `--release`。
+
+```bash
+python -m benchmark.work_order case.json --input input.FCStd \
+  --evaluation benchmark/reports/live/live_live-IMPORT_WORKFLOW.json \
+  --evaluation benchmark/reports/live/live_live-EDIT_WORKFLOW.json \
+  --release delivery.zip > result.json
+```
+
+`benchmark/work_order.py` 中的 `PilotCase` 定义案例字段。原始材料可保存于受控本地目录。记录原文件 SHA-256、源 CAD 版本、工作单、提交 SHA 及工作流顺序。人工计时以分钟记录，操作、审核、返工、交接互斥，覆盖失败尝试。缺少计时依据或同范围人工基线时，净节时返回 null。实际采用、付款凭据和二次使用由业务验收人补录。报告会核对原文件字节、实跑报告中的导入摘要、最终修订及发布包清单，并保留评测系统记录的机器耗时及成本状态。

@@ -41,6 +41,8 @@ _EDITABLE_PROPERTY_TYPES = {
     "App::PropertyIntegerConstraint": None,
 }
 _FEATURE_PARAMETER_PROPERTIES = {
+    "Part::Box": frozenset({"Length", "Width", "Height"}),
+    "Part::Cylinder": frozenset({"Radius", "Height"}),
     "PartDesign::Pad": frozenset({"Length"}),
     "PartDesign::Pocket": frozenset({"Length"}),
     "PartDesign::Hole": frozenset({"Diameter", "Depth", "HoleCutDiameter", "HoleCutDepth", "HoleCutCountersinkAngle"}),
@@ -68,6 +70,50 @@ def _property_value(value: Any) -> str | int | float | bool | None:
     if isinstance(name, str):
         return name
     return _bounded_text(value)
+
+
+def world_shape(obj, shape):
+    """Native Shape already includes the object's placement, including link transforms."""
+    parent = getattr(obj, "getParentGeoFeatureGroup", lambda: None)()
+    if parent is None or shape is None or shape.isNull():
+        return shape
+    placed = shape.copy()
+    placed.Placement = parent.getGlobalPlacement().multiply(shape.Placement)
+    return placed
+
+
+def final_solid_objects(document, *, export_scope=True):
+    objects = list(document.Objects)
+    ledger = next((obj for obj in objects if obj.Name == "CADAgentLedger"), None)
+    selected = set(getattr(ledger, "ExportObjects", ()))
+    if selected - {obj.Name for obj in objects}:
+        raise ValueError("declared final export object is missing")
+    body_members = {member.Name for obj in objects if obj.TypeId == "PartDesign::Body" for member in obj.Group}
+    operands = set()
+    for obj in objects:
+        if obj.TypeId in {"Part::Cut", "Part::Fuse", "Part::Common"}:
+            inputs = (obj.Base, obj.Tool)
+        elif obj.TypeId in {"Part::Fillet", "Part::Chamfer"}:
+            inputs = (obj.Base,)
+        elif obj.TypeId in {"Part::MultiFuse", "Part::MultiCommon"}:
+            inputs = obj.Shapes
+        elif obj.TypeId == "Part::Compound":
+            inputs = obj.Links
+        else:
+            continue
+        operands.update(item.Name for item in inputs if item is not None)
+    result = []
+    for obj in objects:
+        if obj.Name in body_members or obj.TypeId == "App::Part":
+            continue
+        if selected and export_scope and obj.Name not in selected:
+            continue
+        if obj.Name in operands and obj.Name not in selected:
+            continue
+        shape = getattr(obj, "Shape", None)
+        if shape is not None and not shape.isNull() and shape.Solids:
+            result.append(obj)
+    return result
 
 
 def _shape_state(shape: Any) -> dict[str, Any] | None:
@@ -149,6 +195,8 @@ def project_parameters(obj: Any) -> list[dict[str, Any]]:
     allowed = set(
         _FEATURE_PARAMETER_PROPERTIES.get(str(getattr(obj, "TypeId", "")), ())
     )
+    if obj.TypeId == "App::VarSet":
+        allowed.update(name for name in obj.PropertiesList if obj.getGroupOfProperty(name) == "Variables")
     if str(getattr(obj, "TypeId", "")) == "PartDesign::Hole":
         kind = str(getattr(obj, "HoleCutType", "None"))
         if kind not in {"Counterbore", "Countersink"} or not getattr(obj, "HoleCutCustomValues", False):
@@ -335,7 +383,7 @@ def project_object(obj: Any) -> dict[str, Any]:
     projected["structure"] = structure
     is_reference = type_id in REFERENCE_KINDS
     native_shape = getattr(obj, "Shape", None)
-    shape = None if is_reference else _shape_state(native_shape)
+    shape = None if is_reference else _shape_state(world_shape(obj, native_shape))
     if shape is not None:
         projected["shape"] = shape
     if native_shape is not None and not bool(getattr(native_shape, "isNull", lambda: True)()):
@@ -376,6 +424,11 @@ def project_document(document: Any) -> dict[str, Any]:
     if not ordered:
         ordered = list(getattr(document, "Objects", ()))
     objects = [project_object(obj) for obj in ordered]
+    finals = {obj.Name for obj in final_solid_objects(document)}
+    physical = {obj.Name for obj in final_solid_objects(document, export_scope=False)}
+    for item in objects:
+        item["release_component"] = item["name"] in finals
+        item["measurement_component"] = item["name"] in physical
     parameters = [
         parameter
         for obj in ordered

@@ -88,7 +88,41 @@ def main():
         raise AssertionError('excessive import precision was silently accepted')
     assert not (OUTPUT/'excessive.FCStd').exists()
     assert hashlib.sha256(large_path.read_bytes()).hexdigest() == large_hash
-    print('CAD_STEP_IMPORT_CONTRACT='+json.dumps({
+    simple = INPUT/'declared.step'
+    Part.makeBox(2,3,4).exportStep(str(simple))
+    step_text = simple.read_text()
+    import re
+    missing, replaced = re.subn(r'(GLOBAL_UNIT_ASSIGNED_CONTEXT\s*\(\()#\d+,',r'\1',step_text)
+    assert replaced == 1
+    bad = INPUT/'no-unit.step'; bad.write_text(missing)
+    try:
+        runner.run_task(task(bad.name,'missing_unit'))
+    except runner.FreeCADRunnerError as error:
+        assert error.code == 'native_import_unit_unknown', error
+    else:
+        raise AssertionError('missing STEP units accepted')
+    cm = INPUT/'declared-cm.step'; cm.write_text(step_text.replace('.MILLI.,.METRE.', '.CENTI.,.METRE.'))
+    measured = runner.run_task(task(cm.name,'centimetres'))
+    state = json.loads(Path(measured['files']['state']).read_text())
+    assert state['import_units'] == {'source_length_unit':'centimetre','model_length_unit':'mm'}
+    box = next(obj['shape'] for obj in state['objects'] if obj['name']=='ImportedBase')
+    assert abs(box['bounds_mm']['max'][0]-20) < 1e-6 and not state['parameters']
+    referenced = App.newDocument('Referenced')
+    target = referenced.addObject('Part::Box','ExternalBox')
+    referenced.recompute(); referenced.saveAs(str(INPUT/'external.FCStd'))
+    owner = App.newDocument('Dependent')
+    owner.saveAs(str(INPUT/'dependent.FCStd'))
+    link = owner.addObject('App::Link','RequiredReference'); link.LinkedObject=target
+    owner.recompute(); owner.save()
+    App.closeDocument(owner.Name); App.closeDocument(referenced.Name)
+    external = task('dependent.FCStd','external_ref'); external['params']['import_format']='fcstd'
+    try:
+        runner.run_task(external)
+    except runner.FreeCADRunnerError as error:
+        assert error.code == 'native_import_external_reference', error
+    else:
+        raise AssertionError('external reference silently accepted')
+    print('CAD_STEP_IMPORT_CONTRACT='+json.dumps({'missing_units_blocked':True,'cm_normalized_to_mm':True,'external_reference_blocked':True,
         'real_step_transfer_defect': True, 'source_unchanged': True,
         'strict_fcstd_reopen': True, 'step_reimport': True,
         'ordinary_model_validation_preserved': True, 'excessive_precision_rejected': True,

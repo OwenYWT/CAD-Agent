@@ -24,6 +24,6 @@ export function applyDocumentEvent(current: CloudDocument, event: DocumentEvent)
   return { ...current, features: [...features.values()], roots: delta.roots,
     head_revision_id: delta.revision_id, revision_id: delta.revision_id,
     state_version: delta.state_version, event_sequence: event.sequence,
-    mesh: delta.mesh, fcstd: delta.fcstd, state: delta.state,
+    work_order: delta.work_order, import_source: delta.import_source, mesh: delta.mesh, fcstd: delta.fcstd, state: delta.state,
     modeling_backend: delta.modeling_backend, parameter_state_sha256: delta.parameter_state_sha256 };
 }

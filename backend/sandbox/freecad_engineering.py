@@ -16,8 +16,10 @@ import subprocess
 import zipfile
 
 import FreeCAD as App
+import Part
 
 from freecad_scene import component_shapes
+from freecad_state_projector import world_shape
 
 GMSH = '/opt/freecad/usr/bin/gmsh'
 CCX = '/opt/freecad/usr/bin/ccx'
@@ -94,7 +96,36 @@ def _boundary_faces(elements):
     return [face for key,face in faces.items() if counts[key]==1]
 
 
-def _face_selection(nodes, faces, selector, bounds):
+def _face_selection(nodes, faces, selector, bounds, shape):
+    if 'points_mm' in selector:
+        points = selector['points_mm']
+        if not isinstance(points, (list, tuple)) or not 1 <= len(points) <= 64:
+            raise EngineeringError('engineering_boundary_invalid', '需要为每个安装面提供面内点')
+        tolerance = max(1e-7, shape.getTolerance(1))
+        selected = set()
+        surface_nodes = {node for element in faces for node in element}
+        resolved = set()
+        for point in points:
+            if len(point) != 3 or not all(math.isfinite(v) for v in point):
+                raise EngineeringError('engineering_boundary_invalid', '面内点需要有限的 XYZ 毫米坐标')
+            vertex = Part.Vertex(App.Vector(*point))
+            matches = [(i, face) for i, face in enumerate(shape.Faces)
+                       if face.distToShape(vertex)[0] <= tolerance]
+            if len(matches) != 1:
+                raise EngineeringError('engineering_boundary_ambiguous', '面内点未唯一命中实体表面，请避开棱边并核对坐标')
+            index, face = matches[0]
+            if index in resolved:
+                continue
+            box = face.BoundBox
+            box.enlarge(tolerance)
+            on_face = {n for n in surface_nodes if box.isInside(App.Vector(*nodes[n]))
+                       and face.distToShape(Part.Vertex(App.Vector(*nodes[n])))[0] <= tolerance}
+            elements = {element for element in faces if all(node in on_face for node in element)}
+            if not elements:
+                raise EngineeringError('engineering_boundary_missing', '指定安装面上未找到二次边界单元')
+            resolved.add(index)
+            selected.update(elements)
+        return [element for element in faces if element in selected]
     if set(selector)!={'axis','side'} or selector['axis'] not in {'x','y','z'} or selector['side'] not in {'min','max'}:
         raise EngineeringError('engineering_boundary_invalid','边界必须指定 X/Y/Z 轴及最小/最大平面')
     axis = 'xyz'.index(selector['axis']);coordinate = bounds[axis+(3 if selector['side']=='max' else 0)]
@@ -154,15 +185,17 @@ def linear_static(shape, params, directory):
     (directory/'mesh.geo').write_text('SetFactory("OpenCASCADE");\nGeometry.OCCTargetUnit="MM";\nMerge "component.step";\n'
         'Physical Volume("Solid") = Volume{:};\n'
         f'Mesh.MeshSizeMin={mesh_size:.12g};\nMesh.MeshSizeMax={mesh_size:.12g};\n'
-        'Mesh.ElementOrder=2;\nMesh.SecondOrderLinear=0;\nMesh.SaveGroupsOfNodes=1;\n')
+        'Mesh.ElementOrder=2;\nMesh.SecondOrderLinear=0;\nMesh.HighOrderOptimize=1;\nMesh.SaveGroupsOfNodes=1;\n')
     _run([GMSH,'mesh.geo','-3','-format','inp','-o','mesh.inp','-nt','1','-v','2'],directory,'gmsh.log')
     nodes,elements=_mesh_input(directory/'mesh.inp')
     mesh_bounds=[fn(p[i] for p in nodes.values()) for fn in (min,max) for i in range(3)]
     if max(abs(a-b) for a,b in zip(bounds,mesh_bounds))>max(1e-5,mesh_size*0.2):
         raise EngineeringError('engineering_mesh_units','网格与原生模型的毫米尺寸不一致')
     faces=_boundary_faces(elements)
-    fixed=_face_selection(nodes,faces,params['fixed_face'],bounds)
-    loaded=_face_selection(nodes,faces,params['loaded_face'],bounds)
+    fixed=_face_selection(nodes,faces,params['fixed_face'],bounds,shape)
+    loaded=_face_selection(nodes,faces,params['loaded_face'],bounds,shape)
+    if set(fixed).intersection(loaded):
+        raise EngineeringError('engineering_boundary_invalid', '固定区域与加载区域选中了同一张面')
     supports=sorted({n for f in fixed for n in f});weights=defaultdict(float)
     for face in loaded:
         area=_area([nodes[n] for n in face[:3]])
@@ -230,7 +263,7 @@ def run_engineering(task, input_root, output_root):
     if params.get('kind')=='native_measure':
         mode=params.get('measurement');selectors=params.get('selectors')
         counts={'volume':0,'solid_count':0,'face_distance':2,'circle_diameter':1,
-            'component_clearance':0,'intersection_volume':0}
+            'component_clearance':0,'intersection_volume':0,'axial_sweep_intersection':0}
         if mode not in counts or not isinstance(selectors,(list,tuple)) or len(selectors)!=counts[mode]:
             raise EngineeringError('measurement_selection_invalid','测量方式与子元素数量不一致')
         revision=params.get('expected_revision_id')
@@ -243,7 +276,7 @@ def run_engineering(task, input_root, output_root):
         if selectors and selectors[0].get('object_name')!=name:
             raise EngineeringError('measurement_selection_invalid','第一个测量子元素必须属于当前对象')
         other=params.get('other_component_name')
-        if (mode in {'component_clearance','intersection_volume'})!=(other is not None) or other==name:
+        if (mode in {'component_clearance','intersection_volume','axial_sweep_intersection'})!=(other is not None) or other==name:
             raise EngineeringError('measurement_selection_invalid','部件间检查需要两个不同的有效对象')
     base_name=task['inputs'].get('base')
     if not isinstance(base_name,str) or Path(base_name).name!=base_name:
@@ -270,27 +303,42 @@ def run_engineering(task, input_root, output_root):
                 element = target.getSubObject(result['subelement_name'])
                 if element is None:
                     raise EngineeringError('measurement_topology_unavailable', '原生子元素无法读取')
-                element = element.copy()
-                from freecad_scene import _parent_placement
-                element.Placement = _parent_placement(document, target).multiply(element.Placement)
-                elements.append(element)
+                elements.append(world_shape(target, element))
             mode = params['measurement']
-            if mode in {'component_clearance','intersection_volume'}:
-                shapes={component.Name:shape for component,shape in component_shapes(document)}
+            if mode in {'component_clearance','intersection_volume','axial_sweep_intersection'}:
+                shapes={component.Name:shape for component,shape in component_shapes(document, export_scope=False)}
                 first,second=shapes.get(name),shapes.get(params['other_component_name'])
                 if first is None or second is None or not first.isValid() or not second.isValid():
                     raise EngineeringError('measurement_component_invalid','部件间检查只接受两个最终有效实体或实例')
-                value=first.distToShape(second)[0] if mode=='component_clearance' else first.common(second).Volume
+                if mode == 'axial_sweep_intersection':
+                    travel = _number(params.get('travel_mm'), 'travel_mm', minimum=1e-9, maximum=10000)
+                    tool = obj.getLinkedObject(True) if obj.TypeId == 'App::Link' else obj
+                    if tool.TypeId != 'Part::Cylinder' or abs(tool.Angle.Value - 360) > 1e-8:
+                        raise EngineeringError('measurement_tool_invalid', '请选择表示刀柄或旋转工具外包络的完整原生圆柱')
+                    axis = first.Placement.Rotation.multVec(App.Vector(0, 0, 1))
+                    base = first.Placement.Base
+                    radius, length = tool.Radius.Value, tool.Height.Value
+                    original = Part.makeCylinder(radius, length, base, axis)
+                    if first.cut(original).Volume > 1e-7 or original.cut(first).Volume > 1e-7:
+                        raise EngineeringError('measurement_tool_invalid', '圆柱包络与实例几何不一致')
+                    envelope = Part.makeCylinder(radius, length + travel, base, axis)
+                    value = envelope.common(second).Volume
+                else:
+                    value = first.distToShape(second)[0] if mode == 'component_clearance' else first.common(second).Volume
             else:
                 value = obj.Shape.Volume if mode == 'volume' else len(obj.Shape.Solids) if mode == 'solid_count' else elements[0].distToShape(elements[1])[0] if mode == 'face_distance' else 2 * elements[0].Curve.Radius
             if not math.isfinite(value) or value<0:
                 raise EngineeringError('measurement_invalid','原生测量没有返回有效数值')
             report = {'schema_version': 'cad-native-measurement.v1', 'kind': 'native_measure',
-                'measurement': mode, 'value': value, 'unit': 'mm3' if mode in {'volume','intersection_volume'} else 'count' if mode == 'solid_count' else 'mm',
+                'measurement': mode, 'value': value, 'unit': 'mm3' if mode in {'volume','intersection_volume','axial_sweep_intersection'} else 'count' if mode == 'solid_count' else 'mm',
                 'component_name':name,'other_component_name':params.get('other_component_name'),
                 'source_revision_id':params['expected_revision_id'],
                 'selectors': params['selectors'], 'resolved': resolved, 'status': 'measured',
                 'method': 'OpenCASCADE B-rep geometry', 'scope': '所选修订中的原生对象；圆边直径不代表已验证为孔。'}
+            if mode == 'axial_sweep_intersection':
+                report.update(travel_mm=travel, axis_world=list(axis), tool_radius_mm=radius,
+                              method='OpenCASCADE continuous axial cylinder sweep and solid intersection',
+                              scope='指定圆柱工具包络沿自身正轴直线移动，覆盖整个行程与绕轴旋转。')
             data = {'schema_version': 'cad-native-measurement.v1', 'measurement': report}
         elif selected is None or len(selected.Solids)!=1 or not selected.isValid():
             raise EngineeringError('engineering_component_invalid','当前工程计算需要一个有效的单实体部件')

@@ -29,10 +29,10 @@ Use for most backend code changes when local dependencies are present:
 
 ```text
 cd backend
-python -m pytest -m "not docker and not llm and not fusion_e2e" -q
+python -m pytest -m "not docker and not llm" -q
 ```
 
-Run focused tests first. Important groups include auth, requirement/brief, task/retry/recovery, durable planner/validation, FreeCAD contracts/state/operations, document diff, engineering contracts, capability runtime, tools, Onshape contracts, and deployment contracts.
+Run focused tests first. Important groups include auth, requirement/brief, task/retry/recovery, durable planner/validation, FreeCAD contracts/state/operations, document diff, engineering contracts, engine readiness and deployment contracts.
 
 ## Persistence and service integration
 
@@ -54,9 +54,8 @@ Use only when the corresponding runtime and isolated environment are available:
 - Durable browser and deployment: `backend/tests/e2e/cloud_*.py`, `backend/tests/e2e/task_state_*.py`, `backend/tests/e2e/continuation_recovery_browser.py`.
 - FEA/CAM: `backend/tests/e2e/freecad_fea_acceptance.py`, `backend/tests/e2e/freecad_cam_acceptance.py`, `backend/tests/e2e/cloud_engineering_*.py`, `backend/tests/e2e/cloud_cam_browser.py`.
 - Release and Bridge: `backend/tests/e2e/freecad_release_acceptance.py`, `backend/tests/e2e/cloud_release_*.py`, `backend/tests/e2e/cloud_bridge_*.py`.
-- Fusion: `backend/tests/fusion360/` for contracts and adapters; `fusion_e2e` requires an explicitly configured live Fusion fixture.
 
-Read `backend/tests/e2e/README.md`, `docs/development.md`, `docs/fusion360-installation.md`, and the relevant dated QA report before declaring REAL_ACCEPTANCE.
+Read `backend/tests/e2e/README.md`, `docs/development.md`, and the relevant dated QA report before declaring REAL_ACCEPTANCE.
 
 ## Evidence classification
 

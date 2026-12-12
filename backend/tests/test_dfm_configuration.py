@@ -27,7 +27,13 @@ def test_hole_diameter_retains_its_actual_length_unit():
     rule = DFMRule(id="custom-diameter", process="CNC", category="hole",
                    check_type="geometric", threshold_min=1, unit="mm")
     step = StepAnalysisResult(derived_metrics=StepDerivedMetrics(min_hole_diameter=12))
-    assert DFMRuleEngine()._get_actual_value(rule, DFMGeometryResult(), step) == 12
+    engine = DFMRuleEngine()
+    assert engine._get_actual_value(rule, DFMGeometryResult(), step) == 12
+    depth_ratio = DFMRule(id="cnc_max_depth_ratio", process="CNC", category="hole",
+                          check_type="geometric", threshold_max=10, unit="ratio")
+    assert engine._get_actual_value(depth_ratio, DFMGeometryResult(), step) is None
+    step.derived_metrics.max_hole_depth_ratio = 9 / 12
+    assert engine._get_actual_value(depth_ratio, DFMGeometryResult(), step) == 0.75
 
 
 def test_configuration_hash_covers_disabled_state_thresholds_and_ownership():
@@ -86,3 +92,20 @@ def test_queued_legacy_check_dispatch_keeps_its_original_serialized_identity():
         'source_revision_id', 'tenant_id', 'project_id', 'principal_id')}
     old.update(code='', description='', process=None, material=None, timeout_seconds=120)
     assert McadCheckRequest.model_validate(old).temporal_payload() == old
+
+
+@pytest.mark.asyncio
+async def test_interactive_cnc_check_freezes_the_declared_cutter_without_relaxing_shop_rules(monkeypatch):
+    from app.dfm.configuration import capture_configuration
+    from app.dfm import postgres_store
+    rule = DFMRule(id='cnc_min_fillet', process='CNC', category='fillet', check_type='geometric', threshold_min=2, unit='mm')
+
+    async def configured(*args, **kwargs):
+        return [rule]
+
+    monkeypatch.setattr(postgres_store, 'configured_rules', configured)
+    owner = dict(tenant_id=uuid4(), principal_id=uuid4(), process='CNC')
+    for diameter, expected in [(6, 3), (2, 2)]:
+        snapshot = await capture_configuration(None, **owner, min_end_mill_diameter_mm=diameter)
+        assert configuration_rules(snapshot, **owner)[0].threshold_min == expected
+    assert rule.threshold_min == 2

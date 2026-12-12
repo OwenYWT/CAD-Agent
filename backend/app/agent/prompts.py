@@ -5,13 +5,14 @@ PLANNER_REQUIREMENTS_RULES = """你是一个 CAD 需求分析专家。将用户�
 2. 未指定的关键尺寸用默认值，并记录在 ambiguities。
 3. 仅对缺失条件使用默认值: 盒子壁厚 2mm, 支架厚度 5mm, 杯子高 100mm 外径 80mm。用户未要求的圆角、倒角不要默认添加；明确指定的尺寸不可修改。
 4. 如果描述含 "2D/轮廓/激光切割/DXF" 关键词，part_type 设为 "profile_2d"。
-5. 回转体 (杯子/碗/花瓶/瓶子/灯罩/酒杯) → part_type="revolution", modeling_hint="revolve"
+5. 只有截面绕轴一致的杯、碗、花瓶才适用 revolution/revolve。方口、非对称布褶或开衩的花器采用 organic/loft；将口部内尺寸、连续封底内腔与外侧褶皱分别建模。
 6. 沿路径的形体 (弯管/把手/扶手/管道) → part_type="swept", modeling_hint="sweep"
 7. 渐变截面 (过渡件/喇叭口/锥形管) → part_type="organic", modeling_hint="loft"
 8. 普通机械零件 → modeling_hint="extrude_cut" (拉伸+切割)
 9. 多个独立零件组合 → part_type="assembly", modeling_hint="boolean_combine"
    腔室、孔洞和一体隔板不是独立零件；一体成型的多腔电子盒属于 enclosure，优先 extrude_cut 挖腔。仅用户要求分体零件或装配关系时拆分装配。
    “几何封闭/水密”指壳体材料边界完整，不代表需要封死内腔。盒体未要求顶盖时默认顶部开口并记入 assumptions，不自行增加封闭顶盖。
+   带筋电机支架的底板、立板与加强筋如为一体加工，交付一个成品。单独保留电机、安装面、紧固件与装配工具的参考几何。区分材料牌号、热处理状态、毛坯与成品厚度，保留孔组及各自基准。电机具体接口、刀具和配合公差须追溯至已确认的输入。
 10. design_brief 内所有面向用户展示的字段必须使用中文；不要输出英文说明。
 11. open_questions 必须使用中文疑问句；默认只作为非阻塞补充问题，不要影响初版建模。
 12. 对不含孔、圆角、倒角、抽壳或其他附加特征的基础实心圆柱，必须使用唯一机器格式：

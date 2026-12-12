@@ -2,7 +2,7 @@ import { cancelEngineeringTask } from "../../services/clients/tasks";
 import { downloadEngineeringArtifact } from "../../services/clients/downloads";
 import { lazy, Suspense, useEffect, useState } from 'react';
 import type { CloudDocument } from '../../types/document';
-import type { BoundaryPlane, EngineeringTaskSummary, EngineeringResult, EngineeringField, LinearStaticTask, CamToolpath } from '../../types/engineeringTask';
+import type { BoundaryPlane, EngineeringBoundary, EngineeringTaskSummary, EngineeringResult, EngineeringField, LinearStaticTask, CamToolpath } from '../../types/engineeringTask';
 import { listEngineeringTasks, submitEngineeringTask, readEngineeringResult, readEngineeringField, readCamToolpath } from '../../services/clients/engineering';
 import ContourMillingForm from './ContourMillingForm';
 import { engineeringSourceLabel } from '../../adapters/documentView';
@@ -14,11 +14,33 @@ const active = (status: string) => ['pending','planning','running','cancelling']
 const statuses: Record<string,string> = {pending:'排队中',planning:'准备计算',running:'正在计算',cancelling:'正在取消',cancelled:'已取消',failed:'计算失败',timed_out:'计算超时',succeeded:'计算完成'};
 const inputClass = 'ww-field ww-engineering-field mt-1 w-full';
 
-function Plane({label,value,onChange}: {label:string; value:BoundaryPlane; onChange:(v:BoundaryPlane)=>void}) {
-  return <label className="block type-caption">{label}<select className={inputClass} aria-label={label} value={`${value.axis}:${value.side}`}
-    onChange={e=>{const [axis,side]=e.target.value.split(':');onChange({axis:axis as BoundaryPlane['axis'],side:side as BoundaryPlane['side']});}}>
-    {(['x','y','z'] as const).flatMap(axis=>(['min','max'] as const).map(side=><option key={axis+side} value={`${axis}:${side}`}>{axis.toUpperCase()} {side==='min' ? '最小' : '最大'}平面</option>))}
-  </select></label>;
+function boundaryLabel(boundary: EngineeringBoundary) {
+  return "points_mm" in boundary ? boundary.points_mm.map(p=>`(${p.join(", ")}) mm`).join("、") : `${boundary.axis}/${boundary.side}`;
+}
+
+function Boundary({label,value,onChange}: {label:string; value:EngineeringBoundary | null; onChange:(v:EngineeringBoundary | null)=>void}) {
+  const [coordinates,setCoordinates] = useState("");
+  const byPoint = !value || "points_mm" in value;
+  const changePoints = (text: string) => {
+    setCoordinates(text);
+    const points: [number,number,number][] = [];
+    for (const row of text.trim().split(/\n/)) {
+      const xyz = row.trim().split(/[\s,，]+/).map(text => text ? Number(text) : NaN);
+      if (xyz.length !== 3 || !xyz.every(Number.isFinite)) {onChange(null);return;}
+      points.push([xyz[0], xyz[1], xyz[2]]);
+    }
+    onChange({points_mm:points});
+  };
+  return <div><label className="block type-caption">{label}<select className={inputClass} aria-label={label}
+    value={byPoint ? "points" : `${value.axis}:${value.side}`} onChange={e=>{
+      if (e.target.value === "points") {changePoints(coordinates);return;}
+      const [axis,side]=e.target.value.split(":");
+      onChange({axis:axis as BoundaryPlane["axis"],side:side as BoundaryPlane["side"]});
+    }}>
+    {(["x","y","z"] as const).flatMap(axis=>(["min","max"] as const).map(side=><option key={axis+side} value={`${axis}:${side}`}>{axis.toUpperCase()} {side==="min" ? "最小" : "最大"}平面</option>))}
+    <option value="points">按面内点选取安装面</option>
+  </select></label>{byPoint && <label className="block type-caption">{label}内点（世界坐标，每行 X Y Z，mm）<textarea
+    aria-label={label+"内点"} className={inputClass} value={coordinates} onChange={e=>changePoints(e.target.value)}/></label>}</div>;
 }
 
 function Result({documentId,taskId,viewedRevision,headRevision,canExport}: {documentId:string;taskId:string;viewedRevision:string;headRevision:string;canExport:boolean}) {
@@ -64,7 +86,7 @@ function Result({documentId,taskId,viewedRevision,headRevision,canExport}: {docu
     <p className="type-caption">{report.scope}</p>
     <details className="my-2 type-caption"><summary className="cursor-pointer">计算输入与边界条件</summary>
       <p>{report.material.name} · E {report.material.young_modulus_mpa} MPa · ν {report.material.poisson_ratio}</p>
-      <p>网格尺寸 {report.mesh_size_mm} mm；固定 {report.fixed_face.axis}/{report.fixed_face.side}，加载 {report.loaded_face.axis}/{report.loaded_face.side}。</p>
+      <p>网格尺寸 {report.mesh_size_mm} mm；固定 {boundaryLabel(report.fixed_face)}，加载 {boundaryLabel(report.loaded_face)}。</p>
       <p>载荷 [{report.force_n.join(', ')}] N；反力 [{report.reaction_n.map(v=>v.toPrecision(5)).join(', ')}] N。</p>
     </details>
     {canExport ? <button className="workspace-button" type="button" onClick={()=>download('engineering_bundle')}>下载求解证据</button> : null}
@@ -82,7 +104,7 @@ export default function EngineeringTasks({document, initiallyOpen = false, onTas
   const [component,setComponent]=useState(components[0]?.kernel_name || '');
   const [material,setMaterial]=useState(''),[elastic,setElastic]=useState(''),[poisson,setPoisson]=useState(''),[mesh,setMesh]=useState('');
   const [force,setForce]=useState(['0','0','']);
-  const [fixed,setFixed]=useState<BoundaryPlane>({axis:'z',side:'min'}),[loaded,setLoaded]=useState<BoundaryPlane>({axis:'z',side:'max'});
+  const [fixed,setFixed]=useState<EngineeringBoundary | null>({axis:'z',side:'min'}),[loaded,setLoaded]=useState<EngineeringBoundary | null>({axis:'z',side:'max'});
   const [tasks,setTasks]=useState<EngineeringTaskSummary[]>([]),[selected,setSelected]=useState(''),[pending,setPending]=useState(false),[error,setError]=useState('');
   const [reload,setReload]=useState(0),[requestKey,setRequestKey]=useState(()=>crypto.randomUUID());
   const [base,setBase]=useState(document);
@@ -101,9 +123,10 @@ export default function EngineeringTasks({document, initiallyOpen = false, onTas
     void poll();return ()=>{controller.abort();clearTimeout(timer);};
   },[document.document_id,document.head_revision_id,reload,onTasksChange]);
   const valid=material.trim() && [elastic,poisson,mesh,...force].every(s=>s.trim() && Number.isFinite(Number(s))) && Number(elastic)>0 && Number(mesh)>0
-    && Number(poisson)>=-0.99 && Number(poisson)<=0.499 && force.some(s=>Number(s)!==0) && (fixed.axis!==loaded.axis || fixed.side!==loaded.side)
+    && Number(poisson)>=-0.99 && Number(poisson)<=0.499 && force.some(s=>Number(s)!==0) && fixed && loaded && JSON.stringify(fixed)!==JSON.stringify(loaded)
     && components.some(f=>f.kernel_name===component);
   const submit=async()=>{
+    if (!fixed || !loaded) return;
     setPending(true);setError('');
     try {
       const task:LinearStaticTask={kind:'linear_static',component_name:component,mesh_size_mm:Number(mesh),fixed_face:fixed,loaded_face:loaded,
@@ -125,7 +148,7 @@ export default function EngineeringTasks({document, initiallyOpen = false, onTas
         <label className="block type-caption">材料名称<input aria-label="有限元材料名称" className={inputClass} value={material} maxLength={120} onChange={e=>setMaterial(e.target.value)} /></label>
         {([['弹性模量 / MPa',elastic,setElastic],['泊松比',poisson,setPoisson],['网格尺寸 / mm',mesh,setMesh]] as const).map(([label,value,set])=><label className="block type-caption" key={label}>{label}
           <input aria-label={label} className={inputClass} type="number" step="any" value={value} onChange={e=>set(e.target.value)} /></label>)}
-        <div className="grid grid-cols-2 gap-2"><Plane label="固定面" value={fixed} onChange={setFixed}/><Plane label="加载面" value={loaded} onChange={setLoaded}/></div>
+        <div className="grid grid-cols-2 gap-2"><Boundary label="固定面" value={fixed} onChange={setFixed}/><Boundary label="加载面" value={loaded} onChange={setLoaded}/></div>
         <div className="grid grid-cols-3 gap-2">{['X','Y','Z'].map((axis,index)=><label className="block type-caption" key={axis}>载荷 {axis} / N<input aria-label={`载荷 ${axis} / N`} className={inputClass} type="number" step="any" value={force[index]}
           onChange={e=>setForce(v=>v.map((n,i)=>i===index ? e.target.value : n))}/></label>)}</div>
         {stale ? <p className="type-caption">模型已更新。<button type="button" className="underline" onClick={()=>{setBase(document);setRequestKey(crypto.randomUUID());}}>使用当前修订重新确认输入</button></p> : null}

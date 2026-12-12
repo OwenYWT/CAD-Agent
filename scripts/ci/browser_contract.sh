@@ -106,3 +106,21 @@ python tests/e2e/acceptance_rule_contract.py
 python tests/e2e/acceptance_followup_browser.py
 export CAD_DRAFT_RECONCILIATION_REPORT="$report_root/draft-reconciliation"
 python tests/e2e/dfm_draft_reconciliation_browser.py
+
+export CAD_PILOT_DIR="$report_root/work-order"
+mkdir -p "$CAD_PILOT_DIR"
+chmod 777 "$CAD_PILOT_DIR"
+work_order_kernel() {
+  "${SANDBOX_COMMAND:-docker}" run --rm --network none --read-only \
+    --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,mode=1777,size=1g \
+    -e PILOT_VERIFY="$1" -v "$CAD_PILOT_DIR:/pilot:rw" -v "$root/backend/tests/e2e:/tests:ro" \
+    --entrypoint /opt/freecad/bin/FreeCADCmd "$SANDBOX_IMAGE" \
+    -c "exec(compile(open('/tests/work_order_plate_kernel.py').read(), '/tests/work_order_plate_kernel.py', 'exec'))" \
+    > "$CAD_PILOT_DIR/$2.log" 2>&1
+  grep -F "$3=" "$CAD_PILOT_DIR/$2.log"
+  if grep -Fq 'Traceback (most recent call last)' "$CAD_PILOT_DIR/$2.log"; then return 1; fi
+}
+work_order_kernel '' source PILOT_SOURCE
+python tests/e2e/work_order_acceptance.py | tee "$CAD_PILOT_DIR/http.log"
+work_order_kernel 1 roundtrip PILOT_ROUNDTRIP
+python tests/e2e/work_order_browser.py | tee "$CAD_PILOT_DIR/browser.log"

@@ -1,6 +1,6 @@
 """User supplied design basis, never a claim of verified physical fit."""
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator, model_serializer
 
 
 class RequirementBasisV1(BaseModel):
@@ -13,7 +13,17 @@ class RequirementBasisV1(BaseModel):
     source_reference: str = Field(default='', max_length=500)
     dimensions: str = Field(default='', max_length=1500)
     fit_notes: str = Field(default='', max_length=1000)
+    preserve: str = Field(default='', max_length=1000)
+    expected_linkage: str = Field(default='', max_length=1000)
     concept_acknowledged: bool = False
+
+    @model_serializer(mode='wrap')
+    def serialize_basis(self, handler):
+        result = handler(self)
+        for field in ('preserve', 'expected_linkage'):
+            if not getattr(self, field):
+                result.pop(field, None)
+        return result
 
     @model_validator(mode='after')
     def explicit_missing_basis(self):
@@ -33,6 +43,8 @@ class RequirementBasisV1(BaseModel):
             f'用户明确尺寸：{self.dimensions or "未提供，不得凭机型名称声称尺寸可靠"}',
             *([f'开孔与装配依据：{self.fit_notes or "未提供"}']
               if self.fit_notes or self.design_scope == 'physical_fit' else []),
+            *([f'禁止变化：{self.preserve}'] if self.preserve else []),
+            *([f'预期联动：{self.expected_linkage}'] if self.expected_linkage else []),
             '不得擅自替换用户明确尺寸；冲突必须请求确认。',
             ('适配未验证。缺少依据的几何只能作为概念外形，不得声称适配、配合或制造条件已验证。'
              if self.design_scope == 'physical_fit' else

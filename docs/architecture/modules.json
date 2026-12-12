@@ -142,6 +142,7 @@
         "app.freecad.constraint_patch",
         "app.freecad.profile_replan",
         "app.freecad.repair_validation",
+        "app.freecad.modification_checks",
         "app.freecad.repair_capabilities"
       ],
       "allowed_dependencies": [
@@ -249,22 +250,6 @@
         "M08"
       ]
     },
-    "M10": {
-      "owner": "connectors",
-      "public": [
-        "app.fusion360",
-        "app.onshape",
-        "app.tools",
-        "frontend/src/services/clients/onshape",
-        "frontend/src/services/clients/capabilities"
-      ],
-      "allowed_dependencies": [
-        "P00",
-        "P01",
-        "M03",
-        "M04"
-      ]
-    },
     "M11": {
       "owner": "observability",
       "writes": [
@@ -318,7 +303,7 @@
         "app.model_job_context",
         "app",
         "app.dfm.configuration",
-        "app.services.capability_actions",
+        "app.parts_library",
         "app.temporal_client",
         "app.principal_context",
         "app.sandbox.code_analyzer"
@@ -345,7 +330,6 @@
         "M07",
         "M08",
         "M09",
-        "M10",
         "M11",
         "P00",
         "P01",
@@ -372,7 +356,6 @@
         "M07",
         "M08",
         "M09",
-        "M10",
         "M12"
       ]
     },
@@ -390,8 +373,7 @@
         "M06",
         "M07",
         "M08",
-        "M09",
-        "M10"
+        "M09"
       ]
     },
     "M12": {
@@ -583,12 +565,9 @@
     "backend/app/agent/state_machine.py": "M05",
     "backend/app/agent/step_runner.py": "M05",
     "backend/app/api/__init__.py": "P03",
-    "backend/app/api/agent_tools.py": "P03",
     "backend/app/api/analyze.py": "P03",
     "backend/app/api/auth.py": "P03",
     "backend/app/api/batch.py": "P03",
-    "backend/app/api/capabilities.py": "P03",
-    "backend/app/api/capability_actions.py": "P03",
     "backend/app/api/changes.py": "P03",
     "backend/app/api/dfm_rules.py": "P03",
     "backend/app/api/documents.py": "P03",
@@ -601,16 +580,10 @@
     "backend/app/api/knowledge.py": "P03",
     "backend/app/api/local_bridge.py": "P03",
     "backend/app/api/login.py": "P03",
-    "backend/app/api/onshape.py": "P03",
     "backend/app/api/parts.py": "P03",
     "backend/app/api/revisions.py": "P03",
     "backend/app/api/tasks.py": "P03",
     "backend/app/api/websocket.py": "P03",
-    "backend/app/capabilities/__init__.py": "P01",
-    "backend/app/capabilities/artifacts.py": "P01",
-    "backend/app/capabilities/models.py": "P01",
-    "backend/app/capabilities/registry.py": "P01",
-    "backend/app/capabilities/runtime.py": "P01",
     "backend/app/config.py": "P01",
     "backend/app/contracts/__init__.py": "P00",
     "backend/app/contracts/acceptance.py": "P00",
@@ -646,11 +619,9 @@
     "backend/app/execution/__init__.py": "M03",
     "backend/app/execution/backend.py": "M03",
     "backend/app/execution/canonical.py": "M03",
-    "backend/app/execution/capability_adapter.py": "M03",
     "backend/app/execution/compat_executor.py": "M03",
     "backend/app/execution/composition.py": "M03",
     "backend/app/execution/contracts.py": "M03",
-    "backend/app/execution/host_process.py": "M03",
     "backend/app/execution/model_fence.py": "M03",
     "backend/app/execution/podman_backend.py": "M03",
     "backend/app/freecad/__init__.py": "M04",
@@ -674,29 +645,12 @@
     "backend/app/freecad/semantic_state.py": "M04",
     "backend/app/freecad/sketch_diagnostics.py": "M04",
     "backend/app/freecad/sketch_relations.py": "M04",
+    "backend/app/freecad/modification_checks.py": "M04",
     "backend/app/freecad/state_contract.py": "M04",
     "backend/app/freecad/state_projector.py": "M04",
     "backend/app/freecad/topology.py": "M04",
     "backend/app/freecad/native_references.py": "M04",
     "backend/app/contracts/native_references.py": "P00",
-    "backend/app/fusion360/__init__.py": "M10",
-    "backend/app/fusion360/adapter.py": "M10",
-    "backend/app/fusion360/agent_api.py": "M10",
-    "backend/app/fusion360/agent_contract.py": "M10",
-    "backend/app/fusion360/agent_planner.py": "M10",
-    "backend/app/fusion360/agent_store.py": "M10",
-    "backend/app/fusion360/api.py": "M10",
-    "backend/app/fusion360/artifacts.py": "M10",
-    "backend/app/fusion360/cloud.py": "M10",
-    "backend/app/fusion360/contract.py": "M10",
-    "backend/app/fusion360/errors.py": "M10",
-    "backend/app/fusion360/policy.py": "M10",
-    "backend/app/fusion360/postgres_agent_store.py": "M10",
-    "backend/app/fusion360/postgres_token_store.py": "M10",
-    "backend/app/fusion360/runtime_app.py": "M10",
-    "backend/app/fusion360/runtime_service.py": "M10",
-    "backend/app/fusion360/runtime_store.py": "M10",
-    "backend/app/fusion360/token_store.py": "M10",
     "backend/app/geometry_ir/__init__.py": "P01",
     "backend/app/geometry_ir/contracts.py": "P00",
     "backend/app/geometry_ir/identity.py": "P01",
@@ -704,9 +658,6 @@
     "backend/app/integrations/__init__.py": "P01",
     "backend/app/integrations/bridge_contracts.py": "P01",
     "backend/app/integrations/local_bridge_client.py": "P01",
-    "backend/app/integrations/onshape/__init__.py": "M10",
-    "backend/app/integrations/onshape/client.py": "M10",
-    "backend/app/integrations/onshape/service.py": "M10",
     "backend/app/llm.py": "M03",
     "backend/app/llm_composition.py": "P02",
     "backend/app/logging_context.py": "P01",
@@ -782,7 +733,6 @@
     "backend/app/services/workflow_dispatch.py": "M03",
     "backend/app/storage/__init__.py": "P01",
     "backend/app/storage/auth.py": "M01",
-    "backend/app/storage/capability_artifacts.py": "P01",
     "backend/app/storage/file_ownership.py": "P01",
     "backend/app/storage/history.py": "P01",
     "backend/app/storage/local_runs.py": "P01",
@@ -790,20 +740,6 @@
     "backend/app/storage/postgres_history.py": "P01",
     "backend/app/storage/postgres_runs.py": "P01",
     "backend/app/temporal_client.py": "P01",
-    "backend/app/tools/__init__.py": "M10",
-    "backend/app/tools/executor.py": "M10",
-    "backend/app/tools/loader.py": "M10",
-    "backend/app/tools/models.py": "M10",
-    "backend/app/tools/plugins/__init__.py": "M10",
-    "backend/app/tools/plugins/basic/__init__.py": "M10",
-    "backend/app/tools/plugins/basic/tool_time_math.py": "M10",
-    "backend/app/tools/plugins/business/__init__.py": "M10",
-    "backend/app/tools/plugins/business/tool_admin_ops.py": "M10",
-    "backend/app/tools/plugins/business/tool_onshape.py": "M10",
-    "backend/app/tools/plugins/capability/__init__.py": "M10",
-    "backend/app/tools/plugins/capability/tool_text_ops.py": "M10",
-    "backend/app/tools/registry.py": "M10",
-    "backend/app/tools/templates/__init__.py": "M10",
     "backend/app/topology/__init__.py": "M04",
     "backend/app/topology/contracts.py": "P00",
     "backend/app/topology/resolver.py": "M04",
@@ -880,17 +816,15 @@
     "frontend/src/adapters/featureTree.ts": "P00",
     "frontend/src/adapters/parameterSubmission.ts": "P00",
     "frontend/src/adapters/projectAdapter.ts": "P00",
+    "frontend/src/adapters/releaseWorkOrder.ts": "P00",
     "frontend/src/adapters/requirementIntake.ts": "P00",
     "frontend/src/adapters/resultSnapshotAdapter.ts": "P00",
     "frontend/src/adapters/sketchPreview.ts": "P00",
     "frontend/src/adapters/taskState.ts": "P00",
     "frontend/src/adapters/workspaceStatus.ts": "P00",
     "frontend/src/auth.ts": "P04",
-    "frontend/src/capabilities/manifest.ts": "P04",
     "frontend/src/components/AccountPanel.tsx": "P04",
     "frontend/src/components/AgentRunTimeline.tsx": "P04",
-    "frontend/src/components/CapabilityCatalog.tsx": "P04",
-    "frontend/src/components/CapabilityRunner.tsx": "P04",
     "frontend/src/components/DFMRuleConfig.tsx": "P04",
     "frontend/src/components/DesignBriefPanel.tsx": "P04",
     "frontend/src/components/ErrorBoundary.tsx": "P04",
@@ -908,6 +842,7 @@
     "frontend/src/components/agent/AgentDrawer.tsx": "P04",
     "frontend/src/components/agent/AgentPanel.tsx": "P04",
     "frontend/src/components/agent/ChatComposer.tsx": "P04",
+    "frontend/src/components/agent/DesignAnswer.tsx": "P04",
     "frontend/src/components/agent/FailureDiagnostic.tsx": "P04",
     "frontend/src/components/agent/RequirementCard.tsx": "P04",
     "frontend/src/components/agent/TaskCard.tsx": "P04",
@@ -937,6 +872,7 @@
     "frontend/src/components/workspace/CloudDocumentPanel.tsx": "P04",
     "frontend/src/components/workspace/ContourMillingForm.tsx": "P04",
     "frontend/src/components/workspace/DocumentBranches.tsx": "P04",
+    "frontend/src/components/workspace/ReleaseWorkOrder.tsx": "P04",
     "frontend/src/components/workspace/DocumentReleases.tsx": "P04",
     "frontend/src/components/workspace/DocumentTaskPanel.tsx": "P04",
     "frontend/src/components/workspace/EngineeringTasks.tsx": "P04",
@@ -955,7 +891,6 @@
     "frontend/src/controllers/sessionMessages.ts": "P04",
     "frontend/src/controllers/useParameterEditor.ts": "P04",
     "frontend/src/hooks/useCADModel.ts": "P04",
-    "frontend/src/hooks/useCapabilities.ts": "P04",
     "frontend/src/hooks/useCloudDocument.ts": "P04",
     "frontend/src/hooks/useDocumentView.ts": "P04",
     "frontend/src/hooks/useDraftGuard.ts": "P04",
@@ -979,7 +914,6 @@
     "frontend/src/services/clients/engineering.ts": "M08",
     "frontend/src/services/clients/history.ts": "M02",
     "frontend/src/services/clients/http.ts": "P00",
-    "frontend/src/services/clients/onshape.ts": "M10",
     "frontend/src/services/clients/revisions.ts": "M02",
     "frontend/src/services/clients/tasks.ts": "M03",
     "frontend/src/services/engineeringService.ts": "P02",
@@ -1031,10 +965,8 @@
     "backend/app/contracts/assembly_measurements.py": "P00",
     "backend/app/validation/rectangular_assembly_requirements.py": "M06",
     "backend/app/validation/quantities.py": "M06",
-    "backend/app/services/capability_actions.py": "P01",
     "frontend/src/services/clients/invites.ts": "P04",
     "frontend/src/services/clients/manufacturing.ts": "M08",
-    "frontend/src/services/clients/capabilities.ts": "M10",
     "frontend/src/types/dfm.ts": "P00",
     "backend/app/evaluation/__init__.py": "M11",
     "backend/app/evaluation/baseline.py": "M11",
@@ -1246,6 +1178,11 @@
       "marker": "CAD_CHECKPOINT_REPLAY_CONTRACT=",
       "job": "mcad-core"
     },
+    "mcad-core/native/manufacturing-use-cases.log": {
+      "kind": "marker",
+      "marker": "CAD_MANUFACTURING_USE_CASES_PASSED",
+      "job": "mcad-core"
+    },
     "mcad-core/native/curved-surfaces.log": {
       "kind": "marker",
       "marker": "CURVED_SURFACE_CONTRACT=",
@@ -1305,11 +1242,6 @@
       "kind": "junit",
       "suite": "backend"
     },
-    "backend/fusion.xml": {
-      "job": "backend",
-      "kind": "junit",
-      "suite": "fusion"
-    },
     "backend/ci-contracts.xml": {
       "job": "backend",
       "kind": "junit",
@@ -1349,10 +1281,7 @@
         "backend-lint",
         "backend-types",
         "backend",
-        "fusion-schema",
-        "fusion-syntax",
         "shell-syntax",
-        "fusion",
         "ci-contracts"
       ]
     },
@@ -1439,6 +1368,7 @@
         "feature-measurements",
         "machined-features",
         "machined-features-receiver",
+        "manufacturing-use-cases",
         "curved-surfaces",
         "engineering",
         "freecad_product_acceptance_contract",
@@ -1582,6 +1512,21 @@
       "job": "browser-e2e",
       "kind": "browser-trace"
     },
+    "browser-e2e/work-order/http.log": {
+      "job": "browser-e2e",
+      "kind": "marker",
+      "marker": "PILOT_HTTP="
+    },
+    "browser-e2e/work-order/roundtrip.log": {
+      "job": "browser-e2e",
+      "kind": "marker",
+      "marker": "PILOT_ROUNDTRIP="
+    },
+    "browser-e2e/work-order/browser.log": {
+      "job": "browser-e2e",
+      "kind": "marker",
+      "marker": "PILOT_BROWSER="
+    },
     "browser-e2e/browser-acceptance-followup/rules.json": {
       "job": "browser-e2e",
       "kind": "json",
@@ -1595,7 +1540,7 @@
           "transport_retry_reuses_original_configuration",
           "changed_configuration_new_implicit_request",
           "tenant_rules_isolated",
-          "depth_ratio_indeterminate_instead_of_diameter",
+          "depth_ratio_measured_from_depth_and_diameter",
           "native_volume_and_saved_head"
         ]
       }
@@ -1852,7 +1797,8 @@
         "source_dimensions_preserved": true,
         "unverified_performance_visible_after_reload": true,
         "page_errors": [],
-        "assembly_relationships_visible": true
+        "assembly_relationships_visible": true,
+        "manufacturing_releases_downloaded": 2
       }
     },
     "browser-e2e/browser-intake-semantics/trace.zip": {

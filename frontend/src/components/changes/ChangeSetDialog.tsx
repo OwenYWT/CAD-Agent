@@ -250,7 +250,10 @@ export default function ChangeSetDialog({
       await load();
       if (generation.current !== actionGeneration) return;
       await onReviewed?.("changes_requested");
-      if (!onAskAgent) return;
+      if (changeSet.baseRevisionId) {
+        onAskAgent?.(reviewNote.trim(), { candidateRevisionId: changeSet.targetRevisionId, baseRevisionId: changeSet.baseRevisionId });
+      }
+      return;
     }
     const parameterSummary = changeSet.parameterChanges.length
       ? changeSet.parameterChanges
@@ -262,7 +265,6 @@ export default function ChangeSetDialog({
       + `审查意见：${reviewNote.trim() || "未填写"}。`
       + `已证实参数变化：${parameterSummary}。`
       + `风险：${changeSet.risk.reasons.join("；")}。`,
-      changeSet.source === "durable" && changeSet.baseRevisionId ? { candidateRevisionId: changeSet.targetRevisionId, baseRevisionId: changeSet.baseRevisionId } : undefined,
     );
   };
 
@@ -485,6 +487,13 @@ export default function ChangeSetDialog({
               <div>
                 <h3 className="type-section-heading  text-[var(--ink)]">验证与风险</h3>
                 <p className="mt-2 type-body text-[var(--muted)]">验证：{validationLabel(changeSet.validation.status)} · {changeSet.validation.summary}</p>
+                {!!changeSet.validation.modificationChecks?.length && <table className="w-full text-left type-caption" aria-label="改型逐项验收">
+                  <thead><tr><th>验收项</th><th>基础</th><th>要求</th><th>候选</th><th>结果</th></tr></thead>
+                  <tbody>{changeSet.validation.modificationChecks.map(c=><tr key={c.quantity}>
+                    <td>{c.kind === 'preserve' ? '保持' : c.kind === 'expected_linkage' ? '联动' : '目标'} · {c.quantity} {c.unit}</td>
+                    <td>{c.before ?? '未测'}</td><td>{c.expected ?? '未定'}</td><td>{c.after ?? '未测'}</td>
+                    <td>{c.status === 'passed' ? '通过' : c.status === 'failed' ? '不符合' : '未核验'}</td></tr>)}</tbody>
+                </table>}
                 {changeSet.validation.gates?.length ? (
                   <ul className="mt-2 space-y-1 type-caption text-[var(--faint)]">
                     {changeSet.validation.gates.map((gate) => (

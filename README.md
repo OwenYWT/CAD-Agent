@@ -2,7 +2,7 @@
 
 面向硬件工程的 AI Engineering Workspace。用户通过自然语言创建或修改 CAD 设计，系统通过 REST 与 WebSocket 展示任务进度、模型、参数、工程检查、历史记录和可下载文件。
 
-当前产品以浏览器工作区为主，不依赖桌面 CAD 插件完成基础生成流程。Autodesk Fusion 360 Connector 是独立的可选集成；其自动化合同和模拟链路已验证，真实 Windows/macOS Fusion 验收仍是上线前置条件。
+用户在浏览器工作区创建、审阅和交付设计。原生建模由 AI 调用隔离的 FreeCAD Worker 执行。
 
 ## 当前能力
 
@@ -16,11 +16,6 @@
 - 装配零件清单、零件级修改、模型快照与版本差异；恢复旧版本会重新进入 Durable 审查流程。
 - 登录鉴权、邀请码、项目历史、任务进度、文件归属和 WebSocket 实时状态。
 - STEP、STL、DXF、SVG、PNG 等输出，具体格式取决于生成类型和实际产物。
-- 11 项固定版本的 CAD Skills 工作流，以及显式的运行依赖/阻塞状态。
-- 可选 Fusion 360 typed action、Preview、Approval、执行报告和导出链路。
-- 独立三层工具插件运行时，支持插件元数据、会话级启停、权限范围、限流、结构化确认和审计。
-
-未配置的外部运行时不会被伪装成可用：缺少容器、切片器、Gazebo/MoveIt、Implicit CAD 依赖、隔离执行器或打印机授权时，对应能力返回明确的 `blocked` 状态。
 
 新版方案实施、回归证据和未关闭的验收项见 [2026-09-13 实施报告](docs/qa/native-coediting-2026-09-13.md)。真实 Provider 剩余用例受额度不足阻塞，尚未取得最终提交的完整 CI 与验收结论；2026-09-09 报告只保留历史追溯价值。
 
@@ -36,12 +31,11 @@ FastAPI 控制平面
    ├── Temporal V1：执行、检查与既有 Workflow 历史
    ├── Temporal V2 Agent：规划 → 建模 → 隔离执行 → 修复 → 几何/视觉/DFM → 候选版本封存
    ├── S3 兼容对象存储：不可变 CAD 产物、日志与检查报告
-   ├── Agent Tools：basic / capability / business 插件、权限与确认策略
    └── ExecutionBackend
           └── Docker / Podman 隔离 FreeCAD / CadQuery / Gmsh / CalculiX Worker
 ```
 
-所有生成、修改、执行和 WebSocket 写请求都进入 Durable 主链路，不存在进程内回退。WebSocket 负责提交请求、订阅和回放持久任务事件，不承担任务生命周期；响应丢失时按原请求标识查询任务。原生修改和最终提交同时校验 `expected_base_revision_id` 与原始 `state_version`，防止并发覆盖和回退后的旧候选生效。配置的 LLM provider、CAD Skills adapter 和可选 Fusion 360 / APS Connector 位于上述控制平面边界之外。
+所有生成、修改、执行和 WebSocket 写请求都进入 Durable 主链路，不存在进程内回退。WebSocket 负责提交请求、订阅和回放持久任务事件，不承担任务生命周期；响应丢失时按原请求标识查询任务。原生修改和最终提交同时校验 `expected_base_revision_id` 与原始 `state_version`，防止并发覆盖和回退后的旧候选生效。
 
 主要技术栈：Python 3.11+、FastAPI、React 19、TypeScript、Vite、Tailwind CSS、Three.js、Zustand、PostgreSQL、Temporal、S3/MinIO、Docker/Podman。
 
@@ -81,23 +75,11 @@ docker compose up -d --build
 
 需要 Vite 热更新或 Podman 本地开发时，按 [本地开发与交接](docs/development.md) 分别启动基础设施、数据库迁移、Workflow Worker、Uvicorn 和 Vite。只启动 Uvicorn 不能执行当前持久化 MCAD 工作流。
 
-## CAD Skills
-
-11 项上游工作流固定在 `third_party/cadskills`，版本为 `0.3.9`、commit 为 `fdbb4b4fb62d95ae298cfe9a46fdc7092bdaf423`。产品 adapter 位于 `backend/app/capabilities`，主要接口为：
-
-- `GET /api/capabilities`
-- `POST /api/capability-artifacts`
-- `POST /api/capability-actions/{capability_id}/{action_id}`
-- `GET /api/capability-artifacts/{scope}/{request_id}/{filename}`
-
-上游来源、许可和更新流程见 [third_party/cadskills/UPSTREAM.md](third_party/cadskills/UPSTREAM.md)。不要直接在 vendored 目录写产品逻辑。
-
 ## 文档
 
 - [文档索引](docs/README.md)
 - [本地开发与交接](docs/development.md)
 - [部署与上线检查](DEPLOY.md)
 - [评测基线](backend/benchmark/README.md)
-- [Fusion 360 文档入口](docs/README.md#fusion-360-connector)
 
 一次性实施计划、重复的中英文使用说明和旧 Sprint 文档不再作为当前事实来源。历史产品想法只保留在明确标注的 [ForgeCAD 路线归档](docs/archive/forgecad-roadmap-2026-07.md) 中。

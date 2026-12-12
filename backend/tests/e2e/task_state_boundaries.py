@@ -75,7 +75,7 @@ def main():
             open_task_session(page, client, os.environ['CAD_PHONE_WORKFLOW'])
             long_request = '仅生成概念手机壳，不验证适配。' * 300
             page.locator('textarea[aria-label="询问 Agent"]:visible').fill(long_request)
-            page.get_by_role('button', name='审查请求', exact=True).click()
+            page.get_by_role('button', name='补充设计依据', exact=True).click()
             intake = page.get_by_role('region', name='执行前需求确认', exact=True)
             intake.get_by_role('checkbox', name='确认仅生成概念外形', exact=True).check()
             intake.get_by_role('button', name='按概念外形继续', exact=True).click()

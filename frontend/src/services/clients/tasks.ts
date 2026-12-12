@@ -58,13 +58,14 @@ export async function confirmDurableTask(
   workflowRunId: string,
   accepted: boolean,
   note = "",
+  questionId?: string,
 ): Promise<DurableConfirmationResult> {
   const response = await authFetch(
     `${API_BASE}/api/tasks/${encodeURIComponent(workflowRunId)}/confirmation`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ accepted, note }),
+      body: JSON.stringify({ accepted, note, ...(questionId ? {question_id:questionId} : {}) }),
     },
   );
   return readJson<DurableConfirmationResult>(response, "任务确认失败");

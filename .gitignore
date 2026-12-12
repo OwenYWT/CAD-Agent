@@ -41,11 +41,6 @@ backend/benchmark_results.json
 node_modules/
 frontend/dist/
 
-# The pinned CAD Skills viewer ships a prebuilt, versioned browser bundle.
-# Keep the general dist/ rule above, but track this third-party runtime.
-!third_party/cadskills/skills/cad-viewer/scripts/viewer/dist/
-!third_party/cadskills/skills/cad-viewer/scripts/viewer/dist/**
-
 # Test / cache
 .pytest_cache/
 .coverage

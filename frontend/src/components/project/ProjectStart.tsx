@@ -4,7 +4,7 @@ import type { RequirementBasis } from "../../types/requirements";
 import { useId, useRef, useState } from "react";
 import type { ConnectionState } from "../../hooks/useWebSocket";
 import type { ManufacturingProfile } from "../../types";
-import { MANUFACTURING_PROFILE_PRESETS, getManufacturingProfilePreset } from "../../utils/manufacturingProfiles";
+import { MANUFACTURING_PROFILE_PRESETS, projectManufacturingProfile } from "../../utils/manufacturingProfiles";
 import { BrandMark } from "../common/BrandMark";
 import { Icon } from "../ui/Icon";
 import NativeImportPanel from './NativeImportPanel';
@@ -26,11 +26,11 @@ interface ProjectStartProps {
 
 export default function ProjectStart({ connectionState, onStart, onOpenHistory, embedded = false, importContext }: ProjectStartProps) {
   const [prompt, setPrompt] = useState("");
-  const [profileId, setProfileId] = useState(MANUFACTURING_PROFILE_PRESETS[0].id);
+  const [profileId, setProfileId] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const promptField = useRef<HTMLTextAreaElement>(null);
-  const profile = getManufacturingProfilePreset(profileId).profile;
+  const { id: effectiveId, profile } = projectManufacturingProfile(prompt, profileId);
   const importKey = importContext ? `cad-native-import:${importContext.sessionId}:${importContext.panelId}` : null;
   const [importOpen, setImportOpen] = useState(() => Boolean(importKey && sessionStorage.getItem(importKey)));
   const importId = useId();
@@ -38,7 +38,6 @@ export default function ProjectStart({ connectionState, onStart, onOpenHistory, 
   const start = (basis?: RequirementBasis) => {
     const value = (basis?.target || prompt).trim();
     if (!value) return;
-    if (!basis) { setError(null); setReviewing(true); return; }
     if (!onStart(value, profile, basis)) {
       setError("实时连接尚未就绪，需求已保留。请稍后重试。");
       return;
@@ -61,9 +60,10 @@ export default function ProjectStart({ connectionState, onStart, onOpenHistory, 
             <ChatComposer label="工程需求" submitLabel="开始创建" placeholder="描述你的设计…" value={prompt}
               onChange={setPrompt} sendDisabled={connectionState !== "connected"} onSubmit={() => start()} inputRef={promptField} maxLength={4000} autoFocus
               tools={<>
+                {prompt.trim() && <button type="button" className="ww-chat-tool" aria-label="补充设计依据" title="补充设计依据" onClick={() => setReviewing(true)}><Icon name="compose" size={18}/></button>}
                 {importContext ? <button type="button" className="ww-chat-tool" aria-label="打开已有 FCStd / STEP" title="打开已有 FCStd / STEP"
                   aria-expanded={importOpen} aria-controls={importId} onClick={() => setImportOpen(open => !open)}><Icon name="plus" size={20}/></button> : null}
-                <select aria-label="制造方式" title="制造方式" className="ww-chat-profile" value={profileId} onChange={event => setProfileId(event.target.value)}>
+                <select aria-label="制造方式" title="制造方式" className="ww-chat-profile" value={effectiveId} onChange={event => setProfileId(event.target.value)}>
                   {MANUFACTURING_PROFILE_PRESETS.map(preset => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
                 </select>
               </>} />

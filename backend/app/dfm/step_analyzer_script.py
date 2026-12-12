@@ -4,7 +4,7 @@ STEP analysis script template — runs inside the sandbox container.
 Uses OCP (OpenCascade) via CadQuery to extract precise geometry data:
 - Face classification (plane, cylinder, cone, sphere, etc.)
 - Feature recognition (holes, pockets, fillets, chamfers)
-- Precise wall thickness measurement
+- B-rep normal wall-thickness samples
 - Draft angle analysis per face
 - Edge analysis (fillet radii, chamfer sizes)
 
@@ -105,7 +105,13 @@ def get_face_info(face, face_id, pull_dir=(0, 0, 1)):
     # Extra info per surface type
     extra = {}
     if face_type == "cylinder":
-        extra["radius"] = round(adaptor.Cylinder().Radius(), 3)
+        cylinder = adaptor.Cylinder()
+        extra["radius"] = round(cylinder.Radius(), 3)
+        point = adaptor.Value(u_mid, v_mid)
+        axis = cylinder.Location()
+        radial = (point.X()-axis.X(), point.Y()-axis.Y(), point.Z()-axis.Z())
+        extra["bore_wall"] = (abs(u_max-u_min-2*math.pi) < 1e-6
+                              and sum(normal[i]*radial[i] for i in range(3)) < 0)
     elif face_type == "cone":
         extra["semi_angle"] = round(math.degrees(adaptor.Cone().SemiAngle()), 2)
     elif face_type == "sphere":
@@ -162,11 +168,11 @@ def recognize_features(faces, edges):
     features = []
 
     # Group cylindrical faces by radius to detect holes
-    cylinders = [f for f in faces if f["face_type"] == "cylinder"]
+    cylinders = [f for f in faces if f.get("bore_wall")]
     radius_groups = {}
     for cyl in cylinders:
         r = cyl.get("radius", 0)
-        key = round(r, 1)  # group by 0.1mm
+        key = r
         if key not in radius_groups:
             radius_groups[key] = []
         radius_groups[key].append(cyl)
@@ -174,20 +180,17 @@ def recognize_features(faces, edges):
     for radius, group in radius_groups.items():
         if radius <= 0:
             continue
-        # Multiple cylindrical faces with same radius likely form a hole or boss
-        total_area = sum(f["area"] for f in group)
         avg_center = [
             sum(f["center"][i] for f in group) / len(group) for i in range(3)
         ]
         diameter = round(radius * 2, 3)
 
-        if diameter < 50:  # likely a hole, not a large bore
-            features.append({
-                "feature_type": "hole",
-                "dimensions": {"diameter": diameter, "count": len(group)},
-                "center": [round(c, 3) for c in avg_center],
-                "face_ids": [f["face_id"] for f in group],
-            })
+        features.append({
+            "feature_type": "hole",
+            "dimensions": {"diameter": diameter, "count": len(group)},
+            "center": [round(c, 3) for c in avg_center],
+            "face_ids": [f["face_id"] for f in group],
+        })
 
     # Detect fillets: small arc edges connecting faces
     arc_edges = [
@@ -225,54 +228,6 @@ def recognize_features(faces, edges):
             })
 
     return features
-
-
-def estimate_wall_thickness_brep(shape, n_samples=100):
-    """Estimate wall thickness using BRep ray casting from face centers."""
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-
-    thicknesses = []
-    explorer = TopExp_Explorer(shape, TopAbs_FACE)
-    face_list = []
-    while explorer.More():
-        face_list.append(cast_topods("Face", explorer.Current()))
-        explorer.Next()
-
-    if len(face_list) < 2:
-        return thicknesses
-
-    # Sample a subset of faces
-    step = max(1, len(face_list) // n_samples)
-    for i in range(0, len(face_list), step):
-        face = face_list[i]
-        props = GProp_GProps()
-        BRepGProp.SurfaceProperties_s(face, props)
-        center = props.CentreOfMass()
-
-        # Find distance to nearest other face
-        vertex = BRepBuilderAPI_MakeVertex(center).Vertex()
-        min_dist = float("inf")
-
-        for j, other_face in enumerate(face_list):
-            if j == i:
-                continue
-            try:
-                dist_calc = BRepExtrema_DistShapeShape(vertex, other_face)
-                if dist_calc.IsDone() and dist_calc.NbSolution() > 0:
-                    d = dist_calc.Value()
-                    if d > 0.01 and d < min_dist:
-                        min_dist = d
-            except Exception:
-                continue
-
-        if min_dist < float("inf"):
-            thicknesses.append({
-                "point": [round(center.X(), 2), round(center.Y(), 2), round(center.Z(), 2)],
-                "thickness": round(min_dist, 3),
-            })
-
-    return thicknesses
 
 
 # --- Main Analysis ---
@@ -334,7 +289,7 @@ else:
     features = recognize_features(faces, edges)
 
     # Wall thickness (limited samples for performance)
-    wall_thicknesses = estimate_wall_thickness_brep(solid, n_samples=50)
+    wall_thicknesses = sample_wall_thickness(shape.val())
 
     # Draft angles (already computed per face)
     draft_angles = [
@@ -345,24 +300,7 @@ else:
 
     # Derived metrics
     min_wall = min((w["thickness"] for w in wall_thicknesses), default=0)
-    min_fillet_radius = None
-    for feat in features:
-        if feat["feature_type"] == "fillet":
-            radii = feat["dimensions"].get("radii", [])
-            if radii:
-                min_fillet_radius = min(radii)
-        elif feat["feature_type"] == "fillet_face":
-            r = feat["dimensions"].get("minor_radius")
-            if r and (min_fillet_radius is None or r < min_fillet_radius):
-                min_fillet_radius = r
-
-    min_hole_diameter = None
-    for feat in features:
-        if feat["feature_type"] == "hole":
-            d = feat["dimensions"].get("diameter")
-            if d and (min_hole_diameter is None or d < min_hole_diameter):
-                min_hole_diameter = d
-
+    cnc = measure_cnc(shape.val())
     min_draft_angle = min((d["angle"] for d in draft_angles if d["angle"] is not None), default=None)
 
     result = {
@@ -384,8 +322,9 @@ else:
         },
         "derived_metrics": {
             "min_wall_thickness": round(min_wall, 3) if min_wall > 0 else None,
-            "min_fillet_radius": min_fillet_radius,
-            "min_hole_diameter": min_hole_diameter,
+            "min_fillet_radius": cnc.get("min_internal_radius_mm"),
+            "max_hole_depth_ratio": cnc.get("max_hole_depth_ratio"),
+            "min_hole_diameter": cnc.get("min_hole_diameter_mm"),
             "min_draft_angle": min_draft_angle,
         },
     }

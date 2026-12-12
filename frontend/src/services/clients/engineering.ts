@@ -32,7 +32,8 @@ export async function readCamToolpath(ref: EngineeringResult['artifacts']['engin
 }
 
 export interface NativeMeasurementRequest {
-  kind: 'native_measure'; component_name: string; measurement: 'volume' | 'solid_count' | 'face_distance' | 'circle_diameter'|'component_clearance'|'intersection_volume';other_component_name?:string;
+  kind: 'native_measure'; component_name: string; measurement: 'volume' | 'solid_count' | 'face_distance' | 'circle_diameter'|'component_clearance'|'intersection_volume'|'axial_sweep_intersection';
+  other_component_name?: string; travel_mm?: number;
   selectors: NonNullable<import('../../types/document').SelectionContext['topology_selector']>[];
 }
 export async function submitNativeMeasurement(document: CloudDocument, task: NativeMeasurementRequest, idempotencyKey: string) {

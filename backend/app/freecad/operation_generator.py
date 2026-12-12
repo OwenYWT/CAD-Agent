@@ -128,6 +128,14 @@ Native program (freecad_execute_api's execute.args):
   For gui, Gui is available under a virtual display. All installed native Python
   APIs may be imported; missing external solvers/plugins must fail explicitly.
   Preserve document identity and use native parametric objects where possible.
+  For a sectioned hollow form, keep the open inner cavity and sealed floor independent
+  of its exterior folds and skirt cuts. Expose the front, back and hem as separately
+  editable profiles or driving dimensions so a selected edit can preserve other regions.
+  Native App::VarSet numeric properties in the Variables group can drive section expressions;
+  use a named variable set per independently editable region, and expose the resulting parameters.
+  Shared pattern dimensions can drive multiple holes through native expressions.
+  For a machined bracket retain datum-based hole groups, driver insertion clearances
+  and separate reference components. Select only the manufactured solid for delivery.
   Do not run interactive commands without completing their required inputs/dialogs.
   Do not export, fabricate evidence, access network, or change acceptance criteria.
   A separate process reopens the FCStd and validates/exports the final result.
@@ -383,6 +391,7 @@ class FreeCADOperationGenerator:
             "execution_feedback": execution_feedback,
             "continuation_instruction": (
                 "You may set execution_mode=checkpoint to run a coherent intermediate transaction. "
+                "Keeping editable geometry in a checkpoint before final export lets fit and DFM feedback be applied to the same document. "
                 "Export fcstd (derivative formats are optional for checkpoints). The workflow will return "
                 "the actual execution receipt and verified document state for your next tool turn. "
                 "Continue from that state, do not recreate completed objects or replay prior operations. "

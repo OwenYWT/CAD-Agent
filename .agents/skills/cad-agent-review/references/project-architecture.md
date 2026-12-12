@@ -34,8 +34,6 @@ S3-compatible object store
 - Scene and selection: `backend/app/services/scene_jobs.py`, `backend/app/services/document_geometry.py`, `backend/sandbox/freecad_scene.py`, `backend/app/freecad/selection.py`.
 - Engineering: `backend/app/services/document_engineering.py`, `backend/app/workflows/engineering_activities.py`, `backend/sandbox/freecad_engineering.py`, `backend/sandbox/freecad_cam.py`.
 - Releases and delivery: `backend/app/services/document_releases.py`, `backend/app/services/local_bridge.py`, `backend/app/api/local_bridge.py`, `backend/app/integrations/local_bridge_client.py`.
-- Capabilities and tools: `backend/app/capabilities/registry.py`, `backend/app/capabilities/runtime.py`, `backend/app/api/capability_actions.py`, `backend/app/tools`, `backend/app/api/agent_tools.py`.
-- External CAD: `backend/app/api/onshape.py`, `backend/app/integrations/onshape`, `backend/app/fusion360`, `fusion_addin`.
 - Runtime and readiness: `backend/app/main.py`, `backend/app/config.py`, `backend/app/execution`, `backend/app/temporal_client.py`, `backend/app/object_store.py`.
 
 ## Authority flow

@@ -49,6 +49,9 @@ async def materialize_engineering_input(payload, directory):
                 if artifact is None or artifact['sha256']!=reference.sha256 or artifact['size_bytes']!=reference.size_bytes or artifact['workflow_run_id']!=reference.workflow_run_id or artifact['artifact_kind']!=reference.artifact_kind:
                     raise ApplicationError('发布工程输入与保存的证据不一致',type='release_evidence_mismatch',non_retryable=True)
                 sources.append((dict(artifact),reference.package_filename))
+            if release.delivery and (drawing := release.delivery.drawing):
+                sources.append(({'id':drawing.artifact_id, 'object_key':drawing.object_key(context.tenant_id, row['document_id'], release.source.revision_id),
+                                 'sha256':drawing.sha256, 'size_bytes':drawing.size_bytes, 'content_type':'application/pdf'}, 'drawing.pdf'))
         if payload.get('input_artifacts') != [{'artifact_id':str(source['id']),'filename':filename} for source,filename in sources]:
             raise ApplicationError('工程输入与持久任务来源不一致',type='engineering_source_mismatch',non_retryable=True)
     declarations=[];materialized={}
@@ -89,10 +92,15 @@ async def compute_engineering(payload, *, execute):
         outputs = {**engineering_outputs(params['kind']), 'capability-result': 'application/json'}
         references=params.get('engineering_artifacts',[]) if params['kind']=='release_package' else []
         native_inputs={'base':'checkpoint.FCStd',**{f'evidence_{i}':r['package_filename'] for i,r in enumerate(references)}}
+        drawing = (ReleaseTask.model_validate(params).delivery if params['kind']=='release_package' else None)
+        drawing = drawing.drawing if drawing else None
+        if drawing:
+            native_inputs['drawing'] = 'drawing.pdf'
         execution_payload = {**payload, 'revision_id': payload['source_revision_id'],
             'expected_base_revision_id': payload['source_revision_id'], 'step_index': 0,
             'input_artifacts': [{'artifact_id': payload['source_artifact_id'], 'filename': 'checkpoint.FCStd'},
-                *[{'artifact_id':r['artifact_id'],'filename':r['package_filename']} for r in references]],
+                *[{'artifact_id':r['artifact_id'],'filename':r['package_filename']} for r in references],
+                *([{'artifact_id':drawing.artifact_id,'filename':'drawing.pdf'}] if drawing else [])],
             'execution': {'step_key': 'engineering_compute', 'kind': 'engineering_compute', 'capability': 'mcad.freecad',
                 'operation': 'engineering', 'mode': 'analysis', 'source_language': 'json', 'timeout_seconds': 300,
                 'source_code': json.dumps({'schema_version': 'mcad-capability-task.v1', 'capability': 'freecad',

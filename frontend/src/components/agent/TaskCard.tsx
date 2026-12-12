@@ -71,7 +71,7 @@ export default function TaskCard({task,onRetry,onRecover,onTakeover,onCancel,onR
     {task.running && !step && task.title === task.operationLabel ? <p className="type-caption">等待服务端执行进度</p> : null}
     {task.phase==='failed' ? <p className="type-caption">{task.hasSaved?'上一个有效版本保持不变。':'本次没有保存新模型。'}{task.continuationOnly ? '此任务只记录了“继续”或“重试”，缺少具体建模目标。请恢复历史需求并确认后再提交。' : '原需求已保留。'}{task.quota?'恢复模型服务额度后，可重试本次任务。':''}</p>:null}
     {task.phase==='candidate' && !children ? <p className="type-caption">审核并保存后，候选模型将成为当前版本。</p>:null}
-    {task.phase==='needs_input' ? <p className="type-caption">{task.status==='unconfirmed'?'尚未收到明确的受理结果。请查询原请求状态，系统会沿用原请求标识，避免重复建模。':'等待必要信息或计划确认，此时没有执行建模。'}</p>:null}
+    {task.phase==='needs_input' && !snapshot?.confirmation?.question_id ? <p className="type-caption">{task.status==='unconfirmed'?'尚未收到明确的受理结果。请查询原请求状态，系统会沿用原请求标识，避免重复建模。':'等待必要信息或计划确认，此时没有执行建模。'}</p>:null}
     {children}
     <div className="ww-task-actions">
       {task.running && onCancel && !composerHasStop ? <button className="workspace-button" type="button" disabled={!canModify || !task.taskId || task.status==='cancelling'} onClick={onCancel}>取消任务</button>:null}
