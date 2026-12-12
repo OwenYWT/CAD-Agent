@@ -94,10 +94,11 @@ async def submit_document_operation(document_id: UUID, body: OperationRequest, p
     if not legacy_replay:
         async with tenant_transaction(principal.tenant_id, principal.principal_id) as conn:
             design_context = await revision_design_context(conn, principal.tenant_id, doc['project_id'], body.expected_base_revision_id)
-        operation_context = operation_context.model_copy(update={"client_request_hash":client_hash,
+        operation_context = type(operation_context).model_validate({**operation_context.model_dump(),
+            "client_request_hash":client_hash,
             "feature_lease_token":body.lease_token, **(rebase or {}),
+            **({'work_order':body.work_order} if body.work_order else {}),
             **({'requirement_basis':design_context['requirement_basis']} if design_context.get('requirement_basis') else {})})
-        operation_context = type(operation_context).model_validate(operation_context.model_dump())
 
     submission = await submit_durable_workflow(principal, project_id=doc["project_id"], branch_id=document_id,
         expected_base_revision_id=body.expected_base_revision_id, expected_state_version=body.expected_state_version,

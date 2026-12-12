@@ -21,7 +21,8 @@ def bind(text, *, concept=False):
               for index, r in enumerate(result['requirements'])]
     contract = AcceptanceContractV2.model_validate({'objective': text, 'checks': checks,
         'verification_limits': [u['reason'] for u in result['unsupported']],
-        **({'source_context':result['source_context']} if result.get('source_context') else {})})
+        **({'source_context':result['source_context']} if result.get('source_context') else {}),
+        **({'verification_notices':result['verification_notices']} if result.get('verification_notices') else {})})
     validate_requirement_bindings(text, contract, requirement_sources=sources)
     return contract.model_dump(mode='json')
 

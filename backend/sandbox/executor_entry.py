@@ -144,7 +144,11 @@ def main():
 
         # In analysis mode, provide json module for structured output
         if exec_mode == "analysis":
+            from dfm_brep import measure_brep, measure_cnc, sample_wall_thickness
             safe_globals["json"] = json
+            safe_globals["measure_brep"] = measure_brep
+            safe_globals["measure_cnc"] = measure_cnc
+            safe_globals["sample_wall_thickness"] = sample_wall_thickness
 
         # Execute user code
         exec(code, safe_globals)

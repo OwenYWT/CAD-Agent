@@ -65,7 +65,7 @@ def _task_snapshot_marker(
         str(confirmation.get("workflow_run_id"))
         if isinstance(confirmation, dict)
         else None,
-        str(confirmation.get("plan_hash"))
+        str(confirmation.get("question_id") or confirmation.get("plan_hash"))
         if isinstance(confirmation, dict)
         else None,
         str(change_set.get("id")) if isinstance(change_set, dict) else None,
@@ -220,10 +220,16 @@ async def confirm_task(
                 "confirmation_not_waiting",
                 "任务当前不在等待确认状态",
             )
+        question_id = (snapshot.get('confirmation') or {}).get('question_id')
+        if question_id != body.question_id:
+            raise _confirmation_http_error(409, 'confirmation_not_waiting', '问题已更新，请查看当前任务')
+        if question_id and body.accepted and not body.note.strip():
+            raise _confirmation_http_error(422, 'answer_required', '请输入本次设计问题的回答')
         await confirm_mcad_workflow(
             workflow_run_id,
             accepted=body.accepted,
             note=body.note,
+            **({'question_id':question_id} if question_id else {}),
             workflow_kind=snapshot["kind"],
         )
         return {
@@ -331,13 +337,19 @@ async def durable_task_websocket(
         await websocket.close(code=4001, reason="Invalid event cursor")
         return
 
+    async def send_frame(message: dict) -> None:
+        # Database reads and transport backpressure can outlive the login session.
+        if not await verify_ws_token(token):
+            raise PermissionError("Login session expired or revoked")
+        await websocket.send_json(message)
+
     await websocket.accept(subprotocol=auth_protocol)
-    await websocket.send_json({
-        "type": "task_snapshot",
-        "data": jsonable_encoder(snapshot),
-    })
-    published_snapshot_marker = _task_snapshot_marker(snapshot)
     try:
+        await send_frame({
+            "type": "task_snapshot",
+            "data": jsonable_encoder(snapshot),
+        })
+        published_snapshot_marker = _task_snapshot_marker(snapshot)
         while True:
             if not await verify_ws_token(token):
                 await websocket.close(code=4003, reason="Login session expired or revoked")
@@ -350,7 +362,7 @@ async def durable_task_websocket(
                     limit=100,
                 )
             except CursorExpired as exc:
-                await websocket.send_json({
+                await send_frame({
                     "type": "cursor_expired",
                     "data": {
                         "earliest_sequence": exc.earliest_sequence,
@@ -362,7 +374,7 @@ async def durable_task_websocket(
             for event in page["events"]:
                 # Awaiting each send provides transport backpressure; no
                 # per-connection event queue can grow without bound.
-                await websocket.send_json({
+                await send_frame({
                     "type": "task_event",
                     "data": jsonable_encoder(event),
                 })
@@ -372,7 +384,7 @@ async def durable_task_websocket(
             snapshot = await get_task_snapshot(principal, workflow_run_id)
             snapshot_marker = _task_snapshot_marker(snapshot)
             if snapshot_marker != published_snapshot_marker:
-                await websocket.send_json({
+                await send_frame({
                     "type": "task_snapshot",
                     "data": jsonable_encoder(snapshot),
                 })
@@ -381,7 +393,7 @@ async def durable_task_websocket(
                 snapshot["status"] in _TERMINAL_STATUSES
                 and cursor >= int(snapshot["last_event_sequence"])
             ):
-                await websocket.send_json({
+                await send_frame({
                     "type": "task_stream_complete",
                     "data": {
                         "workflow_run_id": str(workflow_run_id),

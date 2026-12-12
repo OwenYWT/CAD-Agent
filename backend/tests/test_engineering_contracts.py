@@ -27,6 +27,14 @@ def test_signed_load_and_auxetic_material_remain_explicit():
     assert actual.force_n==(-100,0,0) and actual.material.poisson_ratio==-0.3
 
 
+def test_boundary_can_select_separate_mounting_faces_on_the_input_solid():
+    support = {'points_mm': [[3, 5, 2], [23, 5, 2]]}
+    assert task(fixed_face=support).model_dump(mode='json')['fixed_face'] == support
+    for invalid in ({'points_mm': []}, {'points_mm': [[1, 2]]}, {'points_mm': [[1, float('inf'), 2]]}):
+        with pytest.raises(ValidationError):
+            task(fixed_face=invalid)
+
+
 CAM={'kind':'contour_milling','component_name':'Body','tool':{'name':'6 mm end mill','diameter_mm':6,'cutting_length_mm':12},
      'postprocessor':'grbl_1_1','work_origin_mm':[5,-2,1],'stepdown_mm':3,'feed_mm_min':400,'plunge_mm_min':100,
      'spindle_rpm':12000,'safe_height_mm':5,'stock_margin_mm':5,'radial_allowance_mm':0,'chord_tolerance_mm':0.01}

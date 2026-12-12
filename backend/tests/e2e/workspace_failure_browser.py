@@ -18,7 +18,7 @@ with sync_playwright() as pw:
  expect(card.get_by_role('button',name='重试本次任务',exact=True)).to_be_enabled();expect(card.get_by_role('button',name='联系管理员',exact=True)).to_be_enabled()
  assert not card.locator('details[open]').count();expect(p.get_by_role('button',name='导出',exact=True)).to_be_disabled()
  p.screenshot(path=str(out/'failed.png'));p.get_by_role('button',name='检查',exact=True).click();expect(p.get_by_test_id('drawer-task-state')).to_have_attribute('data-task-phase','failed')
- p.get_by_role('button',name='返回 Agent',exact=True).click();p.get_by_role('button',name='新建设计',exact=True).click();p.get_by_role('textbox',name='工程需求',exact=True).fill('用于外观评估的手机壳，尺寸未提供');p.get_by_role('button',name='开始创建',exact=True).click()
+ p.get_by_role('button',name='返回 Agent',exact=True).click();p.get_by_role('button',name='新建设计',exact=True).click();p.get_by_role('textbox',name='工程需求',exact=True).fill('用于外观评估的手机壳，尺寸未提供');p.get_by_role('button',name='补充设计依据',exact=True).click()
  intake=p.get_by_role('region',name='执行前需求确认',exact=True);expect(intake).to_be_visible();expect(intake).to_have_attribute('data-task-phase','needs_input');expect(intake.get_by_role('button',name='按概念外形继续',exact=True)).to_be_disabled();expect(intake).to_contain_text('概念外形，适配未验证')
  p.screenshot(path=str(out/'needs-input.png'));assert not errors,errors
  (out/'failure-and-intake.json').write_text(json.dumps({'passed':True,'real_failed_task':True,'failed_animation_stopped':True,'export_disabled_without_artifacts':True,'original_request_retained':True,'intake_requires_basis_confirmation':True,'page_errors':errors},indent=2));b.close();print('failure and intake passed')

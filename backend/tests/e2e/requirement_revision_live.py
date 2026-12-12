@@ -118,7 +118,7 @@ def main():
             prompt='创建一个单实体矩形板，X 方向长度 60 mm，Y 方向宽度 40 mm，Z 方向厚度 9 mm。板中心有且只有一个直径 12 mm、沿 Z 方向贯穿全厚度的圆孔。只验收上述几何。'
             page.get_by_role('textbox',name='工程需求',exact=True).fill(prompt)
             page.get_by_role('combobox',name='制造方式',exact=True).select_option('generic')
-            page.get_by_role('button',name='开始创建',exact=False).click()
+            page.get_by_role('button',name='补充设计依据',exact=False).click()
             card=page.get_by_role('region',name='执行前需求确认',exact=True)
             card.get_by_role('combobox',name='建模范围',exact=True).select_option('geometry')
             card.get_by_role('textbox',name='关键尺寸依据',exact=True).fill('X 长度 60 mm；Y 宽度 40 mm；Z 厚度 9 mm；中心贯穿孔直径 12 mm，孔数 1；实体数 1')
@@ -129,8 +129,7 @@ def main():
             original=commit(wait_candidate(task,'original'),'original',9)
             revised_prompt='将板厚修改为 10 mm，其他要求保持：X 方向长度 60 mm，Y 方向宽度 40 mm，Z 方向厚度 10 mm；单实体；有且只有一个位于板中心、直径 12 mm、沿 Z 方向贯穿全厚度的圆孔。只验收上述几何。'
             page.get_by_role('textbox',name='询问 Agent',exact=True).fill(revised_prompt)
-            page.get_by_role('button',name='审查请求',exact=True).click()
-            page.get_by_role('button',name='修改需求尺寸或依据',exact=True).click()
+            page.get_by_role('button',name='补充设计依据',exact=True).click()
             card=page.get_by_role('region',name='执行前需求确认',exact=True)
             card.get_by_role('combobox',name='建模范围',exact=True).select_option('geometry')
             dimensions='X 长度 60 mm；Y 宽度 40 mm；Z 厚度 10 mm；中心贯穿孔直径 12 mm，孔数 1；实体数 1'

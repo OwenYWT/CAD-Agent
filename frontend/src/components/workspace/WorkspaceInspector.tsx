@@ -205,7 +205,8 @@ export default function WorkspaceInspector({
             <div className="ww-inspector-section__header"><div><h3>物料清单</h3><p>来自当前版本持久化的 FreeCAD Assembly 原生 BOM。</p></div>{canExport && bomState === "succeeded" && bom?.csv_download_url ? <button className="workspace-button" onClick={() => void downloadFile(bom.csv_download_url!, "bom.csv")} type="button"><Icon name="download" size={14} />CSV</button> : null}</div>
             {bomState === "loading" ? <p className="ww-inspector-empty">正在读取已验证的 BOM…</p> : null}
             {bomState === "not_applicable" ? <p className="ww-inspector-empty">当前版本不是装配体，无需生成 BOM。</p> : null}
-            {bomState === "missing" ? <p className="ww-inspector-empty">当前历史版本没有 BOM 证据。</p> : null}
+            {bomState === "missing" ? <p className="ww-inspector-empty">当前版本没有任务 BOM。原生模型提交后，可在“分支与发布”中的“版本发布与 BOM”生成并查看清单。
+              {branchContent && <button type="button" className="workspace-button mt-2" onClick={() => guardDraft(() => onTabChange ? onTabChange("versions") : setTab("versions"))}>前往版本</button>}</p> : null}
             {bomState === "unsupported" ? <p className="ww-inspector-empty">当前 FreeCAD 运行时不支持原生 Assembly BOM。</p> : null}
             {bomState === "cancelled" ? <p className="ww-inspector-empty">BOM 生成已取消。</p> : null}
             {bomState === "stale_revision" ? <p className="ww-inspector-empty">BOM 属于另一版本，请切回对应版本后查看。</p> : null}

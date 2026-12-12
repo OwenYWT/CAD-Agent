@@ -187,13 +187,16 @@ def resolve_inventory(items, requirements, comparison_spans, unsupported, *, des
         start, end = item['source_span']
         refs = []
         if item['category'] == 'count':
-            refs = [r['requirement_id'] for r in requirements if r['kind'] in {'hole_count', 'solid_count'}
+            refs = [r['requirement_id'] for r in requirements if r['kind'] in {'hole_count', 'base_mount_hole_count', 'solid_count'}
                     and r['source_span'][0] <= start and end <= r['source_span'][1]]
             if not refs:
                 refs = [r['reference_id'] for r in design_requests
                         if r['source_span'] == [start, end]]
                 if refs:
                     item['verification_domain'] = 'cad_document_delivery'
+        elif item['category'] == 'feature_group':
+            refs = [r['requirement_id'] for r in requirements if r['kind'] == 'base_mount_hole_count'
+                    and r['source_span'][0] <= start and end <= r['source_span'][1]]
         elif item['category'] == 'feature_position':
             refs = [r['requirement_id'] for r in requirements if r['kind'] == 'hole_position'
                     and r['source_span'][0] <= start and end <= r['source_span'][1]]
@@ -408,6 +411,12 @@ def bind_component_scopes(text, requirements, unsupported, obligations, *, sourc
             continue
         subject = previous[-1]
         owner_start, owner_end = subject['start'], subject['end']
+        if (record['kind'] in {'base_pitch_short', 'base_pitch_long', 'motor_axis_height'}
+                and subject['owners'] == ['加强筋'] and not authorities
+                and re.search(r'[，,。；;\n]', text[owner_end:start])):
+            # A named mounting datum starts its own measurement after the rib
+            # request. A dimension attached directly to the rib still needs scope.
+            continue
         if re.search(r'整体|总共|全模型|\b(?:overall|global|total)\b', text[owner_end:start], re.I):
             continue
         if len(subject['owners']) > 1:

@@ -37,6 +37,12 @@ _COORDINATE_BOX = re.compile(
         rf'(?P<{axis}hi>-?{_NUMBER})\s*(?P<{axis}unit>{_UNIT})?'
         for axis in 'XYZ'), re.I)
 _PROPERTIES = {
+    '轴心距底座安装面': ('motor_axis_height', 'motor_axis_height'),
+    '轴心距底部安装面': ('motor_axis_height', 'motor_axis_height'),
+    '电机轴心高度': ('motor_axis_height', 'motor_axis_height'),
+    '轴心高度': ('motor_axis_height', 'motor_axis_height'),
+    '方口内宽': ('square_mouth_width', 'square_mouth_width'),
+    '方口内边长': ('square_mouth_width', 'square_mouth_width'),
     '夹口': ('gap', 'planar_gap'), '开口': ('gap', 'planar_gap'), '间隙': ('gap', 'planar_gap'),
     'gap': ('gap', 'planar_gap'), 'opening': ('gap', 'planar_gap'),
     '壁厚': ('wall_thickness', 'wall_thickness'), '壁的厚度': ('wall_thickness', 'wall_thickness'),
@@ -157,10 +163,10 @@ _PRESERVATION = re.compile(
     rf'(?P<trailing>{_PRESERVED_PROPERTY})\s*(?:保持)?(?:不变|原值)|'
     rf'(?:preserve|keep)\s+(?:the\s+)?(?P<english>{_PRESERVED_PROPERTY})(?:\s+(?:unchanged|the same))?)', re.I)
 _DESIGN_REQUEST = re.compile(
-    r'(?:^|(?<=[。.!！?？；;\n]))\s*(?:(?:(?:请|帮我|请帮我|给我|麻烦)\s*)?'
-    r'(?:设计|创建|构建|制作|生成|做)\s*(?P<zh>一\s*个|1\s*个)|'
+    r'(?:^|(?<=[，,。.!！?？；;\n]))\s*(?:(?:我想\s*)?(?:(?:请|帮我|请帮我|给我|麻烦)\s*)?'
+    r'(?:设计|创建|构建|制作|生成|打印|做)\s*(?P<zh>一\s*个|1\s*个)|'
     r'(?:please\s+)?(?:design|create|build|make|generate)\s+(?P<en>a|an|one)\b)', re.I)
-_DESIGN_PRODUCT = re.compile(r'板|盒|长方体|正方形|正方体|方块|立方体|圆柱(?:体)?|球(?:体)?|挂钩|外壳|夹具|支架|零件|模型|装配体|组件|'
+_DESIGN_PRODUCT = re.compile(r'板|盒|长方体|正方形|正方体|方块|立方体|圆柱(?:体)?|球(?:体)?|挂钩|外壳|夹具|支架|花器|花瓶|零件|模型|装配体|组件|'
     r'\b(?:plate|box|block|square|cube|rectangle|cylinder|sphere|hook|enclosure|bracket|part|model|assembly)\b', re.I)
 _EQUAL_AXIS_SOLID = re.compile(r'正方体|立方体|\bcube\b', re.I)
 _CLAMP_PLATE = re.compile(
@@ -535,6 +541,8 @@ def extract_requirements(objective: str, *, source_input_id: str = 'objective', 
         comparison = dimension_comparison(match)
         if comparison is None:
             continue
+        if prop == 'thickness' and re.search(r'(?:电机|带筋|L[型形])(?:安装)?支架', objective, re.I) and match['property'] in {'厚度', '厚'} and not re.search(r'(?:总|整体|总体|包络)\s*$', objective[:match.start('property')]):
+            prop = kind = 'mounting_plate_gauge'
         if kind == 'cube_edge' or cube_refs and kind == 'overall_dimension':
             append_cube_edge(match, comparison)
             continue
@@ -580,6 +588,23 @@ def extract_requirements(objective: str, *, source_input_id: str = 'objective', 
                     'rule': 'equal_axis_solid_edge.v1',
                     'source_refs': [length['requirement_id']],
                 }
+    for match in re.finditer(rf'(?:底部|底座|底板)?(?:安装|固定)?孔距\s*(?:为|是|[:：=])?\s*'
+                             rf'(?P<a>{_NUMBER})\s*[×x*]\s*(?P<b>{_NUMBER})\s*(?P<unit>{_METRIC_UNIT})', objective, re.I):
+        # An unqualified adjacent pitch belongs to the preceding base pattern
+        # only when the source names it. A motor flange has a different pitch.
+        prior = re.split(r'[。；;\n]', objective[:match.start()])[-1].rstrip('，, ')
+        previous_clause = re.split(r'[，,]', prior)[-1]
+        if not (match.group().startswith(('底部', '底座', '底板')) or
+                re.search(r'(?:底部|底座|底板)[^，。；]*孔', previous_clause)):
+            continue
+        values = sorted(quantity(match[key], match['unit'])[0] for key in ('a','b'))
+        for prop, value in zip(('base_pitch_short', 'base_pitch_long'), values):
+            append(*match.span(), prop, prop, {'op':'eq','value':value,'unit':'mm'})
+    for match in re.finditer(r'(?<![不未])内腔封底', objective):
+        append(*match.span(), 'sealed_cavity', 'sealed_cavity', {'op': 'eq', 'value': 1., 'unit': 'count'})
+    for match in re.finditer(r'方口(?=(?:空心)?(?:花器|花瓶))', objective):
+        if not any(r['kind'] == 'square_mouth_width' for r in requirements):
+            append(*match.span(), 'square_mouth', 'square_mouth', {'op': 'eq', 'value': 1., 'unit': 'count'})
     for match in [*_LABELLED_COUNT.finditer(objective), *_COUNT.finditer(objective)]:
         if any(a <= match.start('count') < b for a, b in covered):
             continue  # A preceding labelled dimension is not the next line's hole count.
@@ -588,7 +613,12 @@ def extract_requirements(objective: str, *, source_input_id: str = 'objective', 
         kind = 'hole_count' if match['kind'].lower().startswith(('孔', 'hole')) else 'solid_count'
         comparison = relation_comparison(match, float(count), 'count')
         if comparison is not None:
-            append(*match.span(), kind, kind, comparison)
+            start, end = match.span()
+            base = re.search(r'(?:底部|底面)(?:需要|设有|有|设|开设|开)?\s*$', objective[:start])
+            if kind == 'hole_count' and base:
+                start = base.start()
+                kind = 'base_mount_hole_count'
+            append(start, end, kind, kind, comparison)
     for match in list(_SIZED_HOLE_COUNT.finditer(objective)) + list(_CHINESE_SIZED_HOLE_COUNT.finditer(objective)):
         if any(r['kind'] == 'hole_count' and r['source_span'][0] <= match.start('count') < r['source_span'][1]
                for r in requirements):
@@ -670,7 +700,7 @@ def extract_requirements(objective: str, *, source_input_id: str = 'objective', 
         # counted subject. Unknown feature counts stay in the inventory.
         if request['zh']:
             subject = subject.rsplit('的', 1)[-1]
-            subject = re.split(r'放在|放到|放置|安装|固定在|位于|用于|在', subject, maxsplit=1)[0]
+            subject = re.split(r'放在|放到|放置|安装(?!支架)|固定在|位于|用于|在', subject, maxsplit=1)[0]
         else:
             subject = re.split(r'\b(?:with|on|in|onto|for|that|which|to)\b', subject, maxsplit=1, flags=re.I)[0]
         products = list(_DESIGN_PRODUCT.finditer(subject))
@@ -762,8 +792,12 @@ def extract_requirements(objective: str, *, source_input_id: str = 'objective', 
         if primitive in {'cylinder', 'sphere'} and not any(r['kind'].startswith(primitive+'_') for r in requirements):
             append(*owner['source_span'], primitive+'_shape', primitive+'_shape',
                    {'op': 'eq', 'value': 1., 'unit': 'count'})
+    # Mounting datums contained in the measurement name do not introduce a
+    # separate assembly component. Explicit component declarations still own
+    # the requirement through the ordinary scope resolver.
+    datums = [r['source_span'] for r in requirements if r['kind'] in {'base_pitch_short', 'motor_axis_height'}]
     bind_component_scopes(objective, requirements, unsupported, obligations, source_input_id=source_input_id,
-                          external_spans=external_spans)
+                          external_spans=[*external_spans, *datums])
     for through in [r for r in requirements if r['kind'] == 'hole_through']:
         thickness = [r for r in requirements if r['property'] == 'thickness' and r['comparison']['op'] == 'eq'
                      and r['scope'].get('component_region') == through['scope'].get('component_region')]
@@ -1010,13 +1044,34 @@ def bind_acceptance_proposal(objective, acceptance, *, verified_state=None, requ
     """
     extracted = bind_source_quotes(objective, acceptance, verified_state=verified_state,
                                    requirement_sources=requirement_sources)
+    sources = requirement_sources if requirement_sources is not None else [
+        {'source_input_id':'objective', 'source_kind':'user', 'text':objective}]
+    saved = {source['source_input_id']: source for source in sources}
+    quotes = {row.get('requirement_id') or row['obligation_id']: saved[row['source_input_id']]
+              for row in [*extracted['requirements'], *extracted['obligations']]}
+    for check in acceptance.get('checks', []):
+        ref = check.get('binding_ref')
+        kind = check.get('source_kind', 'user')
+        if kind == 'assumption':
+            check['required'] = False
+            continue
+        source = quotes.get(ref) or saved.get(ref)
+        if source is None or source['source_kind'] != kind or not check.get('source_quote') or check['source_quote'] not in source['text']:
+            raise RequirementBindingError('requirement_binding_mismatch', 'quote the saved user input or answer that supplies this check')
+        if ref in saved:
+            matches = [r['requirement_id'] for r in extracted['requirements']
+                       if r['source_input_id'] == ref and r['kind'] == check.get('kind')
+                       and r['source_quote'] in check['source_quote']]
+            if len(matches) == 1:
+                check['binding_ref'] = matches[0]
+        check['required'] = True
     if extracted.get('source_context'):
         acceptance['source_context'] = extracted['source_context']
     else:
         acceptance.pop('source_context', None)
     from app.validation.verification_intent import bind_verification_intent
-    bind_verification_intent(acceptance, requirement_sources if requirement_sources is not None else [
-        {'source_input_id':'objective','source_kind':'user','text':objective}])
+    bind_verification_intent(acceptance, sources)
+    return {row['requirement_id']: row for row in extracted['requirements']}
 
 
 def require_bound_sources(objective, *, verified_state=None, requirement_sources=None):
@@ -1085,8 +1140,18 @@ def validate_requirement_bindings(objective, contract, verified_state=None, *, c
         if rows['unsupported']:
             raise RequirementBindingError('engineering_verification_unavailable', 'confirmed source contains unbound conditions')
         records.update((r['requirement_id'], r) for r in rows['requirements'])
+    bindings = validate_requirement_checks(contract.checks, records)
+    return {'schema_version': 'requirement-bindings.v1', 'status': 'bound',
+            'requirements_digest': canonical_sha256({'objective': objective}),
+            'acceptance_digest': contract.digest(), 'bindings': bindings,
+            'source_obligations': extracted['obligations'],
+            **({'source_context': expected_context_raw} if expected_context else {}),
+            'comparison_policy_id': contract.comparison_policy_id}
+
+
+def validate_requirement_checks(checks, records):
     bindings, covered = [], set()
-    for check in contract.checks:
+    for check in checks:
         if check.source_kind == 'assumption':
             if check.binding_ref in records:
                 raise RequirementBindingError('requirement_binding_mismatch', 'explicit requirement cannot become an assumption')
@@ -1124,9 +1189,4 @@ def validate_requirement_bindings(objective, contract, verified_state=None, *, c
         bindings.append({**record, 'check_ids': [check.check_id], 'status': 'bound'})
     if covered != set(records):
         raise RequirementBindingError('requirement_binding_mismatch', 'coverage missing: ' + ','.join(sorted(set(records) - covered)))
-    return {'schema_version': 'requirement-bindings.v1', 'status': 'bound',
-            'requirements_digest': canonical_sha256({'objective': objective}),
-            'acceptance_digest': contract.digest(), 'bindings': bindings,
-            'source_obligations': extracted['obligations'],
-            **({'source_context': expected_context_raw} if expected_context else {}),
-            'comparison_policy_id': contract.comparison_policy_id}
+    return bindings

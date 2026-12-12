@@ -211,11 +211,11 @@ async def wait_confirmation(payload: dict[str, Any]) -> dict[str, Any]:
     workflow_id = _uuid(payload, "workflow_run_id")
     async with tenant_transaction(tenant_id, principal_id) as connection:
         status = await _workflow_status(connection, workflow_id)
-        if status == WorkflowStatus.RUNNING:
+        if status == WorkflowStatus.RUNNING or (payload.get('question_id') and status == WorkflowStatus.PLANNING):
             await transition_workflow(
                 connection,
                 workflow_id,
-                expected=WorkflowStatus.RUNNING,
+                expected=status,
                 target=WorkflowStatus.WAITING_CONFIRMATION,
             )
         elif status != WorkflowStatus.WAITING_CONFIRMATION:

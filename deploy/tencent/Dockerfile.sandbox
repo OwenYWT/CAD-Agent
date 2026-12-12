@@ -1,8 +1,12 @@
 # Incremental Tencent release from the previously verified AMD64 runtime.
 # Projector and validation updates. verify-images.py MUST check all
-# runtime and vendored source bytes against the release manifest before use.
+# runtime source bytes against the release manifest before use.
 ARG VERIFIED_SANDBOX_IMAGE
 FROM ${VERIFIED_SANDBOX_IMAGE}
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends librsvg2-bin prusa-slicer && rm -rf /var/lib/apt/lists/*
+USER 1000:1000
+RUN test ! -e /opt/cadskills && command -v Xvfb >/dev/null && test -s /etc/fonts/fonts.conf
 COPY backend/sandbox/executor_entry.py /opt/cad-agent/executor_entry.py
 COPY backend/sandbox/freecad_entry.py /opt/cad-agent/freecad_entry.py
 COPY backend/sandbox/step_import_normalization.py /opt/cad-agent/step_import_normalization.py
@@ -11,6 +15,8 @@ COPY backend/sandbox/capability_entry.py /opt/cad-agent/capability_entry.py
 COPY backend/sandbox/freecad_result_channel.py /opt/cad-agent/freecad_result_channel.py
 COPY backend/sandbox/freecad_engineering.py /opt/cad-agent/freecad_engineering.py
 COPY backend/sandbox/freecad_scene.py /opt/cad-agent/freecad_scene.py
+COPY backend/app/dfm/default_knowledge.json /opt/cad-agent/default_knowledge.json
+COPY backend/sandbox/freecad_manufacturing.py /opt/cad-agent/freecad_manufacturing.py
 COPY backend/sandbox/freecad_release.py /opt/cad-agent/freecad_release.py
 COPY backend/app/freecad/sketch_diagnostics.py /opt/cad-agent/freecad_sketch_diagnostics.py
 COPY backend/app/freecad/failure_snapshot.py /opt/cad-agent/freecad_failure_snapshot.py

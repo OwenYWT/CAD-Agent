@@ -9,7 +9,7 @@ import trimesh
 
 from app.config import settings
 from app.dfm import dfm_scoring, rule_store
-from app.dfm.models import DFMRule, RuleViolation
+from app.dfm.models import DFMRule, RuleViolation, StepAnalysisResult
 from app.dfm.rule_engine import DFMRuleEngine
 from app.validation.design_analyzer import DFMGeometryResult
 
@@ -111,6 +111,20 @@ async def test_sla_drain_hole_detects_hollow_cavity():
     violations = await eng.evaluate(hollow, process="SLA")
     drain = [v for v in violations if v.rule_id == "sla_drain_hole"]
     assert drain and drain[0].severity == "warning"
+
+
+@pytest.mark.asyncio
+async def test_manual_dfm_exposes_unmeasured_tool_access_and_distinct_fdm_features():
+    engine = DFMRuleEngine()
+    geo = DFMGeometryResult(is_watertight=True)
+    _, rows = await engine.evaluate_with_evidence(geo, process="CNC")
+    assert next(row for row in rows if row["rule_id"] == "cnc_tool_access")["status"] == "indeterminate"
+    step = StepAnalysisResult(derived_metrics={"bridge_span_mm": 12, "min_feature_size_mm": 2, "min_wall_thickness": 1.3})
+    _, rows = await engine.evaluate_with_evidence(geo, process="FDM", step_data=step)
+    by_rule = {row["rule_id"]: row for row in rows}
+    assert by_rule["fdm_bridge_distance"]["actual_value"] == 12
+    assert by_rule["fdm_bridge_distance"]["status"] == "violated"
+    assert by_rule["fdm_min_feature"]["actual_value"] == 1.3
 
 
 # === full analyzer end-to-end on a real STL, no key ===

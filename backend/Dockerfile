@@ -15,7 +15,6 @@ COPY backend/app ./app
 COPY backend/examples ./examples
 COPY backend/alembic.ini .
 COPY backend/alembic ./alembic
-COPY third_party/cadskills /app/third_party/cadskills
 
 RUN mkdir -p /app/data /tmp/cad-agent-work
 

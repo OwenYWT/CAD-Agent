@@ -26,44 +26,27 @@ def test_runtime_lock_covers_every_local_mcad_dependency() -> None:
 
     assert lock["schema_version"] == "mcad-runtime-lock.v1"
     assert lock["python"]["version"] == "3.12.10"
-    assert lock["node"]["version"] == "22.17.0"
-    assert lock["browser"] == {
-        "name": "chromium-headless-shell",
-        "playwright_revision": "1223",
-        "version": "148.0.7778.96",
-    }
-
     required_python = {
         "build123d": "0.11.1",
         "cadquery": "2.8.0",
         "cadquery-ocp": "7.9.3.1.1",
         "cadquery-ocp-proxy": "7.9.3.1.1",
-        "cadpy": "0.3.9",
         "ezdxf": "1.4.2",
         "networkx": "3.4.2",
         "numpy": "2.4.6",
         "pillow": "11.2.1",
-        "playwright": "1.60.0",
         "trimesh": "4.12.2",
     }
     assert required_python.items() <= lock["python"]["packages"].items()
-    required_node = {
-        "gifenc": "1.0.3",
-        "playwright": "1.60.0",
-        "three": "0.160.0",
-    }
-    assert required_node.items() <= lock["node"]["packages"].items()
     assert set(lock["verified_operations"]) >= {
         "cadquery_generate",
         "build123d_generate",
-        "implicit_cad_export",
         "step_export",
         "stl_export",
         "stl_multibody_split",
         "dxf_export",
         "svg_export",
         "png_snapshot",
-        "cad_inspect",
         "freecad.create_save_reopen_modify",
         "freecad.transaction_abort",
         "freecad.sketch_solve",
@@ -115,7 +98,7 @@ def test_runtime_requirements_are_exactly_pinned_and_locked() -> None:
         name.lower(): version
         for name, version in lock["python"]["packages"].items()
     }
-    separately_installed = {"build123d", "cadpy", "cadquery"}
+    separately_installed = {"build123d", "cadquery"}
     for name, version in locked.items():
         if name in separately_installed:
             continue
@@ -126,7 +109,7 @@ def test_runtime_base_images_are_immutable_multi_arch_references() -> None:
     lock = _runtime_lock()
     dockerfile = (SANDBOX / "Dockerfile").read_text(encoding="utf-8")
 
-    for image in ("python_base", "node_base"):
+    for image in lock["images"]:
         reference = lock["images"][image]
         assert re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", reference)
         assert reference in dockerfile
@@ -135,7 +118,7 @@ def test_runtime_base_images_are_immutable_multi_arch_references() -> None:
     assert ":latest" not in dockerfile
 
 
-def test_runtime_probe_and_skill_sources_are_bundled() -> None:
+def test_runtime_probe_and_native_sources_are_bundled() -> None:
     dockerfile = (SANDBOX / "Dockerfile").read_text(encoding="utf-8")
     capability_entry = (SANDBOX / "capability_entry.py").read_text(
         encoding="utf-8"
@@ -149,9 +132,9 @@ def test_runtime_probe_and_skill_sources_are_bundled() -> None:
     assert "freecad_bom.py" in dockerfile
     assert "runtime-lock.json" in dockerfile
     assert "patch_build123d.py" in dockerfile
-    assert "third_party/cadskills/skills" in dockerfile
-    assert "npm ci" in dockerfile
-    assert "playwright install" in dockerfile
+    assert "visual_render.py" in dockerfile
+    assert "xvfb" in dockerfile
+    assert "third_party/cadskills" not in dockerfile
     # FreeCAD 1.1 treats a bare .py argument as a document to open. Every
     # script boundary must enter console mode and explicitly evaluate source.
     assert 'FreeCADCmd -c' in dockerfile

@@ -44,7 +44,6 @@ python3 scripts/local_bridge.py run --config ~/.cad-bridge.json
 
 此 Bridge 已接入本地及挂载目录的文件交付，实际验收使用 macOS 本地目录。企业 SMB/NFS/PLM 目标需要部署方提供可访问的挂载点或确定厂商接口后验证。它不运行任意插件或 shell 命令，也不自动启动 NC 加工。没有实际 CNC、USB/串口设备型号、协议、机床设置和授权时，不宣称实机执行完成。
 
-现有 Onshape 和 Fusion 连接保持独立。2026-09-09 的本轮环境没有配置 Onshape 凭据，也未提供真实 Fusion 桌面、PLM 或物理机床；这些外部环境不能通过本地文件交付或协议测试替代验收。
 
 ## 接口与部署
 

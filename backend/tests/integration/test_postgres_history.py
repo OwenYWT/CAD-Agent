@@ -185,24 +185,6 @@ async def test_workspace_revisions_restore_feedback_and_tenant_isolation():
     assert feedback["rating"] == "up"
     assert len(await history.get_feedback(request_id)) == 1
 
-    link = await history.save_onshape_link(
-        request_id,
-        user_id,
-        "document",
-        "workspace",
-        None,
-        "translation",
-        "processing",
-        "https://cad.onshape.com/documents/document",
-    )
-    updated = await history.update_onshape_link_status(
-        link["id"],
-        "done",
-        "element",
-        "https://cad.onshape.com/documents/document/e/element",
-    )
-    assert updated and updated["status"] == "done"
-
     intruder = await reconcile_principal(
         user_principal(f"intruder-{suffix}")
     )

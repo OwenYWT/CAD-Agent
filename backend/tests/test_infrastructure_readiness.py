@@ -66,7 +66,7 @@ async def test_scene_can_use_last_verified_worker_image_while_readiness_fails(mo
     now = [10.0]
     available = True
     calls = []
-    async def inspect(_):
+    async def inspect():
         calls.append(None)
         if not available:
             raise TimeoutError()
@@ -74,7 +74,7 @@ async def test_scene_can_use_last_verified_worker_image_while_readiness_fails(mo
 
     monkeypatch.setattr(runtime, "_last_runtime_observation", None)
     monkeypatch.setattr(runtime, "time", SimpleNamespace(monotonic=lambda: now[0]))
-    monkeypatch.setattr(runtime, "run_worker_command", inspect)
+    monkeypatch.setattr(runtime, "inspect_worker_runtime", inspect)
     observed = await runtime.worker_runtime_snapshot()
     assert await runtime.worker_runtime_snapshot(allow_last_observation=True) == observed
     assert len(calls) == 1

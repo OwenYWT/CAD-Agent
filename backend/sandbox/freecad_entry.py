@@ -30,7 +30,7 @@ from freecad_sketch_relations import relation_certificate
 from freecad_topology import TopologyResolutionError, resolve_topology_selector
 from freecad_native_references import NativeReferenceError, NativeReferences
 from freecad_bom import BOMError, run_bom
-from freecad_scene import component_shapes, run_scene
+from freecad_scene import LOD, component_shapes, run_scene
 from freecad_engineering import EngineeringError, run_engineering
 from freecad_result_channel import publish_result
 from freecad_sketch_diagnostics import diagnose_sketch
@@ -1042,6 +1042,8 @@ def _property_set(document: Any, args: dict[str, Any]) -> dict[str, Any]:
             "property_not_found", f"{obj.Name} has no property {property_name}"
         )
     property_type = str(obj.getTypeIdOfProperty(property_name))
+    if any(path == property_name and expression for path, expression in obj.ExpressionEngine):
+        raise FreeCADRunnerError('parameter_not_editable', f'{obj.Name}.{property_name} 由表达式驱动，请修改其来源参数')
     allowed_types = {
         "App::PropertyAngle",
         "App::PropertyBool",
@@ -1211,6 +1213,11 @@ def _assembly_instance(document, args):
     link = document.addObject('App::Link', name)
     link.setLink(source)
     link.Placement = placement
+    # A later explicit document.export can still select a narrower subset.
+    ledger = document.getObject(LEDGER_NAME)
+    selected = getattr(ledger, 'ExportObjects', [])
+    if selected and name not in selected:
+        ledger.ExportObjects = [*selected, name]
     return {'object': name}
 
 
@@ -1416,7 +1423,23 @@ def _validate_subtractive_effect(
         )
 
 
-def _open_document(task: dict[str, Any], plan: dict[str, Any], *, import_evidence=None) -> Any:
+def _step_length_unit(base: Path) -> str:
+    from OCC.Core.IFSelect import IFSelect_RetDone
+    from OCC.Core.STEPControl import STEPControl_Reader
+    from OCC.Core.TColStd import TColStd_SequenceOfAsciiString
+
+    reader = STEPControl_Reader()
+    if reader.ReadFile(str(base)) != IFSelect_RetDone:
+        raise FreeCADRunnerError('native_import_invalid', 'STEP 文件无法解析')
+    lengths = TColStd_SequenceOfAsciiString()
+    reader.FileUnits(lengths, TColStd_SequenceOfAsciiString(), TColStd_SequenceOfAsciiString())
+    units = {lengths.Value(i).ToCString().strip().lower() for i in range(1, lengths.Length() + 1)}
+    if len(units) != 1 or not units <= {'millimetre', 'centimetre', 'metre', 'micrometre', 'inch', 'foot'}:
+        raise FreeCADRunnerError('native_import_unit_unknown', '无法确定唯一且受支持的 STEP 长度单位，请在原软件确认单位后重新导出')
+    return units.pop()
+
+
+def _open_document(task: dict[str, Any], plan: dict[str, Any], *, import_evidence=None, import_units=None) -> Any:
     inputs = task["inputs"]
     base_name = inputs.get("base")
     if base_name is not None:
@@ -1430,6 +1453,9 @@ def _open_document(task: dict[str, Any], plan: dict[str, Any], *, import_evidenc
         document = None
         try:
             if import_format == 'step':
+                source_unit = _step_length_unit(base)
+                if import_units is not None:
+                    import_units['source_length_unit'] = source_unit
                 document = App.newDocument(_name(plan.get('document_name','ImportedModel'),'document name'))
                 shape = Part.read(str(base))
                 if shape.isNull() or not shape.isValid() or not shape.Solids:
@@ -1460,8 +1486,11 @@ def _open_document(task: dict[str, Any], plan: dict[str, Any], *, import_evidenc
                             if parent.tag in {'Objects','ObjectData'} and 'Count' in parent.attrib:
                                 parent.set('Count',str(sum(child.tag=='Object' for child in parent)))
                         xml = ET.tostring(root,encoding='utf-8',xml_declaration=True)
-                        if b'PythonProxy' in xml or b'PythonType' in xml or b'PropertyPythonObject' in xml:
+                        if (b'PythonProxy' in xml or b'PythonType' in xml or b'PropertyPythonObject' in xml
+                                or any(obj.get('type', '').endswith('Python') for obj in root.iter('Object'))):
                             raise FreeCADRunnerError('native_import_unsupported','此 FCStd 含需要自定义 Python 扩展的对象，不能作为可核验原生导入')
+                        if any(el.tag.startswith('XLink') and el.get('file') for el in root.iter()):
+                            raise FreeCADRunnerError('native_import_external_reference', 'FCStd 引用了外部文件。请在原文档中内联所需引用后重新导入')
                         sanitized = OUTPUT_ROOT / 'import-base.FCStd'
                         with zipfile.ZipFile(sanitized,'w',compression=zipfile.ZIP_DEFLATED) as destination:
                             for item in archive.infolist():
@@ -1476,6 +1505,12 @@ def _open_document(task: dict[str, Any], plan: dict[str, Any], *, import_evidenc
                             if property_name in imported_object.PropertiesList:
                                 imported_object.removeProperty(property_name)
             document.recompute()
+            if import_format == 'fcstd':
+                invalid = [obj.Name for obj in document.Objects if not obj.isValid()]
+                if invalid:
+                    raise FreeCADRunnerError('native_import_invalid', 'FCStd 重算后仍有无效对象或引用', details={'objects': ', '.join(invalid[:20])})
+                if import_units is not None:
+                    import_units['source_length_unit'] = 'mm'
             if import_format and (len(document.Objects) > 2000 or not component_shapes(document)):
                 raise FreeCADRunnerError('native_import_invalid','导入文档没有有效实体或超过对象预算')
         except Exception as error:
@@ -1492,7 +1527,7 @@ def _open_document(task: dict[str, Any], plan: dict[str, Any], *, import_evidenc
     return document
 
 
-def _export_document(document: Any, args: dict[str, Any], *, measurement_formats=(), native_references=None) -> dict[str, str]:
+def _export_document(document: Any, args: dict[str, Any], *, measurement_formats=(), native_references=None, import_units=None) -> dict[str, str]:
     formats = list(args["formats"])
     basename = _name(args.get("basename", "model"), "export basename")
     files: dict[str, str] = {}
@@ -1526,7 +1561,14 @@ def _export_document(document: Any, args: dict[str, Any], *, measurement_formats
                     mesh = Mesh.Mesh(solid.tessellate(0.1))
                     mesh.write(Stream=stream, Format='AST', Name=f'component_{index}')
         else:
-            target_shape.exportStl(str(path))
+            import MeshPart
+            # Use the same explicit fine tessellation as a native release. The
+            # implicit OCCT export can emit hundreds of thousands of triangles
+            # for simple lofts and exhaust the independent mesh validator.
+            linear, angular = LOD['fine']
+            mesh = MeshPart.meshFromShape(Shape=target_shape, LinearDeflection=linear,
+                                          AngularDeflection=angular, Relative=False)
+            mesh.write(str(path))
         files["stl"] = str(path)
     if "dxf" in formats:
         path = OUTPUT_ROOT / f"{basename}.dxf"
@@ -1534,9 +1576,12 @@ def _export_document(document: Any, args: dict[str, Any], *, measurement_formats
         files["dxf"] = str(path)
 
     state_path = OUTPUT_ROOT / "state.json"
+    state = project_saved_document(document, fcstd, native_references=native_references)
+    if import_units:
+        state['import_units'] = {**import_units, 'model_length_unit': 'mm'}
     state_path.write_text(
         json.dumps(
-            project_saved_document(document, fcstd, native_references=native_references),
+            state,
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
@@ -1621,7 +1666,8 @@ def _validate_plan(task: dict[str, Any]) -> dict[str, Any]:
 def run_task(task: dict[str, Any]) -> dict[str, Any]:
     plan = _validate_plan(task)
     import_evidence = {}
-    document = _open_document(task, plan, import_evidence=import_evidence)
+    import_units = {}
+    document = _open_document(task, plan, import_evidence=import_evidence, import_units=import_units)
     source_baseline = None
     if task['inputs'].get('base'):
         source_baseline = {'sha256': hashlib.sha256((INPUT_ROOT / task['inputs']['base']).read_bytes()).hexdigest(),
@@ -1847,7 +1893,7 @@ def run_task(task: dict[str, Any]) -> dict[str, Any]:
                 'evidence_json': json.dumps(verification, ensure_ascii=False, allow_nan=False)})
         export_args = plan["operations"][-1]["args"]
         files = _export_document(document, export_args,
-            measurement_formats=task['params'].get('measurement_formats', ()), native_references=references)
+            measurement_formats=task['params'].get('measurement_formats', ()), native_references=references, import_units=import_units)
         if import_evidence:
             try:
                 verify_saved_import(files['fcstd'])

@@ -129,14 +129,14 @@ class DFMAnalyzer:
         compat = dfm_scoring.compute_process_compatibility(violations)
         for evaluated_process in {item['process'] for item in evaluations} | ({process} if process else set()):
             rows = [item for item in evaluations if item['process'] == evaluated_process]
-            if compat.get(evaluated_process) == '不适合':
+            if compat.get(evaluated_process) in {'不适合', '需修改'}:
                 continue
             if not any(item['status'] in {'passed', 'violated'} for item in rows) or any(item['status'] == 'indeterminate' for item in rows):
                 compat[evaluated_process] = '未验证'
             elif evaluated_process not in compat:
                 compat[evaluated_process] = '需人工确认' if any(item['status'] == 'advisory' for item in rows) else '适合'
         summary = "检查证据不完整，无法确认可制造性。" if incomplete else dfm_scoring.build_summary(score, violations)
-        evaluation_status = "failed" if any(v.severity == "critical" for v in violations) else "indeterminate" if incomplete else "warning" if any(v.severity == "warning" for v in violations) else "passed"
+        evaluation_status = "failed" if any(v.severity == "critical" for v in violations) else "warning" if any(v.severity == "warning" for v in violations) else "indeterminate" if incomplete else "passed"
         recommended = process or next((name for name, outcome in compat.items() if outcome == '适合'), '')
 
         n_crit = sum(1 for v in violations if v.severity == "critical")

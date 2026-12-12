@@ -2,6 +2,8 @@
 
 核对日期：2026-09-14。代码基线：`main / cee1c91`；其中应用发布源码为 `7d1dd5e`。本清单覆盖当前工作台、后端接口、工程内核、可选连接和运行保障，依据实际调用关系整理。
 
+2026-12-02 已移除外部 CAD 插件和独立工具目录。历史报告沿用原功能域 21、22 的编号。
+
 “已接入”表示有实际实现及调用入口；每项的适用范围写在说明中。验收范围以文末报告为准，本次文档整理未重新执行全套业务测试，也未重新探测所有外部服务。
 
 | 标记 | 含义 |
@@ -356,48 +358,7 @@
 | 20.08 | 已有文件保护 | 重复交付核验已有文件；本地内容冲突时报告问题，不静默覆盖 | 已接入 |
 | 20.09 | 平台与目标范围 | 当前客户端支持 macOS/Linux，本地真实目录已验收；企业挂载盘、PLM 和物理设备需单独接入验收 | 受限 |
 
-**21 · CAD Skills 能力目录与运行器**
-
-入口：设置→“全部能力”“运行能力”。目录共有 11 项固定上游能力。运行器可上传输入文件、选择动作、编辑结构化参数、查看执行状态/检查/阻塞原因和下载产物。目录成熟度标签来自能力定义，不代表本次部署已通过该能力验收。
-
-| 编号 | 能力 | 实际动作与范围 | 状态 |
-| --- | --- | --- | --- |
-| 21.01 | CAD | 脚本/STEP 生成、几何引用查询、模型差异、坐标系、测量与对齐计算；静态/环绕/剖切快照及 STL/3MF/GLB 导出；需 CAD 运行环境 | 可选 |
-| 21.02 | DXF | 执行二维生成脚本；独立已有 DXF 验证器 CLI 缺失，`validate` 明确阻塞 | 受限 |
-| 21.03 | Implicit CAD | 隐式脚本参数与分辨率设置，静态/环绕/动画快照及 STL/3MF/GLB 导出；实验性，需 JS/图形运行环境 | 可选 |
-| 21.04 | CAD Viewer | 启动或复用独立查看器、创建文件审阅链接；依赖 Node/查看器部署，不能代替主工作台共享权限流程 | 可选 |
-| 21.05 | step.parts | 搜索商品零件、下载并校验 STEP；依赖外部服务 | 可选 |
-| 21.06 | URDF | 执行生成脚本并验证机器人描述文件；不等于完整机器人动力学系统 | 可选 |
-| 21.07 | SRDF / MoveIt | 生成并验证规划组、末端和姿态等语义文件；实际 MoveIt 规划运行需另验收 | 可选 |
-| 21.08 | SDF / Gazebo | 生成、验证模型/世界文件，可调用已安装 Gazebo 做 SDF 检查 | 可选 |
-| 21.09 | SendCutSend | 读取外部官方规格，对指定 DXF/STEP、材料、厚度和服务做上传预检；未接入下单 | 可选 |
-| 21.10 | FDM G-code | 发现切片器、检查网格、切片预演、实际切片和 G-code 静态验证；切片需真实切片器及配置 | 可选 |
-| 21.11 | Bambu Labs | 交接预演、读取序列号/状态、上传、启印、暂停、取消及清错；需部署放行、设备配置和相应明确确认，实机未完成验收 | 可选 / 待验收 |
-
-上传文件是运行器的输入资产，不能据此认定已支持“任意上传 STEP/FCStd → 自动还原原生特征 → 全量共同编辑”。机器人脚本等还受隔离执行器配置限制；缺少依赖返回阻塞。
-
-上传白名单包括 STEP/STP、STL、OBJ、3MF、PLY、GLB/GLTF、DXF、SVG、PNG/GIF、G-code、URDF/SRDF/SDF、Python、JSON、JS/MJS；每个动作再检查适用格式。CAD 与隐式快照可输出适用 PNG/GIF；这些能力不等于主模型视口已提供交互剖切或任意点测量工具。
-
-**22 · 外部 CAD 连接**
-
-入口：导出中的 Onshape；Fusion 使用独立桌面 Add-in/Palette 与后端接口。
-
-| 编号 | 功能 | 说明 | 状态 |
-| --- | --- | --- | --- |
-| 22.01 | Onshape 发布 | 将有权访问的实际 STEP 发布至 Onshape，保存发布关联 | 可选 |
-| 22.02 | Onshape 发布追踪 | 查询翻译状态、刷新发布记录并打开目标文档 | 可选 |
-| 22.03 | Onshape 文档查询 | 列表、创建文档，查询元素及 Part Studio 特征；部分能力通过工具接口 | 可选 / 接口 |
-| 22.04 | Fusion 连接状态 | 桌面连接心跳、在线状态及有依据的 Fusion 运行状态 | 待验收 |
-| 22.05 | Fusion 上下文 | 读取应用、文档、组件、选择、参数、材料、质量、草图、特征及云文件信息 | 待验收 |
-| 22.06 | Fusion 受控修改 | 参数、基础草图、拉伸、孔、圆角、倒角及对象名称/料号/描述/材料操作 | 待验收 |
-| 22.07 | Fusion 预览与批准 | 执行前预览、一次性确认、过期上下文保护、执行结果校验及差异 | 待验收 |
-| 22.08 | Fusion 保存与导出 | 保存、另存、适用 STEP/STL/DXF/F3D/PNG；本地保存受理与云版本处理完成分别记录 | 待验收 |
-| 22.09 | Fusion 恢复控制 | 任务取消、超时、执行日志和结果重传；不确定的修改不自动重做 | 待验收 |
-| 22.10 | Autodesk APS 浏览 | OAuth/PKCE 授权，浏览 Hub、Project、Folder、Item、Version；当前只读 | 可选 / 待验收 |
-
-Onshape 需配置有效账户凭据；历史报告未提供其真实生产发布验收。Fusion 已有合同、服务及适配实现，但 Windows/macOS 真实桌面矩阵仍未完成，不能标成实机可用。
-
-**23 · 接口与工具扩展**
+**23 · 产品接口**
 
 主要供集成开发调用，无完整用户控制台。
 
@@ -409,10 +370,6 @@ Onshape 需配置有效账户凭据；历史报告未提供其真实生产发布
 | 23.04 | 文档与版本 API | 文档、特征、参数、场景、审查、历史、分支、BOM 和文件访问 | 接口 |
 | 23.05 | 工程与交付 API | FEA/CAM、命名发布、配对、文件领取及交付回执 | 接口 |
 | 23.06 | 使用反馈 | 记录评价、实际打印反馈及备注，按请求查询；主工作台未挂接反馈表单 | 接口 |
-| 23.07 | 工具插件框架 | 基础、能力、业务三层注册；参数合同、权限范围、工具池、限流、确认及审计 | 已接入 / 接口 |
-| 23.08 | 已暴露的业务工具 | 当前独立工具 API 加载 Onshape 查询、创建、发布和追踪工具 | 可选 / 接口 |
-| 23.09 | 框架基础工具 | 时间、加法、文本规范化及管理员确认验证示例已实现；当前公共工具路由未全部加载 | 受限 |
-| 23.10 | 插件接入方式 | 通过代码模块和注册配置扩展；没有用户插件市场或完整可视化启停管理台 | 受限 |
 
 **24 · 后台可靠性、部署与运行保障**
 
@@ -450,7 +407,6 @@ Onshape 需配置有效账户凭据；历史报告未提供其真实生产发布
 | 通用 CAM 与实机加工 | 内孔/型腔、多轴后处理、夹具/行程/切削条件及真实机床验收未完成 |
 | 电子、PCB 与固件 | 源码中存在领域标签，未找到完整电路设计、ERC/DRC、固件生成烧录的已挂接调用链 |
 | 自动客服与工单 | 故障摘要可复制；自动邮件、消息、工单投递及管理员额度管理台未完成 |
-| 外部设备与商业 CAD | Fusion 实机、Onshape 实际服务、Bambu 打印机及企业 PLM 等需各自环境验收 |
 | 产品级商业管理 | 订阅、支付、完整用量计费、采购订单、供应商报价和 ERP 同步未完成 |
 | 公开多租户规模化 | 远程执行节点、独立执行凭据、租户资源配额及公开服务容量门禁尚未闭合 |
 | 设置页异常闭环 | 规则/知识管理已有真实接口，但部分失败分支仍缺少明确页面反馈，不应视为设置模块全面验收完成 |
@@ -473,9 +429,7 @@ Onshape 需配置有效账户凭据；历史报告未提供其真实生产发布
 | 17–18 | [EngineeringTasks](../frontend/src/components/workspace/EngineeringTasks.tsx)、[ContourMillingForm](../frontend/src/components/workspace/ContourMillingForm.tsx) | [工程服务](../backend/app/services/document_engineering.py)、[FEA 内核](../backend/sandbox/freecad_engineering.py)、[CAM 内核](../backend/sandbox/freecad_cam.py) |
 | 19 | [ExportDialog](../frontend/src/components/export/ExportDialog.tsx)、[DocumentReleases](../frontend/src/components/workspace/DocumentReleases.tsx) | [发布服务](../backend/app/services/document_releases.py)、[原生发布](../backend/sandbox/freecad_release.py)、[文件接口](../backend/app/api/files.py) |
 | 20 | [LocalBridgePanel](../frontend/src/components/workspace/LocalBridgePanel.tsx) | [Bridge 接口](../backend/app/api/local_bridge.py)、[本地客户端](../backend/app/integrations/local_bridge_client.py) |
-| 21 | [CapabilityCatalog](../frontend/src/components/CapabilityCatalog.tsx)、[CapabilityRunner](../frontend/src/components/CapabilityRunner.tsx) | [能力注册](../backend/app/capabilities/registry.py)、[动作执行](../backend/app/capabilities/runtime.py)、[上传与调用接口](../backend/app/api/capability_actions.py) |
-| 22 | [Onshape 导出](../frontend/src/components/export/ExportDialog.tsx)、[Fusion Add-in](../fusion_addin) | [Onshape 接口](../backend/app/api/onshape.py)、[Fusion 接口](../backend/app/fusion360/api.py)、[Fusion Agent](../backend/app/fusion360/agent_api.py) |
-| 23 | 集成接口与代码模块 | [批量接口](../backend/app/api/batch.py)、[反馈接口](../backend/app/api/feedback.py)、[工具接口](../backend/app/api/agent_tools.py)、[工具框架](../backend/app/tools) |
+| 23 | 集成接口与代码模块 | [批量接口](../backend/app/api/batch.py)、[反馈接口](../backend/app/api/feedback.py) |
 | 24 | 维护工具与 CI | [服务启动](../backend/app/main.py)、[配置](../backend/app/config.py)、[派发服务](../backend/app/services/workflow_dispatch.py)、[腾讯云部署](../deploy/tencent/README.md) |
 
 最近一轮完整验证记录：前端 144 项通过；后端 1437 项通过、158 项跳过、1 项未选执行；独立 PostgreSQL 历史集成 2 项通过。真实 Agent、内核、协作、工程计算和发布交付的专项范围分见以下报告，不能将部分专项成功扩展成全部产品能力验收通过。

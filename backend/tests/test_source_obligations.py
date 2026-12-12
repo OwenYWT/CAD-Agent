@@ -280,3 +280,19 @@ def test_confirmed_compatible_diameter_bound_does_not_create_another_population(
     result = extract_source_requirements(text, requirement_sources=sources)
     assert not result['unsupported'], result
     assert validate_requirement_bindings(text, contract_for(text, result['requirements']), requirement_sources=sources)['status'] == 'bound'
+
+
+def test_motor_bracket_and_vase_bind_the_product_owners_in_the_original_requests():
+    from tests.e2e.source_obligation_fixture import bind
+    bracket = ('我是一个硬件设计，我想帮我设计一个 NEMA 17 步进电机安装支架，采用 6061 铝合金，厚度 5mm，'
+               '底部需要四个固定孔，增加加强筋，适合 CNC 加工，能够实际制造和装配的工程零件。')
+    vase = ('我是一个3D打印极客，我想打印一个方口空心花器。筒身带有模拟布料垂落的纵向褶皱，'
+            '底部随褶皱自然分开，仿佛一块布包裹方筒垂坠而下，软硬质感形成有趣反差。')
+    rows = lambda text: {c['kind']: c['comparison']['value'] for c in bind(text)['checks']}
+    assert rows(bracket) == {'mounting_plate_gauge': 5, 'base_mount_hole_count': 4}
+    assert rows(vase) == {'square_mouth': 1}
+    assert rows(bracket + '底座孔距60×40 mm，轴心距底座安装面35 mm，最小立铣刀是 Ø6 mm。') == {
+        'mounting_plate_gauge': 5, 'base_mount_hole_count': 4, 'base_pitch_short': 40, 'base_pitch_long': 60,
+        'motor_axis_height': 35}
+    assert rows(vase + '方口内宽60 mm，高度160 mm，内腔封底。') == {
+        'square_mouth_width': 60, 'overall_dimension': 160, 'sealed_cavity': 1}

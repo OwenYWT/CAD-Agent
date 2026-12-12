@@ -20,7 +20,8 @@ def test_invalid_memory_configuration_is_explicitly_rejected(value):
 
 def test_execution_composition_never_silently_uses_wire_memory_default():
     root=Path(__file__).resolve().parents[1]/'app'
-    paths=[*root.glob('workflows/handlers/*.py'),root/'execution/compat_executor.py',root/'execution/capability_adapter.py']
+    paths = [*root.glob('workflows/handlers/*.py'), root/'execution/compat_executor.py',
+             Path(__file__).with_name('native_execution_adapter.py')]
     violations=[]
     for p in paths:
         for node in ast.walk(ast.parse(p.read_text())):

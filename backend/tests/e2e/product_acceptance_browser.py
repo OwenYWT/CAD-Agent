@@ -342,6 +342,9 @@ def run():
         assert second_task['status']=='succeeded',second_task.get('error_message')
         second_change = call('GET','/api/change-sets/'+second_task['change_set']['id'])
         assert second_change['base_revision_id']==doc['head_revision_id']
+        check = next(c for c in second_change['validation_summary']['modification_checks'] if c['quantity']=='Pad.Length')
+        assert (check['before'], check['after'], check['status']) == (6, 7, 'passed')
+        assert second_change['validation_summary']['modification_state_sha256']['base'] == first_change['validation_summary']['modification_state_sha256']['candidate']
         assert second_task['request_payload']['operation_context']['source_candidate_revision_id']==first_change['candidate_revision_id']
         assert call('GET',path)['head_revision_id']==doc['head_revision_id']
         commit(second_change['id'])
@@ -634,18 +637,30 @@ def run():
                 expect(page.get_by_test_id('view-identity')).to_contain_text('Saved revision')
                 expect(page.locator('.ww-agent-panel').get_by_role('region',name='User requirements',exact=True).last).to_be_visible()
                 expect(page.locator('.ww-agent-panel').get_by_role('textbox',name='Ask Agent',exact=True)).to_be_visible()
+                expect(page.locator('.ww-agent-panel').get_by_role('button',name='Send request',exact=True)).to_be_visible()
                 page.locator('.workspace-header').get_by_role('button',name='Switch to Chinese',exact=True).click()
                 records.append('native_chrome_english_identity_and_precision')
                 page.get_by_role('button',name=svg_fixture['title'],exact=False).first.click()
                 page.get_by_role('button',name='展开模型',exact=True).click()
                 svg_view=page.get_by_test_id('svg-viewport')
                 expect(svg_view.get_by_role('img',name='二维工程图预览',exact=True)).to_be_visible()
-                page.wait_for_function('e=>Number(e.dataset.zoom)>0 && (e.querySelector("img")?.naturalWidth ?? 0)>0',arg=svg_view.element_handle())
-                fit=float(svg_view.get_attribute('data-zoom'))
+                # The opening animation changes the viewport while the SVG loads.
+                # Fit is relative to the current content box on every resize.
+                fit_geometry = """e => {
+                    const image = e.querySelector('img'), css = getComputedStyle(e);
+                    if (!image?.naturalWidth || !image.naturalHeight) return false;
+                    const width = e.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+                    const height = e.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
+                    const fit = Math.min(width / image.naturalWidth, height / image.naturalHeight);
+                    const bounds = image.getBoundingClientRect();
+                    return Math.abs(bounds.width-image.naturalWidth*fit) <= 1
+                        && Math.abs(bounds.height-image.naturalHeight*fit) <= 1;
+                }"""
+                page.wait_for_function(fit_geometry,arg=svg_view.element_handle())
                 page.get_by_role('button',name='放大二维图',exact=True).click();page.get_by_role('button',name='放大二维图',exact=True).click()
-                expect(svg_view).not_to_have_attribute('data-zoom',str(fit))
+                page.wait_for_function('e=>{const r=e.querySelector("img").getBoundingClientRect();return r.width>e.clientWidth || r.height>e.clientHeight}',arg=svg_view.element_handle())
                 page.get_by_role('button',name='适应视图',exact=True).click()
-                page.wait_for_function('(v)=>Math.abs(Number(v.element.dataset.zoom)-v.expected)<1e-6',arg={'element':svg_view.element_handle(),'expected':fit})
+                page.wait_for_function(fit_geometry,arg=svg_view.element_handle())
                 page.set_viewport_size({'width':320,'height':900})
                 page.wait_for_function('e=>e.querySelector("img").getBoundingClientRect().width<=e.clientWidth',arg=svg_view.element_handle())
                 records.append('actual_cad_svg_projection_zoom_and_fit_resize')

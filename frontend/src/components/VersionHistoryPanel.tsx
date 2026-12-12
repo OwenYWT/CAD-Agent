@@ -95,7 +95,8 @@ export default function VersionHistoryPanel({
     setError(null);
     try {
       const snapshot = await getModelSnapshot(snapshotId);
-      if (contextGeneration.current !== generation) return;
+      // Closing the inspector can unmount this panel while the snapshot loads.
+      // The workspace checks the active session and panel before sending the request.
       const accepted = await onRestore(snapshot);
       if (accepted === false) throw new Error("当前连接不可用，未提交版本恢复任务");
     } catch (reason) {

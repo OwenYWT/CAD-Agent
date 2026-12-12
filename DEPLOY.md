@@ -1,6 +1,6 @@
 # 部署与上线检查
 
-本文描述当前仓库已验证的单机部署边界。开发环境见 [docs/development.md](docs/development.md)，Fusion 360 工作站安装见 [docs/fusion360-installation.md](docs/fusion360-installation.md)。
+本文描述当前仓库已验证的单机部署边界。开发环境见 [docs/development.md](docs/development.md)。
 
 ## 部署拓扑
 
@@ -26,6 +26,8 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 把随机值写入 `AUTH_TOKEN_SECRET`，并检查以下配置：
 
 - 设置真实 `MOONSHOT_API_KEY`，或完整配置 Azure/OpenAI-compatible provider。
+- `workflow-worker` 默认有 4 个持久化任务槽位，最多 3 个同时用于模型操作。即使模型服务停滞，FreeCAD 执行、几何检查等已就绪的 CAD 操作仍可被领取。纯 CAD 负载可使用全部 4 个槽位。
+- 在 `backend/.env` 中用 `WORKER_PROVIDER_IDLE_TIMEOUT_S` 设置模型连续无有效响应的容忍时间，默认 900 秒。选择该值时应覆盖正常的首段等待和非流式完整响应时间。超时记录为 `ProviderIdleTimeout`，Worker 结束本次调用，不自动重发。变更配置后需要重新创建 `workflow-worker` 容器。
 - 保持 `AUTH_REQUIRED=true`、`AUTH_DEV_EXPOSE_CODE=false` 和 `DURABLE_CONTROL_PLANE_ENABLED=true`。MCAD 写请求只有 Durable 链路，不再存在可切换的旧写链路。
 - 设置 `DATABASE_URL=postgresql+asyncpg://...`，数据库密码如含特殊字符必须 URL 编码。
 - 设置对象存储 endpoint、access key、secret 和 bucket；非本地环境必须使用 HTTPS。
@@ -33,9 +35,7 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 - 私测邀请码模式保持 `AUTH_CODE_FLOWS_ENABLED=false`；删除模板邀请码，改成实际发放的单次邀请码。
 - 如启用验证码流程，设置 `AUTH_CODE_FLOWS_ENABLED=true`，并完整配置腾讯云 SMS 或自有 webhook；不得使用 `disabled/log` provider。
 - `CORS_ORIGINS` 只包含真实 HTTPS 域名。
-- `CADSKILLS_ENABLE_BAMBU_LAN=false` 默认保持关闭。
-- `CADSKILLS_ISOLATED_EXECUTOR=[]` 表示禁止上传的 Python/JavaScript generator 在宿主机执行。只有部署受控隔离 runner 后才能配置命令前缀。
-- 不要把模型密钥、数据库密码、对象存储密钥、Fusion token、Bambu access code、短信凭据或真实 `backend/.env` 提交到仓库或日志。
+- 不要把模型密钥、数据库密码、对象存储密钥、短信凭据或真实 `backend/.env` 提交到仓库或日志。
 
 认证、持久控制平面或生产沙箱配置不安全时进程会直接终止。依赖暂时不可达时 `/ready` 返回 `503`，不能接收流量。
 
@@ -76,7 +76,7 @@ docker compose ps
 
 `migrate` 和 `minio-init` 应显示成功退出；`postgres`、`minio`、`temporal`、`backend`、`workflow-worker`、`frontend` 应处于运行状态，`backend` 最终应健康。API 会等数据库迁移完成，前端会等 `/ready` 通过。
 
-API/Worker 镜像从仓库根目录构建，以包含 `third_party/cadskills`；镜像内同时包含 Docker CLI 和 SDK。`SANDBOX_WORK_DIR` 默认 `/tmp/cad-agent-work`，必须在宿主机、API、Worker 中以相同绝对路径挂载，`TMPDIR` 也必须相同，内核兄弟容器才能读取输入和写回结果。macOS/Podman 使用共享路径时应采用实际绝对路径（例如 `/private/tmp/cad-agent-work`）。
+API/Worker 镜像从仓库根目录构建；镜像内同时包含 Docker CLI 和 SDK。`SANDBOX_WORK_DIR` 默认 `/tmp/cad-agent-work`，必须在宿主机、API、Worker 中以相同绝对路径挂载，`TMPDIR` 也必须相同，内核兄弟容器才能读取输入和写回结果。macOS/Podman 使用共享路径时应采用实际绝对路径（例如 `/private/tmp/cad-agent-work`）。
 
 Podman 的 Docker-compatible socket 需要单独映射至 `/var/run/docker.sock`；使用 SELinux 的 Podman 虚拟机还需为该 socket 的控制平面容器配置适当权限。本轮本机验证对 API/Worker 使用 `--security-opt label=disable`，内核任务仍保持 network none、只读根文件系统、cap drop 和资源限制。不要仅修改 `SANDBOX_RUNTIME` 而遗漏 socket、路径共享或权限配置。
 
@@ -141,18 +141,9 @@ curl --include --no-buffer --max-time 5 \
 
 不能只以 HTTP 200 或 `success=true` 作为工程质量结论。
 
-## 4. CAD Skills 检查
+升级前请停止旧插件接单并等待在途操作结束。迁移 `0034_archive_cad_integrations` 将七张退役集成表移到 `cad_plugin_archive`，保留历史行、外键、隔离策略和对象存储文件。常规原生应用镜像回退沿用现有数据库版本。需要恢复旧插件服务时，在停写并备份数据库后，单独回退本次迁移至 `0033_tenant_billing_foundation`，再启动旧连接器。
 
-使用已登录凭据调用 `GET /api/capabilities`。11 项能力会分别报告依赖状态：
-
-- G-code 需要 OrcaSlicer、PrusaSlicer 或 CuraEngine CLI，以及明确的 profile JSON。
-- Implicit CAD 使用统一 Runtime 内固定的 Node/npm 依赖和隔离执行器。
-- URDF/SRDF/SDF 的仿真或验证可能需要 Gazebo、MoveIt 等外部工具。
-- Bambu LAN 需要部署开关、设备网络、请求确认和短期 access code。
-
-部分能力为 `blocked` 不应拖垮整个服务，也不能被写成“全部可执行”。部署验收应记录每项实际依赖状态。
-
-## 5. 更新、备份与恢复
+## 4. 更新、备份与恢复
 
 更新前至少备份：
 
@@ -177,15 +168,11 @@ docker compose ps
 
 确认 `migrate` 成功、Worker poller 出现在 `/ready` 后，再重复第 3、4 节并恢复流量。正式域名应由 HTTPS 终止层转发到 `127.0.0.1:8080`。
 
-## 6. 辅助启动脚本的边界
+## 5. 辅助启动脚本的边界
 
 `setup.sh`、`start-web.ps1` 是旧的本地单进程辅助路径，不会启动 PostgreSQL、MinIO、Temporal 或独立 Workflow Worker，不能作为当前持久 MCAD 产品路径的生产部署器。需要热更新时按 [开发文档](docs/development.md) 启动完整依赖；生产始终使用受管部署配置。
 
-## 7. Fusion 360 上线状态
-
-Fusion Connector 的 schema、HTTP、Palette controller、Dispatcher 和纯 Python facade 测试不能替代真实桌面 Fusion。完成 [Windows/macOS 验收矩阵](docs/fusion360-installation.md#8-windowsmacos-真实-fusion-验收门槛) 前，不得把该集成标记为 production-ready。
-
-## 8. 腾讯云独立部署（2026-09-13）
+## 6. 腾讯云独立部署（2026-09-13）
 
 新版入口为 https://www.wordswave.ai，原 https://wordswave.ai 保留。
 新旧数据库独立，旧账号和项目没有自动迁移。

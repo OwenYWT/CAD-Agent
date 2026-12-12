@@ -134,6 +134,7 @@ def mcad_agent_v2_request_payload(
     structured_modification: FreeCADStructuredModificationV1 | None = None,
     revision_restore: FreeCADRevisionRestoreV1 | None = None,
     expected_state_version: int | None = None,
+    clarifications: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Canonical immutable V2 payload used by WorkflowRun idempotency."""
     payload = {
@@ -146,6 +147,8 @@ def mcad_agent_v2_request_payload(
         "output_formats": list(output_formats),
         "confirmation_timeout_seconds": confirmation_timeout_seconds,
     }
+    if clarifications:
+        payload["clarifications"] = clarifications
     if modeling_backend != "cadquery":
         payload["modeling_backend"] = modeling_backend
     if operation_context is not None:
@@ -182,6 +185,7 @@ async def start_mcad_agent_v2_workflow(
     structured_modification: FreeCADStructuredModificationV1 | None = None,
     revision_restore: FreeCADRevisionRestoreV1 | None = None,
     expected_state_version: int | None = None,
+    clarifications: list[dict[str, Any]] | None = None,
     native_import_bytes: bytes | None = None,
 ) -> tuple[UUID, WorkflowHandle | None]:
     """Fail closed on V2 readiness, persist once, then start V2 idempotently."""
@@ -200,6 +204,7 @@ async def start_mcad_agent_v2_workflow(
         modeling_backend=modeling_backend,
         operation_context=operation_context,
         structured_modification=structured_modification,
+        clarifications=clarifications,
         revision_restore=revision_restore,
         expected_state_version=expected_state_version,
     )
@@ -247,6 +252,7 @@ async def start_mcad_agent_v2_workflow(
             modeling_backend=modeling_backend,
             operation_context=operation_context,
             structured_modification=structured_modification,
+            clarifications=clarifications,
             revision_restore=revision_restore,
             objective=objective,
             existing_code=existing_code,
@@ -364,6 +370,7 @@ async def start_mcad_check_workflow(
     material: str | None = None,
     timeout_seconds: int = 120,
     configuration_scoped_idempotency: bool = False,
+    min_end_mill_diameter_mm: float | None = None,
 ) -> tuple[UUID, WorkflowHandle | None]:
     """Persist and idempotently start a read-only engineering-check run."""
     idempotency_key = idempotency_key.strip()
@@ -391,7 +398,7 @@ async def start_mcad_check_workflow(
         configuration = None
         if configuration_scoped_idempotency:
             configuration = await capture_configuration(connection, tenant_id=tenant_id,
-                principal_id=principal_id, process=process)
+                principal_id=principal_id, process=process, min_end_mill_diameter_mm=min_end_mill_diameter_mm)
             idempotency_key = f"{idempotency_key}:{configuration['sha256']}"
         previous = (await connection.execute(text("""
             SELECT project_id, requested_by_principal_id, kind, request_payload
@@ -408,7 +415,7 @@ async def start_mcad_check_workflow(
         else:
             if configuration is None:
                 configuration = await capture_configuration(connection, tenant_id=tenant_id,
-                    principal_id=principal_id, process=process)
+                    principal_id=principal_id, process=process, min_end_mill_diameter_mm=min_end_mill_diameter_mm)
             request_payload["rule_configuration"] = configuration
         created = await create_workflow(
             connection,
@@ -446,6 +453,7 @@ async def confirm_mcad_workflow(
     accepted: bool,
     note: str = "",
     workflow_kind: str | None = None,
+    question_id: str | None = None,
 ) -> None:
     client = await get_temporal_client()
     workflow_id = (
@@ -456,7 +464,7 @@ async def confirm_mcad_workflow(
     handle = client.get_workflow_handle(workflow_id)
     await handle.signal(
         "confirmation",
-        {"accepted": accepted, "note": note[:4000]},
+        {"accepted": accepted, "note": note[:4000], **({'question_id':question_id} if question_id else {})},
     )
 
 

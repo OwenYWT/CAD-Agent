@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError, is_cancelled_exception
 
 
 @workflow.defn(name='ModelJobWorkflow')
@@ -37,6 +37,12 @@ class ModelJobWorkflow:
             # Rollover only the polling history; the same job and provider call
             # continue. This is not a generation retry or a waiting deadline.
             workflow.continue_as_new(request)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ActivityError) as exc:
+            # An interrupted DB activity wraps cancellation in ActivityError.
+            # Released runs without the marker closed before scheduling cleanup.
+            if isinstance(exc, ActivityError) and (
+                not is_cancelled_exception(exc) or not workflow.patched('model-job-cancel-inflight-control-v1')
+            ):
+                raise
             await asyncio.shield(self.control('cancel',reference))
             raise

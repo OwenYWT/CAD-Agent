@@ -68,7 +68,7 @@ class TopologyResolver:
         target: VerificationTarget,
         *,
         feature_id: str | None = None,
-        backend: Literal["cadquery", "fusion", "onshape", "step"] = "step",
+        backend: Literal["cadquery", "step"] = "step",
         backend_object_id: str | None = None,
         revision_id: str | None = None,
         evidence_ref: str | None = None,
@@ -118,7 +118,7 @@ class TopologyResolver:
         self,
         *,
         feature_id: str,
-        backend: Literal["cadquery", "fusion", "onshape", "step"],
+        backend: Literal["cadquery", "step"],
         backend_object_id: str,
         selector: TopologySelector | None = None,
         revision_id: str | None = None,
@@ -131,11 +131,6 @@ class TopologyResolver:
             backend_object_id=backend_object_id,
             selector=selector,
             revision_id=revision_id,
-            resolution_state=(
-                "resolved"
-                if selector is not None and backend in {"fusion", "onshape"}
-                else "hinted"
-            ),
             verification_target_ids=verification_target_ids,
             notes=notes,
         )

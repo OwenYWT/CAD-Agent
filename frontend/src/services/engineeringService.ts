@@ -10,4 +10,3 @@ export * from "./clients/revisions";
 export * from "./clients/changes";
 export * from "./clients/checks";
 export * from "./clients/downloads";
-export * from "./clients/onshape";

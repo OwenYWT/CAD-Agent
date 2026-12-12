@@ -89,7 +89,7 @@ def generation(page, client):
     objective = '制作适配 iPhone 17 Pro Max 的手机壳，用于概念外观评估。验收任务 ' + uuid4().hex[:8]
     page.get_by_role('button', name='新建设计', exact=True).click()
     page.get_by_role('textbox', name='工程需求', exact=True).fill(objective)
-    page.get_by_role('button', name='开始创建', exact=True).click()
+    page.get_by_role('button', name='补充设计依据', exact=True).click()
     intake = page.get_by_role('region', name='执行前需求确认', exact=True)
     expect(intake.get_by_role('button', name='按概念外形继续', exact=True)).to_be_disabled()
     expect(intake).to_contain_text('概念外形，适配未验证')
@@ -150,7 +150,7 @@ def geometry_intake(page, client):
     objective='创建一个 100×60×3 mm 的长方形板，不添加孔、槽或其他特征。'
     page.get_by_role('button',name='新建设计',exact=True).click()
     page.get_by_role('textbox',name='工程需求',exact=True).fill(objective)
-    page.get_by_role('button',name='开始创建',exact=True).click()
+    page.get_by_role('button',name='补充设计依据',exact=True).click()
     intake=page.get_by_role('region',name='执行前需求确认',exact=True)
     expect(intake.get_by_role('textbox',name='关键尺寸依据',exact=True)).to_have_value('100×60×3 mm')
     assert '适配未验证' not in intake.inner_text()

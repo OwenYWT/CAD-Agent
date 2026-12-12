@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.execution.backend import MaterializedExecutionOutcome
-from app.execution.capability_adapter import CapabilityExecutionAdapter
+from tests.native_execution_adapter import CapabilityExecutionAdapter
 from app.execution.compat_executor import (
     CompatibilityExecutor,
     _normalized_error_type,
@@ -318,15 +318,15 @@ async def test_backend_forwards_only_typed_json_capability_task(tmp_path):
     )
     task = {
         "schema_version": "mcad-capability-task.v1",
-        "capability": "cad",
-        "operation": "inspect",
-        "params": {"operation": "refs", "output": "inspect.json"},
+        "capability": "geometry",
+        "operation": "validate",
+        "params": {"artifacts": [{"role": "input", "format": "step"}], "output": "inspect.json"},
         "inputs": {"input": "input-part.step"},
     }
     source_code = json.dumps(task, sort_keys=True, separators=(",", ":"))
     spec = _spec(
-        capability="mcad.cad",
-        operation="inspect",
+        capability="mcad.geometry",
+        operation="validate",
         mode="analysis",
         source=ExecutionSource(
             language="json",

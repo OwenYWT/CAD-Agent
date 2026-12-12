@@ -68,7 +68,7 @@ export function engineeringMeasurements(report: RecordValue) {
       }
     }
     if (v2 && kind === 'hole_through' && comparison.op === 'eq' && comparison.value === 1) expectedText = '贯通';
-    const predicate = ['assembly_predicate', 'cube_shape', 'sphere_shape', 'cylinder_shape'].includes(String(kind));
+    const predicate = ['assembly_predicate', 'cube_shape', 'sphere_shape', 'cylinder_shape', 'square_mouth', 'sealed_cavity'].includes(String(kind));
     if (v2 && predicate && comparison.op === 'eq' && comparison.value === 1) expectedText = '满足';
     const measuredText = kind === 'hole_through'
       ? measured.map(v => v === 1 ? '贯通' : v === 0 ? '未贯通' : '未知').join('、')

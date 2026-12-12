@@ -8,9 +8,13 @@ from app.execution.canonical import canonical_sha256
 
 
 async def capture_configuration(connection, *, tenant_id: UUID, principal_id: UUID,
-                                process: str | None, origin: str = "admission") -> dict:
+                                process: str | None, origin: str = "admission", min_end_mill_diameter_mm: float | None = None) -> dict:
     from app.dfm.postgres_store import configured_rules
-    return freeze_rules(await configured_rules(connection, tenant_id=tenant_id, process=process),
+    rules = await configured_rules(connection, tenant_id=tenant_id, process=process)
+    if rule_process(process) == 'CNC' and min_end_mill_diameter_mm is not None:
+        rules = [rule.model_copy(update={'threshold_min': max(rule.threshold_min or 0, min_end_mill_diameter_mm / 2)})
+                 if rule.id == 'cnc_min_fillet' and rule.unit == 'mm' else rule for rule in rules]
+    return freeze_rules(rules,
         tenant_id=tenant_id, principal_id=principal_id, process=process, origin=origin)
 
 

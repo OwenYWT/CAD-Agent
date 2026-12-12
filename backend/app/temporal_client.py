@@ -164,44 +164,25 @@ async def temporal_round_trip() -> dict:
     return {"status": "success", "workflow_id": marker, "result": result}
 
 
-class WorkerCommandConflict(ValueError):
-    pass
-
-
-async def run_worker_command(command: dict | None) -> dict:
-    """Reuse the durable result for the same owner and immutable request."""
+async def inspect_worker_runtime() -> dict:
+    """Share one short-lived engine inspection across API replicas."""
     from datetime import timedelta
     from temporalio.common import WorkflowIDReusePolicy
     from temporalio.exceptions import WorkflowAlreadyStartedError
     from app.execution.canonical import canonical_sha256
 
     client = await get_temporal_client()
-    if command is None:
-        # Share a short-lived health observation across API replicas.
-        window = int(time.time()) // _RUNTIME_OBSERVATION_SECONDS
-        deployment = canonical_sha256(settings.sandbox_image)
-        workflow_id = f"runtime-inspection:{settings.temporal_task_queue}:{deployment}:{window}"
-    else:
-        workflow_id = f"cad-skills:{command['owner']}:{command['request_id']}"
-    digest = canonical_sha256(command) if command is not None else ""
-    started_here = True
+    window = int(time.time()) // _RUNTIME_OBSERVATION_SECONDS
+    deployment = canonical_sha256(settings.sandbox_image)
+    workflow_id = f"runtime-inspection:{settings.temporal_task_queue}:{deployment}:{window}"
     try:
         handle = await client.start_workflow(
-            "NativeWorkerWorkflow", command, id=workflow_id, task_queue=settings.temporal_task_queue,
-            execution_timeout=timedelta(minutes=16 if command is not None else 6),
-            id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE, memo={"command_hash": digest})
+            "NativeWorkerWorkflow", None, id=workflow_id, task_queue=settings.temporal_task_queue,
+            execution_timeout=timedelta(minutes=6), id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+        )
     except WorkflowAlreadyStartedError:
-        started_here = False
         handle = client.get_workflow_handle(workflow_id)
-        if command is not None and await (await handle.describe()).memo_value("command_hash") != digest:
-            raise WorkerCommandConflict("request_id already belongs to different action parameters")
-    try:
-        return await handle.result()
-    except asyncio.CancelledError:
-        if started_here and command is not None:
-            await handle.cancel()
-            await asyncio.gather(handle.result(), return_exceptions=True)
-        raise
+    return await handle.result()
 
 
 async def worker_runtime_snapshot(*, allow_last_observation: bool = False) -> RuntimeSnapshot:
@@ -220,7 +201,7 @@ async def worker_runtime_snapshot(*, allow_last_observation: bool = False) -> Ru
         return previous[2]
 
     try:
-        facts = await asyncio.wait_for(run_worker_command(None), settings.dependency_readiness_timeout_s)
+        facts = await asyncio.wait_for(inspect_worker_runtime(), settings.dependency_readiness_timeout_s)
     except (OSError, RuntimeError, WorkflowFailureError, RPCError) as exc:
         if previous is not None:
             return previous[2]

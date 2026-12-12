@@ -11,6 +11,7 @@ from pathlib import Path
 import FreeCAD as App
 import MeshPart
 import Part
+from freecad_state_projector import final_solid_objects, world_shape
 from freecad_topology import resolve_topology_selector, TopologyResolutionError
 
 LOD = {'coarse': (0.8, 0.8), 'medium': (0.15, 0.35), 'fine': (0.03, 0.12)}
@@ -18,39 +19,15 @@ MAX_INSTANCES = 5000
 MAX_MESH_BYTES = 128 * 1024 * 1024
 
 
-def _parent_placement(document, obj):
-    parents = [p for p in document.Objects if p.TypeId == 'App::Part' and obj in p.Group]
-    if len(parents) > 1:
-        raise ValueError('component belongs to multiple placement containers')
-    if not parents:
-        return App.Placement()
-    parent = parents[0]
-    return _parent_placement(document, parent).multiply(parent.Placement)
-
-
-def component_shapes(document, *, visible_only=False):
+def component_shapes(document, *, visible_only=False, export_scope=True):
     """Body tips, standalone solids and links, without intermediate features."""
-    body_children = {o.Name for b in document.Objects if b.TypeId == 'PartDesign::Body' for o in b.Group}
     result = []
-    ledger=document.getObject('CADAgentLedger')
-    selected=set(getattr(ledger,'ExportObjects',()) or ()) if ledger is not None else set()
-    if selected and not selected <= {o.Name for o in document.Objects}:
-        raise ValueError('declared final export object is missing')
-    for obj in document.Objects:
-        if selected and obj.Name not in selected:
-            continue
-        if obj.Name in body_children or obj.TypeId == 'App::Part':
-            continue
-        shape = getattr(obj, 'Shape', None)
-        if shape is None or shape.isNull() or not shape.Solids:
-            continue
+    for obj in final_solid_objects(document, export_scope=export_scope):
         if visible_only and getattr(obj, 'Visibility', True) is False:
             continue
         if obj.TypeId == 'App::Link' and getattr(obj, 'ElementCount', 0):
             raise ValueError('link arrays require expansion into explicit instances')
-        placed = shape.copy()
-        placed.Placement = _parent_placement(document, obj).multiply(shape.Placement)
-        result.append((obj, placed))
+        result.append((obj, world_shape(obj, obj.Shape)))
     if len(result) > MAX_INSTANCES:
         raise ValueError(f'scene exceeds the {MAX_INSTANCES} instance limit')
     return result

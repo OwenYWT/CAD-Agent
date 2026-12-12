@@ -228,6 +228,7 @@
         "frontend/src/components/workspace/FeatureInspection.tsx",
         "frontend/src/components/parameters/ParameterDrawer.tsx",
         "backend/app/freecad/state_contract.py",
+        "backend/app/freecad/modification_checks.py",
         "backend/app/services/feature_leases.py",
         "backend/app/services/feature_annotations.py",
         "frontend/src/controllers/useParameterEditor.ts",
@@ -236,8 +237,10 @@
       ],
       "tests": [
         "backend/tests/test_freecad_state_contract.py",
+        "frontend/tests/freecad-fusion-acceptance.test.ts",
         "backend/tests/test_freecad_state_projector.py",
         "backend/tests/test_parameters.py",
+        "backend/tests/test_work_order_delivery.py",
         "backend/tests/test_native_selection.py",
         "backend/tests/test_operation_resolution.py",
         "frontend/tests/feature-tree.test.ts",
@@ -545,6 +548,8 @@
       "implementation": [
         "frontend/src/components/export/ExportDialog.tsx",
         "frontend/src/components/workspace/DocumentReleases.tsx",
+        "frontend/src/components/workspace/ReleaseWorkOrder.tsx",
+        "backend/benchmark/work_order.py",
         "backend/app/api/files.py",
         "backend/app/services/document_releases.py",
         "backend/sandbox/freecad_release.py",
@@ -557,6 +562,9 @@
         "backend/tests/test_bom_csv_download_regression_1.py",
         "backend/tests/test_freecad_bom_contracts.py",
         "backend/tests/e2e/freecad_release_acceptance.py",
+        "backend/tests/e2e/work_order_acceptance.py",
+        "backend/tests/e2e/work_order_browser.py",
+        "backend/tests/e2e/work_order_plate_kernel.py",
         "backend/tests/e2e/cloud_release_acceptance.py",
         "backend/tests/e2e/cloud_release_browser.py",
         "backend/tests/e2e/cloud_release_database.py",
@@ -589,74 +597,18 @@
       ]
     },
     {
-      "id": "21",
-      "name": "CAD Skills capability catalog and runner",
-      "feature_ids": [
-        "21.01-21.11"
-      ],
-      "logic": "See functional inventory for detailed item semantics; this entry records the domain logic used for review routing.",
-      "implementation": [
-        "frontend/src/components/CapabilityCatalog.tsx",
-        "frontend/src/components/CapabilityRunner.tsx",
-        "backend/app/capabilities/registry.py",
-        "backend/app/capabilities/runtime.py",
-        "backend/app/api/capability_actions.py"
-      ],
-      "tests": [
-        "backend/tests/test_capabilities_api.py",
-        "backend/tests/test_capability_actions_api.py",
-        "backend/tests/test_capability_runtime.py",
-        "backend/tests/integration/test_postgres_capability_artifacts.py",
-        "backend/tests/test_execution_backend.py",
-        "backend/tests/test_execution_contracts.py"
-      ]
-    },
-    {
-      "id": "22",
-      "name": "external CAD connectors",
-      "feature_ids": [
-        "22.01-22.10"
-      ],
-      "logic": "See functional inventory for detailed item semantics; this entry records the domain logic used for review routing.",
-      "implementation": [
-        "frontend/src/components/export/ExportDialog.tsx",
-        "backend/app/api/onshape.py",
-        "backend/app/integrations/onshape",
-        "backend/app/fusion360",
-        "fusion_addin"
-      ],
-      "tests": [
-        "backend/tests/test_onshape_integration.py",
-        "backend/tests/test_tools_onshape_plugin.py",
-        "backend/tests/fusion360/test_api.py",
-        "backend/tests/fusion360/test_contract.py",
-        "backend/tests/fusion360/test_agent_api.py",
-        "backend/tests/fusion360/test_addin_protocol.py",
-        "backend/tests/fusion360/test_runtime_integration.py",
-        "backend/tests/fusion360/test_fusion_e2e.py",
-        "frontend/tests/freecad-fusion-acceptance.test.ts"
-      ]
-    },
-    {
       "id": "23",
-      "name": "interfaces and tool extensions",
+      "name": "product interfaces",
       "feature_ids": [
-        "23.01-23.10"
+        "23.01-23.06"
       ],
       "logic": "See functional inventory for detailed item semantics; this entry records the domain logic used for review routing.",
       "implementation": [
         "backend/app/api/batch.py",
-        "backend/app/api/feedback.py",
-        "backend/app/api/agent_tools.py",
-        "backend/app/tools",
-        "backend/app/api/capability_actions.py"
+        "backend/app/api/feedback.py"
       ],
       "tests": [
-        "backend/tests/test_agent_tools_api.py",
-        "backend/tests/test_tools_framework.py",
-        "backend/tests/test_tools_onshape_plugin.py",
         "backend/tests/test_api_durable_cutover.py",
-        "backend/tests/test_capabilities_api.py",
         "backend/tests/integration/test_api_compatibility_matrix.py",
         "backend/tests/e2e/acceptance_rule_contract.py",
         "backend/tests/e2e/acceptance_followup_browser.py",
@@ -696,6 +648,7 @@
         "backend/tests/test_infrastructure_readiness.py",
         "backend/tests/test_execution_wiring.py",
         "backend/tests/test_execution_backend.py",
+        "backend/tests/test_execution_contracts.py",
         "backend/tests/postgres/test_workflow_dispatch.py",
         "backend/tests/postgres/test_run_state_machine.py",
         "backend/tests/test_temporal_workflow_contracts.py",

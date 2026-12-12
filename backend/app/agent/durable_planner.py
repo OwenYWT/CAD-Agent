@@ -1,6 +1,7 @@
 """Planning-only adapter from the proven Agent planners to AgentPlan v1."""
 from __future__ import annotations
 
+import json
 from typing import Any
 from uuid import UUID
 
@@ -18,7 +19,7 @@ from app.agent.durable_plan import (
 from app.agent.multi_step import BuildPhase, BuildPlan, BuildStep, PlanDecomposer
 from app.agent.orchestrator import requires_design_confirmation
 from app.agent.planner import Planner
-from app.models.schemas import CADPlan, DesignBrief, ModificationPlan, ManufacturingProfile
+from app.models.schemas import CADPlan, DesignBrief, DesignQuestion, ModificationPlan, ManufacturingProfile
 from app.validation.requirement_binding import extract_requirements
 
 
@@ -283,11 +284,14 @@ class DurableAgentPlanner:
         acceptance_version=None,
         requirement_sources=None,
         manufacturing_profile=None,
-    ) -> CADPlan:
+        part_references=(),
+    ) -> CADPlan | DesignQuestion:
         """Run only requirements interpretation; never generate CAD source."""
         profile = ManufacturingProfile.model_validate(manufacturing_profile) if manufacturing_profile is not None else None
         # Preferences are context, not additional geometry source assertions.
         messages = ([{"role": "user", "content": profile.prompt_context()}] if profile else [])
+        if part_references:
+            messages.append({"role": "system", "content": "此前查到的零件设计参考资料：" + json.dumps(part_references, ensure_ascii=False)})
         messages.append({"role": "user", "content": objective})
         result = await self.planner.plan_new(
             messages,
@@ -295,6 +299,8 @@ class DurableAgentPlanner:
             **({'acceptance_version': acceptance_version} if acceptance_version else {}),
             **({'requirement_sources': requirement_sources} if requirement_sources is not None else {}),
         )
+        if isinstance(result, DesignQuestion):
+            return result
         if require_acceptance and result.part_type != 'profile_2d':
             if result.design_brief is None or result.design_brief.acceptance is None:
                 raise ValueError('new solid requirements must retain their acceptance contract')
@@ -472,22 +478,21 @@ class DurableAgentPlanner:
         output_formats: tuple[str, ...] = ("step", "stl"),
     ) -> AgentPlan:
         """Compose one atomic FreeCAD step from the complete typed requirements."""
-        if plan.part_type in {"assembly", "profile_2d"}:
-            raise ValueError(
-                "FreeCAD MVP generation does not author assemblies or 2D profiles"
-            )
+        if plan.part_type == "profile_2d":
+            raise ValueError("2D profiles require the DXF generation path")
+        assembly = plan.part_type == "assembly"
         brief = ensure_design_brief(plan)
         confirmation, reason = self._confirmation(brief)
         return AgentPlan(
             objective=objective,
             operation="generate",
-            model_kind="simple",
+            model_kind="assembly" if assembly else "simple",
             modeling_strategy="freecad_operations",
             design_brief=brief,
             affected_objects=(
                 AffectedObject(
                     object_id="part-main",
-                    object_type="part",
+                    object_type="assembly" if assembly else "part",
                     label=(brief.intent_summary or plan.description)[:240],
                     change="create",
                 ),
@@ -593,11 +598,13 @@ class DurableAgentPlanner:
         existing_code: str,
         objective: str,
         *, require_acceptance: bool = False, acceptance_version=None, verified_state=None, requirement_sources=None,
-        manufacturing_profile=None,
-    ) -> ModificationPlan:
+        manufacturing_profile=None, part_references=(),
+    ) -> ModificationPlan | DesignQuestion:
         """Interpret a modification without generating or executing source."""
         profile = ManufacturingProfile.model_validate(manufacturing_profile) if manufacturing_profile is not None else None
         messages = ([{"role": "user", "content": profile.prompt_context()}] if profile else [])
+        if part_references:
+            messages.append({"role": "system", "content": "此前查到的零件设计参考资料：" + json.dumps(part_references, ensure_ascii=False)})
         messages.append({"role": "user", "content": objective})
         result = await self.planner.plan_modification(
             messages,
@@ -607,6 +614,8 @@ class DurableAgentPlanner:
             **({'verified_state': verified_state} if verified_state is not None else {}),
             **({'requirement_sources': requirement_sources} if requirement_sources is not None else {}),
         )
+        if isinstance(result, DesignQuestion):
+            return result
         if require_acceptance and (result.acceptance is None or result.acceptance.objective != objective):
             raise ValueError('modification must retain its submitted acceptance contract')
         return result
@@ -631,6 +640,7 @@ class DurableAgentPlanner:
             ],
             acceptance_criteria=["修改后代码可执行并导出请求的工程文件"],
             acceptance=modification.acceptance,
+            part_references=modification.part_references,
             open_questions=['必须确认：'+item for item in modification.acceptance.unresolved] if modification.acceptance else [],
         )
         return AgentPlan(

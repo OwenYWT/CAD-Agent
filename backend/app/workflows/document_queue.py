@@ -1,6 +1,7 @@
 """Deterministic queue waiting shared by the V1 and V2 modeling workflows."""
 import asyncio
 from datetime import timedelta
+import sys
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
@@ -38,6 +39,10 @@ async def wait_for_document(workflow_instance, request: dict):
 
 
 async def release_document(request: dict):
+    # A discarded Python frame can be closed after another worker resumed the
+    # same durable workflow. Only the live workflow may release its lease.
+    if isinstance(sys.exception(), GeneratorExit):
+        return
     await workflow.execute_activity("document.release", request,
         activity_id=f"{request['workflow_run_id']}:document-release",
         start_to_close_timeout=timedelta(seconds=60),

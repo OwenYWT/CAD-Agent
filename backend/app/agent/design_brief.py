@@ -154,6 +154,7 @@ def ensure_design_brief(plan: CADPlan) -> DesignBrief:
         acceptance_criteria=acceptance_criteria,
         open_questions=open_questions,
         acceptance=existing.acceptance,
+        part_references=existing.part_references,
     )
     plan.design_brief = brief
     return brief

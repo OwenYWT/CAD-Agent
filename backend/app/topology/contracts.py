@@ -107,7 +107,7 @@ class TopologySelector(FrozenContract):
 
 
 class BackendObjectRef(FrozenContract):
-    backend: Literal["cadquery", "fusion", "onshape", "step"]
+    backend: Literal["cadquery", "step"]
     object_id: str = Field(min_length=1, max_length=255)
     role: str = Field(default="feature", min_length=1, max_length=120)
     revision_id: str | None = Field(default=None, min_length=1, max_length=120)
@@ -120,7 +120,7 @@ class FeatureBinding(FrozenContract):
         max_length=120,
         pattern=r"^[a-z0-9][a-z0-9_-]*$",
     )
-    backend: Literal["cadquery", "fusion", "onshape", "step"]
+    backend: Literal["cadquery", "step"]
     backend_object_id: str = Field(min_length=1, max_length=255)
     selector: TopologySelector | None = None
     revision_id: str | None = Field(default=None, min_length=1, max_length=120)

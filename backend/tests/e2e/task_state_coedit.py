@@ -29,8 +29,7 @@ def main():
             expect(page.get_by_test_id('agent-selection')).to_contain_text('Hole')
             prompt=f'将选中的 Hole 特征的 Diameter 从 {old["Hole.Diameter"]:g} mm 扩大 0.5 mm 到 {target:g} mm。保持已提交模型的其他全部参数、板外形和孔位置不变，不重建特征。'
             page.get_by_role('textbox',name='询问 Agent',exact=True).fill(prompt)
-            page.get_by_role('button',name='审查请求',exact=True).click()
-            page.get_by_role('button',name='确认并执行',exact=True).click()
+            page.get_by_role('button',name='发送需求',exact=True).click()
             consistent(page,'running')
             expect(card(page)).not_to_have_attribute('data-task-id',source,timeout=30000)
             expect(card(page)).to_have_attribute('data-task-id',__import__('re').compile('.+'),timeout=30000)

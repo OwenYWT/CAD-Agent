@@ -26,8 +26,7 @@ def verify_requirement_intake(page, api, fixture, out):
     previous_task = task_card.get_attribute('data-task-id') if task_card.count() else None
     prompt = '把板厚改为 10 mm，长度仍为 60 mm，宽度仍为 40 mm，贯穿孔直径仍为 12 mm。'
     page.get_by_role('textbox', name='询问 Agent', exact=True).fill(prompt)
-    page.get_by_role('button', name='审查请求', exact=True).click()
-    page.get_by_role('button', name='修改需求尺寸或依据', exact=True).click()
+    page.get_by_role('button', name='补充设计依据', exact=True).click()
     card = page.get_by_role('region', name='执行前需求确认', exact=True)
     card.get_by_text('核对或修改建模目标', exact=True).click()
     expect(card.get_by_role('textbox', name='建模目标', exact=True)).to_have_value(prompt)
@@ -93,7 +92,7 @@ def verify_initial_geometry_basis(page, api, out):
     ]:
         page.get_by_role('button', name='新建设计', exact=True).click()
         page.get_by_role('textbox', name='工程需求', exact=True).fill(prompt)
-        page.get_by_role('button', name='开始创建', exact=True).click()
+        page.get_by_role('button', name='补充设计依据', exact=True).click()
         card = page.get_by_role('region', name='执行前需求确认', exact=True)
         expect(page.get_by_role('textbox', name='工程需求', exact=True)).not_to_be_visible()
         expect(card.get_by_role('textbox', name='关键尺寸依据', exact=True)).to_have_value(prompt)

@@ -42,7 +42,7 @@ async def main():
             await page.get_by_role('button', name='新建设计', exact=True).click()
             await page.get_by_role('button', name=OBJECTIVE, exact=True).click()
             await expect(page.get_by_role('textbox', name='工程需求', exact=True)).to_have_value(OBJECTIVE)
-            await page.get_by_role('button', name='开始创建', exact=True).click()
+            await page.get_by_role('button', name='补充设计依据', exact=True).click()
             intake = page.get_by_role('region', name='执行前需求确认', exact=True)
             await expect(intake.get_by_role('button', name='按概念外形继续', exact=True)).to_be_disabled()
             await intake.get_by_role('checkbox', name='确认仅生成概念外形', exact=True).check()

@@ -305,7 +305,8 @@ def normalize_agent_plan_backend(
     if operation == "generate":
         backend: Literal["freecad", "cadquery"] = (
             "cadquery"
-            if plan_candidate.model_kind in {"assembly", "profile_2d"}
+            if plan_candidate.model_kind == "profile_2d" or (plan_candidate.model_kind == "assembly"
+                and plan_candidate.modeling_strategy != "freecad_operations")
             else "freecad"
         )
         return plan_candidate.model_copy(update={"modeling_backend": backend})

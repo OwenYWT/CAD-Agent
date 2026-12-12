@@ -174,6 +174,30 @@ async def test_head_commit_rollback_delta_and_aba_stale_state():
     assert events[-1]["payload"]["upserted"] == []
 
 
+async def test_continued_checkpoint_inherits_work_order_from_reviewed_candidate():
+    from app.services.cloud_documents import checkpoint
+    from app.services.run_state import create_workflow as create_run
+
+    owner, project, branch = await seed()
+    order = {"work_order": "Plate", "filename_stem": "P-100", "required_formats": ["pdf"], "required_fields": []}
+
+    async def candidate(context):
+        async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+            run = await create_run(conn, tenant_id=owner.tenant_id, project_id=project,
+                requested_by_principal_id=owner.principal_id, kind="mcad.agent.v2.modify",
+                idempotency_key=str(uuid4()), request_payload={"operation_context": context})
+            change = await create_candidate_change_set(conn, tenant_id=owner.tenant_id, project_id=project,
+                branch_id=branch.branch_id, expected_base_revision_id=branch.revision_id,
+                created_by_principal_id=owner.principal_id, objective="reviewed work order",
+                idempotency_key=str(uuid4()), candidate_manifest={}, source_workflow_run_id=run.workflow_id)
+            return change.candidate_revision_id
+
+    reviewed = await candidate({"work_order": order})
+    continued = await candidate({"source_candidate_revision_id": str(reviewed)})
+    assert (await checkpoint(owner, branch.branch_id, continued))["work_order"] == order
+    assert (await document_snapshot(owner, branch.branch_id))["work_order"] is None
+
+
 async def test_candidate_cas_rejects_old_generation_after_head_returns_to_same_revision():
     """Real database ABA regression at the final shared commit boundary."""
     owner, project, branch = await seed()
@@ -287,15 +311,15 @@ async def test_projection_upgrade_preserves_immutable_v1_v2_and_v3_caches():
             VALUES(:tenant,:doc,:rev,2,CAST(:projection AS jsonb))"""),
             {"tenant": owner.tenant_id, "doc": branch.branch_id, "rev": branch.revision_id, "projection": json.dumps(legacy)})
         await conn.execute(text("""INSERT INTO document_checkpoints(tenant_id,document_id,revision_id,projector_version,projection)
-            VALUES(:tenant,:doc,:rev,3,CAST(:projection AS jsonb))"""),
+            SELECT :tenant,:doc,:rev,version,CAST(:projection AS jsonb) FROM generate_series(3,5) AS version"""),
             {"tenant": owner.tenant_id, "doc": branch.branch_id, "rev": branch.revision_id, "projection": json.dumps(legacy)})
     snapshot = await document_snapshot(owner, branch.branch_id)
-    assert snapshot["projector_version"] == 4 and snapshot["features"] == []
+    assert snapshot["projector_version"] == 6 and snapshot["features"] == []
     async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
         rows = (await conn.execute(text("SELECT projector_version,projection FROM document_checkpoints WHERE document_id=:doc ORDER BY projector_version"),
                                   {"doc": branch.branch_id})).mappings().all()
-        assert [r["projector_version"] for r in rows] == [1, 2, 3, 4]
-        assert rows[0]["projection"] == rows[1]["projection"] == rows[2]["projection"] == legacy
+        assert [r["projector_version"] for r in rows] == [1, 2, 3, 4, 5, 6]
+        assert all(r["projection"] == legacy for r in rows[:5])
     with pytest.raises(Exception, match="document evidence is immutable"):
         async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
             await conn.execute(text("UPDATE document_checkpoints SET projection='{}'::jsonb WHERE document_id=:doc"), {"doc": branch.branch_id})

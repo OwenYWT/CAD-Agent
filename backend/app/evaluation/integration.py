@@ -143,6 +143,7 @@ def ensure_live_session(
         if first_create:
             revision_restore = payload.get("revision_restore")
             operation_context = payload.get("operation_context")
+            native_import = (operation_context or {}).get('native_import') if isinstance(operation_context, Mapping) else None
             store.append_event(
                 run_id,
                 event_id=f"{workflow_id}:session_started",
@@ -151,6 +152,8 @@ def ensure_live_session(
                     "operation": str(payload.get("operation") or "unknown"),
                     "objective": str(payload.get("objective") or "")[:4000],
                     "restore_requested": isinstance(revision_restore, Mapping),
+                    **({'native_import_sha256': native_import['sha256']} if isinstance(native_import, Mapping) and native_import.get('sha256') else {}),
+                    **({'document_id':str(payload['branch_id'])} if payload.get('branch_id') else {}),
                     **(
                         {
                             "restore_source_revision_id": str(

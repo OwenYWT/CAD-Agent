@@ -33,12 +33,17 @@ def test_upgrade_preserves_pending_job_and_unfinished_usage(monkeypatch):
     command.upgrade(config, '0028_llm_monitoring')
     owner = user_principal(f'upgrade-{uuid4()}')
     project = uuid4()
+    archived_token = uuid4().bytes
 
     async def old_run():
         await reconcile_principal(owner)
         async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
             await create_project(conn, project_id=project, tenant_id=owner.tenant_id,
                 creator_principal_id=owner.principal_id, name='upgrade contract', slug=str(project))
+            await conn.execute(text("""INSERT INTO connector_tokens
+                (tenant_id, principal_id, connector, encrypted_token, encryption_key_id)
+                VALUES (:tenant,:actor,'archived-cad',:token,'test-key')"""),
+                {"tenant":owner.tenant_id,"actor":owner.principal_id,"token":archived_token})
             run = await create_workflow(conn, tenant_id=owner.tenant_id, project_id=project,
                 requested_by_principal_id=owner.principal_id, kind='mcad.agent.v2.generate',
                 idempotency_key=str(uuid4()), request_payload={})
@@ -86,7 +91,7 @@ def test_upgrade_preserves_pending_job_and_unfinished_usage(monkeypatch):
             policy=await conn.scalar(text('SELECT policy FROM provider_budget_policies WHERE workflow_run_id=:id'),{'id':run})
             assert policy['mode']=='requests' and policy['legacy_admission'] is True
         async with get_database_engine().connect() as conn:
-            assert await conn.scalar(text('SELECT version_num FROM alembic_version')) == '0033_tenant_billing_foundation'
+            assert await conn.scalar(text('SELECT version_num FROM alembic_version')) == '0034_archive_cad_integrations'
         async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
             from app.services.customer_billing import account_summary
             summary = await account_summary(conn, owner.tenant_id, owner.principal_id)
@@ -94,7 +99,22 @@ def test_upgrade_preserves_pending_job_and_unfinished_usage(monkeypatch):
             assert summary['plan']['monthly_provider_requests'] is None
             assert summary['wallet']['balance_minor'] == 0
         await close_database()
+    async def check_archive(schema):
+        engine = get_database_engine()
+        async with engine.connect() as conn:
+            assert await conn.scalar(text(f"SELECT encrypted_token FROM {schema}.connector_tokens WHERE tenant_id=:tenant"),
+                                     {"tenant": owner.tenant_id}) == archived_token
+            if schema == "cad_plugin_archive":
+                assert await conn.scalar(text("SELECT to_regclass('public.connector_tokens')")) is None
+                assert not await conn.scalar(text("SELECT has_schema_privilege('cad_agent_runtime', 'cad_plugin_archive', 'USAGE')"))
+        await close_database()
+
     asyncio.run(verify())
+    asyncio.run(check_archive("cad_plugin_archive"))
+    command.downgrade(config, "0033_tenant_billing_foundation")
+    asyncio.run(check_archive("public"))
+    command.upgrade(config, "head")
+    asyncio.run(check_archive("cad_plugin_archive"))
 
 
 def test_receipt_queue_upgrade_preserves_legacy_holds_and_blocks_lossy_downgrade(monkeypatch):

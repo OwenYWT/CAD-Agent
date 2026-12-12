@@ -12,6 +12,8 @@ import DocumentBranches from "./DocumentBranches";
 import SketchEditor from "./SketchEditor";
 import EngineeringTasks from './EngineeringTasks';
 import DocumentReleases from './DocumentReleases';
+import { WorkOrderFields } from './ReleaseWorkOrder';
+import { newWorkOrder } from '../../adapters/releaseWorkOrder';
 import LocalBridgePanel from './LocalBridgePanel';
 import type { CloudDocumentConnection } from "../../hooks/useCloudDocument";
 import type { CloudDocument, DocumentOperation, SemanticFeature } from "../../types/document";
@@ -51,7 +53,17 @@ function FeatureProperties({ feature, document, onSubmitted, onReview, operation
   durable?: DurablePanelContext;
   onReview?: (id: string) => void;
 }) {
-  const { values, setValues, editBase, setEditBase, lease, pending, error, setError, setIdempotencyKey, submittedId, uncertain, confirmation, confirming, confirm, savedMessage, setSavedMessage, submittedOperation, originalFeature, stale, valid, dirty, reset, submit,undo,redo,canUndo,canRedo } = useParameterEditor({feature, document, onSubmitted, operations, durable});
+  const { values, setValues, checks, setChecks, order, setOrder, editBase, setEditBase, lease, pending, error, setError, setIdempotencyKey, submittedId, uncertain, confirmation, confirming, confirm, savedMessage, setSavedMessage, submittedOperation, originalFeature, stale, valid, dirty, reset, submit,undo,redo,canUndo,canRedo } = useParameterEditor({feature, document, onSubmitted, operations, durable});
+  const [quantity, setQuantity] = useState('');
+  const available = (editBase || document).features.filter(f => f.is_valid).flatMap(f => [
+    ...f.parameters.map(p => p.id),
+    ...(f.shape?.solids && f.shape.bounds_mm ? ['X','Y','Z'].flatMap(axis =>
+      ['Min','Max','Length'].map(field => f.kernel_name + '.' + axis + field)) : []),
+  ]);
+  const changeCheck = (id: string, value?: string | null) => {
+    setEditBase(base => base || document); setIdempotencyKey(crypto.randomUUID());
+    setChecks(current => { const next = {...current}; if (value === undefined) delete next[id]; else next[id] = value; return next; });
+  };
   return <div className="ww-inspector-section" data-feature-properties={feature.id}>
     <h3 data-i18n-skip>{feature.label}</h3><p className="type-caption text-[var(--muted)]">{feature.type}</p><details className="type-caption"><summary>对象详情</summary><p>{feature.kernel_name} · {feature.id}</p></details>
     <p className="type-caption">{feature.is_valid === true ? "几何对象有效" : feature.is_valid === false ? "几何对象无效" : "未提供几何检查"}</p>
@@ -64,10 +76,27 @@ function FeatureProperties({ feature, document, onSubmitted, onReview, operation
         onFocus={() => { void lease.ensure().catch(() => {}); }}
         value={values[p.id] ?? String(p.value)} onChange={(e) => { setSavedMessage(""); setEditBase((base) => base || document); setValues((v) => ({ ...v, [p.id]: e.target.value })); setIdempotencyKey(crypto.randomUUID()); }} />
     </label>)}
+    {document.can_edit && originalFeature.parameters.some(p => p.editable) && <details><summary>改型验收项</summary>
+      <fieldset disabled={pending || !!submittedId || uncertain} className="type-caption">
+        <label>检查量<select value={quantity} onChange={e=>setQuantity(e.target.value)}><option value="">选择参数或实体边界（mm）</option>
+          {available.map(id=><option key={id} value={id}>{id}</option>)}</select></label>
+        <button type="button" disabled={!quantity} onClick={()=>changeCheck(quantity,null)}>保持原值</button>
+        <button type="button" disabled={!quantity} onClick={()=>changeCheck(quantity,'')}>指定联动值</button>
+        {Object.entries(checks).map(([id,value])=><div key={id}>{id} {value===null ? '保持原值' :
+          <input type="number" step="any" aria-label={id+' 预期联动值'} value={value} onChange={e=>changeCheck(id,e.target.value)} />}
+          <button type="button" onClick={()=>changeCheck(id)}>移除</button></div>)}
+      </fieldset></details>}
+    {document.can_edit && originalFeature.parameters.some(p=>p.editable) && <fieldset disabled={pending || !!submittedId || uncertain}>
+      <label className="type-caption"><input type="checkbox" checked={!!order} onChange={e=>{
+        setEditBase(base=>base || document);setIdempotencyKey(crypto.randomUUID());
+        setOrder(e.target.checked ? (document.work_order || newWorkOrder()) : null);
+      }}/>指定本次改型的交付清单</label>
+      {order && <WorkOrderFields spec={order} onChange={spec=>{setOrder(spec);setIdempotencyKey(crypto.randomUUID());}}/>}
+    </fieldset>}
     {feature.parameters.some((p) => p.editable) ? <button className="workspace-button" disabled={!valid || pending || !document.can_edit || (stale && !uncertain) || !!submittedId} onClick={() => void submit()} type="button">{pending ? "正在提交" : uncertain ? "核对并重试同一请求" : submittedId ? "已提交候选计算" : "提交参数变更"}</button> : <p className="type-caption text-[var(--muted)]">{feature.type==='Sketcher::SketchObject' ? '草图尺寸可在下方约束编辑器中修改。' : '此特征没有已开放的可编辑参数。'}</p>}
     {editBase ? <p className="mt-2 type-caption"><strong>{submittedId ? '已提交计算的参数' : '我的未提交修改'}</strong> · 编辑代次 {editBase.state_version} · {editBase.head_revision_id.slice(0, 8)}。数值经求解、审核并提交后生效。其他任务运行时先保留草稿；提交由服务端排队或报告冲突，不会静默覆盖。</p> : null}
     {submittedOperation ? <p role="status" className="mt-2 type-caption">本次参数任务：{STATUS[submittedOperation.status] || submittedOperation.status}</p> : null}
-    {confirmation ? <section aria-label="参数执行计划确认" className="mt-2 type-caption"><p>{confirmation.reason}</p><p>{confirmation.affected_objects.map(item=>`${item.label}（${item.change}）`).join('、')}</p><button className="workspace-button" type="button" disabled={confirming || !document.can_edit} onClick={()=>void confirm(false)}>拒绝执行计划</button><button className="workspace-button" type="button" disabled={confirming || !document.can_edit} onClick={()=>void confirm(true)}>确认并继续</button></section> : null}
+    {confirmation?.plan_hash ? <section aria-label="参数执行计划确认" className="mt-2 type-caption"><p>{confirmation.reason}</p><p>{confirmation.affected_objects.map(item=>`${item.label}（${item.change}）`).join('、')}</p><button className="workspace-button" type="button" disabled={confirming || !document.can_edit} onClick={()=>void confirm(false)}>拒绝执行计划</button><button className="workspace-button" type="button" disabled={confirming || !document.can_edit} onClick={()=>void confirm(true)}>确认并继续</button></section> : null}
     {submittedId ? <div className="mt-2 type-caption" role="status">
       {submittedOperation?.change_set_id && ['reviewable','committed'].includes(submittedOperation.status)
         ? <><p>{submittedOperation.status === 'committed' ? '候选已提交，正在同步已保存参数…' : '计算完成，审核后应用修改。'}</p>
@@ -146,6 +175,11 @@ export default function CloudDocumentPanel({ connection, onSubmitted, onReview, 
       ["features","特征与属性"],["activity","需求与任务"],["sharing","共享"],["versions","版本"],["engineering","工程"]
     ] as const).map(([id,label])=><button role="tab" aria-selected={currentSection===id} className={currentSection===id?"is-active":""} key={id} type="button" onClick={()=>guardDraft(()=>setLocalSection(id))}>{label}</button>)}</div> : null}
     <details className="ww-inspector-section" open={currentSection !== "features"}><summary>文档详情</summary>
+      {document.import_source && <div className="my-2 type-caption">
+        <p>导入文件 <span data-i18n-skip>{document.import_source.filename}</span> · {document.import_source.format.toUpperCase()}</p>
+        <p>来源长度单位 {document.import_source.source_length_unit || '未记录'} · 模型长度单位 {document.import_source.model_length_unit || '未记录'}</p>
+        <p>{document.import_source.format === 'step' ? 'STEP 实体仅保留交换几何。' : '原生特征和依赖可在特征树中审阅。'}当前修订开放 {document.features.reduce((n, f) => n + f.parameters.filter(p => p.editable).length, 0)} 个可编辑参数。</p>
+      </div>}
       <h3>云文档 <span className="type-caption text-[var(--muted)]">{!document.view_mode || document.view_mode === "committed" ? `已保存修订 ${document.revision_id.slice(0, 8)}` : `${document.view_mode === "candidate" ? "候选" : "历史"} ${document.revision_id.slice(0, 8)}`}</span></h3>
       <p className="type-caption text-[var(--muted)]">{connected ? "文档已同步" : "文档连接中断"} · {collaboration?.presence.length ?? 0} 个在线会话</p>
       <p className="mt-1 type-caption">{document.view_mode && document.view_mode !== "committed" ? "当前查看版本只读；请返回已提交版本后编辑。" : document.modeling_backend ? "已保存版本 · 手动编辑先保留为草稿；AI 方案审核并提交后才更新此版本。" : "空文档，尚未保存模型。首个候选审核并提交后成为当前版本。"}</p>

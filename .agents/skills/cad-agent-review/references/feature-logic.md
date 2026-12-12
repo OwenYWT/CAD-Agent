@@ -84,17 +84,9 @@ Downloads, native/source files, BOMs, exports, release records, and release hist
 
 Bridge registration, capability negotiation, delivery, progress, retry, cancellation, local path handling, and failure recovery must preserve delivery identity and prevent unauthorized or stale artifacts from being written locally. A cloud-side queued record is not proof of local delivery.
 
-## 21 — CAD Skills capability catalog and runner
+## 23 — Product interfaces
 
-Capability discovery, input schema, authorization, dispatch, execution backend selection, artifact publication, and result reporting must share one capability contract. Catalog metadata or a test facade must not be reported as successful execution.
-
-## 22 — External CAD connectors
-
-Onshape, Fusion 360, add-in, OAuth/token, webhook, protocol, and runtime integrations must clearly separate contract tests from real provider acceptance. External identifiers, tenant ownership, retries, idempotency, and unavailable-provider behavior must be explicit.
-
-## 23 — Interfaces and tool extensions
-
-REST endpoints, WebSocket events, batch APIs, feedback, agent tools, capability actions, and compatibility shims must remain registered, authorized, version-compatible, and consumed by clients. A backend route without persistence/consumer coverage or a client type without a matching server contract is incomplete.
+REST endpoints, WebSocket events, batch APIs and feedback must remain registered, authorized, version-compatible, and consumed by clients. A backend route without persistence/consumer coverage or a client type without a matching server contract is incomplete.
 
 ## 24 — Reliability, deployment, and operations
 

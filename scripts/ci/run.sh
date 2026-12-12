@@ -56,15 +56,10 @@ case "$command" in
       export DURABLE_CONTROL_PLANE_ENABLED=false MOONSHOT_API_KEY= DASHSCOPE_API_KEY= AZURE_OPENAI_API_KEY=
       stage backend-lint "$python" -m ruff check --select E9,F601,F63,F7,F82 app
       stage backend-types "$python" -m mypy --strict app/domain/identity.py app/domain/projects.py app/execution/canonical.py
-      stage backend "$python" -m pytest -p scripts.ci.pytest_contract -m 'not docker and not llm and not fusion_e2e' -q --junitxml="$report/backend.xml"
+      stage backend "$python" -m pytest -p scripts.ci.pytest_contract -m 'not docker and not llm' -q --junitxml="$report/backend.xml"
       "$python" "$root/scripts/ci/require_test_report.py" "$report/backend.xml" --suite backend
       cd "$root"
-      stage fusion-schema "$python" scripts/fusion360/generate_schema.py --check
-      stage fusion-syntax "$python" -m compileall -q backend/app/fusion360 fusion_addin/CADAgentFusionConnector scripts/fusion360
-      stage shell-syntax bash -c 'for script in scripts/fusion360/*.sh scripts/ci/*.sh; do bash -n "$script" || exit; done'
-      cd "$root/backend"
-      suite fusion fusion.xml tests/fusion360 -m 'not fusion_e2e'
-      cd "$root"
+      stage shell-syntax bash -c 'for script in scripts/ci/*.sh; do bash -n "$script" || exit; done'
       stage ci-contracts "$python" -m pytest -p scripts.ci.pytest_contract scripts/ci/tests -q --junitxml="$report/ci-contracts.xml"
       "$python" "$root/scripts/ci/require_test_report.py" "$report/ci-contracts.xml" --suite ci-contracts
     fi

@@ -1,10 +1,11 @@
 import type { DocumentArtifact } from './document';
 
 export interface BoundaryPlane { axis: 'x' | 'y' | 'z'; side: 'min' | 'max' }
+export type EngineeringBoundary = BoundaryPlane | { points_mm: [number, number, number][] };
 export interface LinearStaticTask {
   kind: 'linear_static'; component_name: string;
   material: { name: string; young_modulus_mpa: number; poisson_ratio: number };
-  mesh_size_mm: number; fixed_face: BoundaryPlane; loaded_face: BoundaryPlane; force_n: [number, number, number];
+  mesh_size_mm: number; fixed_face: EngineeringBoundary; loaded_face: EngineeringBoundary; force_n: [number, number, number];
 }
 export interface ContourMillingTask {
   kind:'contour_milling';component_name:string;tool:{name:string;diameter_mm:number;cutting_length_mm:number};
@@ -25,7 +26,7 @@ export interface EngineeringResult {
   report: CamReport | { kind: 'linear_static'; component_name: string; source_fcstd_sha256: string; scope: string; nodes: number; elements: number;
     maximum: { displacement_mm: number; von_mises_mpa: number }; force_balance_relative_error: number;
     solver: { name: string; version: string }; mesher: { name: string; version: string }; material: LinearStaticTask['material'];
-    force_n: number[]; reaction_n: number[]; fixed_face: BoundaryPlane; loaded_face: BoundaryPlane; mesh_size_mm: number };
+    force_n: number[]; reaction_n: number[]; fixed_face: EngineeringBoundary; loaded_face: EngineeringBoundary; mesh_size_mm: number };
   artifacts: Record<'engineering_report' | 'engineering_field' | 'engineering_bundle', DocumentArtifact & { filename: string }>
     & {cam_program?:DocumentArtifact & {filename:string}};
 }

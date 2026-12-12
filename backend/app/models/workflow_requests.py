@@ -4,6 +4,7 @@ from typing import Any, Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator, model_serializer
 from app.models.native_modification import FreeCADStructuredModificationV1
+from app.freecad.release_contracts import WorkOrderRequirements
 from app.domain.requirement_basis import RequirementBasisV1
 from app.domain.selection import SelectionContextV1
 
@@ -70,13 +71,14 @@ class OperationContextV1(BaseModel):
     requirement_basis: RequirementBasisV1 | None = None
     source_candidate_revision_id: UUID | None = None
     native_import: NativeImportV1 | None = None
+    work_order: WorkOrderRequirements | None = None
 
     @model_serializer(mode="wrap")
     def preserve_historical_wire_identity(self, handler):
         payload = handler(self)
         # New optional context must not change hashes of existing durable inputs.
         for key in ('feature_lease_token','client_request_hash','rebased_from_revision_id',
-                    'rebased_from_state_version','rebase_evidence_hash','selection_context','requirement_basis','source_candidate_revision_id','native_import'):
+                    'rebased_from_state_version','rebase_evidence_hash','selection_context','requirement_basis','source_candidate_revision_id','native_import','work_order'):
             if payload.get(key) is None:
                 payload.pop(key, None)
         return payload
@@ -301,6 +303,7 @@ class McadAgentWorkflowV2Request(BaseModel):
     operation_context: OperationContextV1 | None = None
     structured_modification: FreeCADStructuredModificationV1 | None = None
     revision_restore: FreeCADRevisionRestoreV1 | None = None
+    clarifications: list[dict[str, Any]] | None = None
     manufacturing_profile: dict[str, Any] | None = None
     output_formats: tuple[Literal["step", "stl", "dxf", "svg"], ...] = (
         "step",
@@ -353,7 +356,7 @@ class McadAgentWorkflowV2Request(BaseModel):
         return self
 
     def temporal_payload(self) -> dict:
-        return self.model_dump(mode="json")
+        return self.model_dump(mode="json", exclude={'clarifications'} if not self.clarifications else set())
 
 class McadCheckRequest(BaseModel):
     """Serializable request for one durable, read-only engineering check."""

@@ -87,7 +87,7 @@ def main():
             expect(field).to_be_disabled()
             composer = page.locator('textarea[aria-label="询问 Agent"]:visible').first
             composer.fill('把当前查看的历史模型改厚 1 mm')
-            expect(page.get_by_role('button', name='审查请求', exact=True)).to_be_disabled()
+            expect(page.get_by_role('button', name='发送需求', exact=True)).to_be_disabled()
             composer.fill('')
             def download_revision(view, filename):
                 page.get_by_role('button', name='导出', exact=True).first.click()

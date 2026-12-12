@@ -21,6 +21,23 @@ function Section({ title, items }: { title: string; items?: string[] }) {
   );
 }
 
+export type DesignPartReferences = DesignBrief["part_references"];
+
+export function PartReferences({items}: {items?: DesignPartReferences}) {
+  if (!items?.length) return null;
+  return <section>
+    <h4 className="type-section-heading mb-1">零件设计参考</h4>
+    <ul>{items.map(ref => <li key={ref.designation} className="type-body">
+      {[ref.manufacturer || ref.source, ref.designation, ref.drawing].filter(Boolean).join(" · ")}
+      {ref.datasheet?.startsWith("https://") && <> · <a href={ref.datasheet} target="_blank" rel="noreferrer">规格图</a></>}
+      {ref.model_download_page?.startsWith("https://") && <> · <a href={ref.model_download_page} target="_blank" rel="noreferrer">厂商模型页面</a></>}
+      {ref.mount_face_max_mm && <div><span>安装面外形上限</span> <span>{ref.mount_face_max_mm.join(" × ")} mm</span></div>}
+      {ref.mount_pitch_mm && <div><span>标称安装孔距</span> <span>{ref.mount_pitch_mm.join(" × ")} mm</span></div>}
+      {ref.mount_threads && <div><span>安装螺纹</span> <span>{ref.mount_threads}</span></div>}
+    </li>)}</ul>
+  </section>;
+}
+
 export default function DesignBriefPanel({ brief }: DesignBriefPanelProps) {
   if (!brief) return null;
 
@@ -74,6 +91,7 @@ export default function DesignBriefPanel({ brief }: DesignBriefPanelProps) {
         ) : null}
 
         <Section title={"\u8bbe\u8ba1\u5047\u8bbe"} items={brief.assumptions} />
+        <PartReferences items={brief.part_references} />
         <Section title={"\u529f\u80fd\u9700\u6c42"} items={brief.functional_requirements} />
         <Section title={"\u53ef\u6253\u5370\u6027\u76ee\u6807"} items={brief.printability_targets} />
         <Section title={"\u9a8c\u6536\u6807\u51c6"} items={brief.acceptance_criteria} />

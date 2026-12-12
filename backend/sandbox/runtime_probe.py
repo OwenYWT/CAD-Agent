@@ -1,9 +1,4 @@
-"""End-to-end probe for the immutable MCAD worker image.
-
-The probe intentionally runs the same vendored CLIs that production capability
-actions use. It creates and re-imports real artifacts; it never fabricates a
-success result when an optional renderer or exporter is unavailable.
-"""
+"""Verify the pinned CAD worker by creating, rendering and reopening real artifacts."""
 
 from __future__ import annotations
 
@@ -22,7 +17,6 @@ from typing import Any, Sequence
 
 
 LOCK_PATH = Path("/opt/cad-agent/runtime-lock.json")
-SKILLS_ROOT = Path("/opt/cadskills/skills")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
@@ -62,12 +56,6 @@ def _require_file(path: Path, *, minimum_bytes: int = 32) -> Path:
     return path
 
 
-def _latest_timestamped(directory: Path, stem: str, suffix: str) -> Path:
-    candidates = sorted(directory.glob(f"{stem}_*{suffix}"))
-    if not candidates:
-        raise ProbeFailure(f"timestamped artifact was not produced: {stem}_*{suffix}")
-    return candidates[-1]
-
 
 def _load_lock() -> dict[str, Any]:
     if not LOCK_PATH.is_file():
@@ -76,6 +64,10 @@ def _load_lock() -> dict[str, Any]:
 
 
 def _verify_versions(lock: dict[str, Any]) -> dict[str, str]:
+    if shutil.which("Xvfb") is None:
+        raise ProbeFailure("FreeCAD GUI API requires Xvfb")
+    if not Path("/etc/fonts/fonts.conf").is_file():
+        raise ProbeFailure("FreeCAD annotation fonts require Fontconfig")
     if sys.version.split()[0] != lock["python"]["version"]:
         raise ProbeFailure(
             f"Python version mismatch: {sys.version.split()[0]} != {lock['python']['version']}"
@@ -87,11 +79,6 @@ def _verify_versions(lock: dict[str, Any]) -> dict[str, str]:
         versions[package] = actual
         if actual != expected:
             raise ProbeFailure(f"{package} version mismatch: {actual} != {expected}")
-
-    node = _run(["node", "--version"], cwd=Path("/tmp"), timeout=15).stdout.strip().removeprefix("v")
-    versions["node"] = node
-    if node != lock["node"]["version"]:
-        raise ProbeFailure(f"Node version mismatch: {node} != {lock['node']['version']}")
 
     freecad_probe = _run(
         [
@@ -109,50 +96,11 @@ def _verify_versions(lock: dict[str, Any]) -> dict[str, str]:
             f"FreeCAD version mismatch: {freecad_version} != {lock['freecad']['version']}"
         )
 
-    implicit_package = (
-        SKILLS_ROOT / "implicit-cad" / "scripts" / "packages" / "implicitjs"
-    )
-    for package, expected in lock["node"]["packages"].items():
-        package_json = implicit_package / "node_modules" / package / "package.json"
-        actual = json.loads(package_json.read_text(encoding="utf-8"))["version"]
-        versions[f"node:{package}"] = actual
-        if actual != expected:
-            raise ProbeFailure(f"Node package {package} version mismatch: {actual} != {expected}")
     return versions
 
 
-def _write_sources(work: Path) -> tuple[Path, Path, Path]:
-    build123d_source = work / "probe_part.py"
-    build123d_source.write_text(
-        "from build123d import Box\n\n"
-        "def gen_step():\n"
-        "    return Box(12, 8, 4)\n",
-        encoding="utf-8",
-    )
 
-    dxf_source = work / "probe_drawing.py"
-    dxf_source.write_text(
-        "import ezdxf\n\n"
-        "def gen_dxf():\n"
-        "    doc = ezdxf.new('R2010')\n"
-        "    doc.units = ezdxf.units.MM\n"
-        "    doc.modelspace().add_lwpolyline("
-        "[(0, 0), (40, 0), (40, 20), (0, 20)], close=True)\n"
-        "    return doc\n",
-        encoding="utf-8",
-    )
-
-    implicit_source = work / "probe.implicit.mjs"
-    implicit_source.write_text(
-        "export default {\n"
-        "  glsl: 'float sdf(vec3 p) { return length(p) - 1.0; }'\n"
-        "};\n",
-        encoding="utf-8",
-    )
-    return build123d_source, dxf_source, implicit_source
-
-
-def _probe_python_cad(work: Path, build123d_source: Path, dxf_source: Path) -> dict[str, Path]:
+def _probe_python_cad(work: Path) -> dict[str, Path]:
     import cadquery as cq
     import ezdxf
     import trimesh
@@ -162,7 +110,6 @@ def _probe_python_cad(work: Path, build123d_source: Path, dxf_source: Path) -> d
     if cadquery_shape.val().Volume() <= 0:
         raise ProbeFailure("CadQuery generated empty geometry")
 
-    # Exercise build123d independently of the vendored CLI.
     build123d_shape = Box(12, 8, 4)
     if float(build123d_shape.volume) <= 0:
         raise ProbeFailure("build123d generated empty geometry")
@@ -174,56 +121,13 @@ def _probe_python_cad(work: Path, build123d_source: Path, dxf_source: Path) -> d
     cq.exporters.export(cadquery_shape, str(cadquery_stl), exportType="STL")
     cq.exporters.export(cadquery_shape, str(cadquery_svg), exportType="SVG")
 
-    step_cli = SKILLS_ROOT / "cad" / "scripts" / "step" / "__main__.py"
-    skill_step = work / "skill.step"
-    _run(
-        [sys.executable, str(step_cli), str(build123d_source), "--output", str(skill_step), "--force"],
-        cwd=work,
-    )
-
-    inspect_cli = SKILLS_ROOT / "cad" / "scripts" / "inspect" / "__main__.py"
-    inspection = _run(
-        [
-            sys.executable,
-            str(inspect_cli),
-            "refs",
-            skill_step.name,
-            "--format",
-            "json",
-            "--quiet",
-        ],
-        cwd=work,
-    )
-    inspect_json = work / "inspect.json"
-    inspect_json.write_text(inspection.stdout, encoding="utf-8")
-
-    dxf_cli = SKILLS_ROOT / "dxf" / "scripts" / "dxf" / "__main__.py"
     dxf_path = work / "probe.dxf"
-    _run(
-        [sys.executable, str(dxf_cli), str(dxf_source), "--output", str(dxf_path)],
-        cwd=work,
-    )
-
-    snapshot_cli = SKILLS_ROOT / "cad" / "scripts" / "snapshot" / "__main__.py"
-    _run(
-        [
-            sys.executable,
-            str(snapshot_cli),
-            "--input",
-            str(skill_step),
-            "--output",
-            str(work / "cad_snapshot.png"),
-            "--mode",
-            "view",
-            "--width",
-            "320",
-            "--height",
-            "240",
-            "--json",
-        ],
-        cwd=work,
-    )
-    cad_png = _latest_timestamped(work, "cad_snapshot", ".png")
+    drawing = ezdxf.new()
+    drawing.modelspace().add_circle((4, 4), 2)
+    drawing.saveas(dxf_path)
+    from visual_render import render_four_views
+    views, _ = render_four_views(cadquery_stl, work, width=320, height=240)
+    cad_png = views["isometric"]
 
     imported = cq.importers.importStep(str(cadquery_step))
     if not imported.val().Solids():
@@ -242,7 +146,8 @@ def _probe_python_cad(work: Path, build123d_source: Path, dxf_source: Path) -> d
     multibody_mesh.process(validate=True)
     if len(multibody_mesh.split(only_watertight=False)) != 2:
         raise ProbeFailure("trimesh could not split a two-solid STL artifact")
-    ezdxf.readfile(dxf_path)
+    if len(ezdxf.readfile(dxf_path).modelspace().query("CIRCLE")) != 1:
+        raise ProbeFailure("DXF round trip lost the probe circle")
     ET.parse(cadquery_svg)
     if _require_file(cad_png, minimum_bytes=100).read_bytes()[:8] != PNG_SIGNATURE:
         raise ProbeFailure("CAD snapshot is not a PNG")
@@ -251,76 +156,17 @@ def _probe_python_cad(work: Path, build123d_source: Path, dxf_source: Path) -> d
         "step": _require_file(cadquery_step),
         "stl": _require_file(cadquery_stl),
         "svg": _require_file(cadquery_svg),
-        "skill_step": _require_file(skill_step),
         "dxf": _require_file(dxf_path),
-        "inspect": _require_file(inspect_json),
         "cad_snapshot": cad_png,
     }
 
-
-def _probe_implicit_cad(work: Path, implicit_source: Path) -> dict[str, Path]:
-    import trimesh
-
-    implicit_root = SKILLS_ROOT / "implicit-cad" / "scripts"
-    implicit_stl = work / "implicit.stl"
-    _run(
-        [
-            "node",
-            str(implicit_root / "export.mjs"),
-            "--input",
-            str(implicit_source),
-            "--output",
-            str(implicit_stl),
-            "--format",
-            "stl",
-            "--resolution",
-            "32",
-            "--max-cells",
-            "100000",
-            "--json",
-        ],
-        cwd=work,
-    )
-    implicit_mesh = trimesh.load_mesh(implicit_stl, force="mesh")
-    if implicit_mesh.is_empty or len(implicit_mesh.faces) == 0:
-        raise ProbeFailure("implicit-CAD STL contains no faces")
-
-    _run(
-        [
-            "node",
-            str(implicit_root / "snapshot.mjs"),
-            "--input",
-            str(implicit_source),
-            "--output",
-            str(work / "implicit_snapshot.png"),
-            "--mode",
-            "view",
-            "--width",
-            "320",
-            "--height",
-            "240",
-            "--json",
-        ],
-        cwd=work,
-    )
-    implicit_png = _latest_timestamped(work, "implicit_snapshot", ".png")
-    if _require_file(implicit_png, minimum_bytes=100).read_bytes()[:8] != PNG_SIGNATURE:
-        raise ProbeFailure("implicit-CAD snapshot is not a PNG")
-    return {
-        "implicit_stl": _require_file(implicit_stl),
-        "implicit_snapshot": implicit_png,
-    }
 
 
 def run_probe(output_dir: Path) -> dict[str, Any]:
     lock = _load_lock()
     versions = _verify_versions(lock)
     output_dir.mkdir(parents=True, exist_ok=True)
-    build123d_source, dxf_source, implicit_source = _write_sources(output_dir)
-    artifacts = {
-        **_probe_python_cad(output_dir, build123d_source, dxf_source),
-        **_probe_implicit_cad(output_dir, implicit_source),
-    }
+    artifacts = _probe_python_cad(output_dir)
     freecad_process = _run(
         [
             lock["freecad"]["command"],

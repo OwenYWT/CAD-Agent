@@ -1,3 +1,5 @@
+import asyncio
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
@@ -14,8 +16,13 @@ from app.config import Settings, settings
 from app.contracts.provider_budget import (
     ProviderBudgetError, UNSENT_CONNECTION_FAILURES, provider_budget_context,
 )
+from app.model_job_context import model_job_context
 
 logger = logging.getLogger(__name__)
+
+
+class ProviderIdleTimeout(OpenAIError):
+    """A durable provider call stopped making progress after dispatch."""
 
 
 @dataclass
@@ -193,7 +200,7 @@ def is_nonretryable_provider_error(exc: BaseException) -> bool:
     provider_error = find_provider_exception(exc)
     if provider_error is None:
         return False
-    if is_provider_quota_error(provider_error):
+    if isinstance(provider_error, ProviderIdleTimeout) or is_provider_quota_error(provider_error):
         return True
     status_code = getattr(provider_error, "status_code", None)
     return status_code in {400, 401, 403, 404, 422}
@@ -245,6 +252,25 @@ class ChatCompletionAdapter:
         self._usage = sink
         self._raw_completions = raw_completions
         self._settings = llm_settings
+
+    async def _provider_response(self, params: dict[str, Any]) -> ChatCompletion:
+        idle_s = self._settings.worker_provider_idle_timeout_s
+        deadline = asyncio.timeout(idle_s if model_job_context.get() is not None else None)
+
+        def record_progress() -> None:
+            if deadline.when() is not None:
+                deadline.reschedule(asyncio.get_running_loop().time() + idle_s)
+
+        try:
+            async with deadline:
+                response = await self._raw_completions.create(**params)
+                if params.get("stream"):
+                    return await _complete_stream(response, record_progress)
+                return response
+        except TimeoutError as exc:
+            if not deadline.expired():
+                raise
+            raise ProviderIdleTimeout(f"模型服务连续 {idle_s:g} 秒未返回有效响应，本次调用已终止。") from exc
 
     async def create(self, **kwargs: Any):
         max_tokens = kwargs.pop("max_tokens", None)
@@ -298,9 +324,7 @@ class ChatCompletionAdapter:
             trace = _TransportTrace()
             trace_token = _transport_trace.set(trace)
             try:
-                response = await self._raw_completions.create(**params)
-                if params.get("stream"):
-                    response = await _complete_stream(response)
+                response = await self._provider_response(params)
                 _last_chat_completion_provenance.set(
                     _completion_provenance(
                         params=params,
@@ -349,12 +373,8 @@ class ChatCompletionAdapter:
                                   provenance=provenance, error=error)
 
 
-async def _complete_stream(stream) -> ChatCompletion:
-    """Accumulate actual provider chunks; a disconnected stream is never success.
-
-    No API waiting deadline is imposed. Temporal still bounds the entire
-    activity; cancellation closes the stream in the finally block below.
-    """
+async def _complete_stream(stream, record_progress: Callable[[], None]) -> ChatCompletion:
+    """Accumulate a complete response and report progress on generated output."""
     identity = None
     content, refusal, reasoning = [], [], []
     calls: dict[int, dict[str, Any]] = {}
@@ -391,6 +411,7 @@ async def _complete_stream(stream) -> ChatCompletion:
                 # Kimi thinking tool conversations require this field on the
                 # next assistant message; it is not user-facing task progress.
                 reasoning_delta = getattr(choice.delta, "reasoning_content", None)
+                made_progress = bool(delta or choice.delta.refusal or reasoning_delta or choice.finish_reason)
                 if reasoning_delta is not None:
                     if not isinstance(reasoning_delta, str):
                         raise ValueError("model stream contains invalid reasoning context")
@@ -403,13 +424,20 @@ async def _complete_stream(stream) -> ChatCompletion:
                     for key in ("id", "type"):
                         value = getattr(part, key)
                         if value is not None:
-                            if call[key] is not None and call[key] != value:
+                            if call[key] is None:
+                                made_progress = True
+                            elif call[key] != value:
                                 raise ValueError("model stream mixed tool identities")
                             call[key] = value
                     if part.function:
                         for key in ("name", "arguments"):
-                            call["function"][key] += getattr(part.function, key) or ""
+                            fragment = getattr(part.function, key)
+                            if fragment:
+                                call["function"][key] += fragment
+                                made_progress = True
                 finish = choice.finish_reason
+                if made_progress:
+                    record_progress()
     finally:
         await stream.close()
     if identity is None or finish is None:

@@ -104,8 +104,11 @@ class StepGlobalProperties(BaseModel):
 
 
 class StepDerivedMetrics(BaseModel):
+    bridge_span_mm: float | None = None
+    min_feature_size_mm: float | None = None
     min_wall_thickness: float | None = None
     min_fillet_radius: float | None = None
+    max_hole_depth_ratio: float | None = None
     min_hole_diameter: float | None = None
     min_draft_angle: float | None = None
 

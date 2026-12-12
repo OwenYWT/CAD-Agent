@@ -278,7 +278,11 @@ def _project_task_bom(
             ),
             "error": None,
         }
-    if workflow_status == "cancelled":
+    if workflow_status == "succeeded" and bom_step is None and plan_payload.get("modeling_backend") == "freecad":
+        # Native assemblies produce their BOM in the release package.
+        status = "missing"
+        error = None
+    elif workflow_status == "cancelled":
         status = "cancelled"
         error = None
     elif workflow_status in {"failed", "timed_out"}:
@@ -328,6 +332,10 @@ def _confirmation_projection(
     try:
         if not isinstance(plan_event_payload, dict):
             raise ValueError("plan event is missing")
+        if 'question_id' in plan_event_payload:
+            return {'status':'waiting', 'workflow_run_id':workflow_run_id,
+                    'reason':plan_event_payload['question'], 'question_id':plan_event_payload['question_id'],
+                    'part_references': plan_event_payload.get('part_references', [])}
         raw_plan = plan_event_payload.get("plan")
         if not isinstance(raw_plan, dict):
             raise ValueError("plan payload is missing")
@@ -476,6 +484,8 @@ def _event_projection(
         status, message = "success", f"{label}计算已完成"
     elif event_type == "agent.requirements.completed":
         stage, label, status, message = "planning", "需求与方案", "success", "工程需求已解析"
+    elif event_type == "agent.requirements.question":
+        stage, label, status, message = "planning", "需求与方案", "warn", str(payload["question"])
     elif event_type == "agent.decomposition.completed":
         stage, label, status, message = "planning", "需求与方案", "success", "建模步骤已拆解"
     elif event_type == "agent.plan.completed":
@@ -750,7 +760,7 @@ async def get_task_snapshot(
                 """
                 SELECT payload FROM task_events
                 WHERE workflow_run_id=:workflow_run_id
-                  AND event_type='agent.plan.completed'
+                  AND event_type IN ('agent.plan.completed', 'agent.requirements.question')
                 ORDER BY sequence DESC LIMIT 1
                 """
             ),

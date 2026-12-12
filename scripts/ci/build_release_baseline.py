@@ -55,8 +55,7 @@ def build_baseline(report: Path) -> dict[str, str]:
         without_app_copies = lambda text: re.sub(r'^COPY \S+ /opt/cad-agent/\S+\n', '', text, flags=re.M)
         sandbox_same = (identical(old, ['backend/sandbox/runtime-lock.json', 'backend/sandbox/runtime-requirements.txt',
             'backend/sandbox/patch_build123d.py', 'backend/sandbox/freecad_build_verify.py'])
-            and without_app_copies(sandbox_dockerfile) == without_app_copies((ROOT / 'backend/sandbox/Dockerfile').read_text())
-            and digest_files(old / 'third_party/cadskills') == digest_files(ROOT / 'third_party/cadskills'))
+            and without_app_copies(sandbox_dockerfile) == without_app_copies((ROOT / 'backend/sandbox/Dockerfile').read_text()))
         recipes = {}
         if backend_same:
             recipes['backend'] = (ROOT / 'backend/Dockerfile.reuse-dependencies').read_text().replace(

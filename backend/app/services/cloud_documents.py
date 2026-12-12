@@ -181,12 +181,20 @@ async def checkpoint(context: PrincipalContext, document_id: UUID, revision_id: 
         async with tenant_transaction(context.tenant_id, context.principal_id) as conn:
             doc = await authorized_document(conn, context, current_doc)
             cached = await conn.scalar(text("""SELECT projection FROM document_checkpoints
-                WHERE document_id=:doc AND revision_id=:revision AND projector_version=4"""),
+                WHERE document_id=:doc AND revision_id=:revision AND projector_version=6"""),
                 {"doc": current_doc, "revision": current_rev})
             if cached is not None:
                 previous = dict(cached)
                 break
-            revision = (await conn.execute(text("SELECT id, parent_revision_id, manifest FROM project_revisions WHERE id=:rev AND branch_id=:doc"),
+            revision = (await conn.execute(text("""SELECT r.parent_revision_id,
+                w.request_payload->'operation_context'->'native_import' AS imported,
+                w.request_payload->'operation_context'->'work_order' AS work_order,
+                CAST(CASE WHEN w.request_payload #>> '{operation_context,rule}' = 'explicit_history_restore'
+                    THEN w.request_payload #>> '{revision_restore,source_revision_id}'
+                    ELSE w.request_payload #>> '{operation_context,source_candidate_revision_id}'
+                END AS uuid) AS source_revision
+                FROM project_revisions r LEFT JOIN workflow_runs w ON w.id=r.source_workflow_run_id AND w.tenant_id=r.tenant_id
+                WHERE r.id=:rev AND r.branch_id=:doc"""),
                 {"rev": current_rev, "doc": current_doc})).mappings().one_or_none()
             if revision is None:
                 raise KeyError(current_rev)
@@ -197,13 +205,15 @@ async def checkpoint(context: PrincipalContext, document_id: UUID, revision_id: 
                 SELECT id, artifact_kind, sha256, size_bytes, object_key, runtime_metadata
                 FROM artifacts WHERE project_id=:project AND revision_id=:revision ORDER BY created_at, id
             """), {"project": doc["project_id"], "revision": current_rev})).mappings()]
-        pending.append((current_doc, current_rev, lineage_id, artifacts))
-        parent = revision["parent_revision_id"]
+        pending.append((current_doc, current_rev, lineage_id, artifacts, revision["imported"], revision["work_order"]))
+        # Edits of a candidate and same-document restores inherit the loaded
+        # revision's work order and feature history, not the old branch head.
+        parent = revision["source_revision"] or revision["parent_revision_id"]
         if fork and parent == fork["seed_revision_id"]:
             cursor = (fork["source_document_id"], fork["source_revision_id"])
         else:
             cursor = (current_doc, parent) if parent else None
-    for current_doc, current_rev, lineage_id, artifacts in reversed(pending):
+    for current_doc, current_rev, lineage_id, artifacts, imported, work_order in reversed(pending):
         state_rows = [a for a in artifacts if a["artifact_kind"] == "state"]
         state, state_hash = ({"objects": []}, None)
         if state_rows:
@@ -215,13 +225,18 @@ async def checkpoint(context: PrincipalContext, document_id: UUID, revision_id: 
             return {"artifact_id": str(a["id"]), "sha256": a["sha256"], "size_bytes": a["size_bytes"],
                     "url": f"/api/documents/{current_doc}/artifacts/{a['id']}", "runtime": a["runtime_metadata"]} if a else None
 
-        projection.update(projector_version=4, revision_id=str(current_rev), parameter_state_sha256=state_hash,
+        origin = previous.get('import_source')
+        if imported:
+            origin = {key: imported[key] for key in ('filename', 'format', 'sha256')}
+            origin.update(state.get('import_units') or {})
+        projection.update(projector_version=6, import_source=origin, work_order=work_order or previous.get('work_order'),
+            revision_id=str(current_rev), parameter_state_sha256=state_hash,
             lineage_id=str(lineage_id), fcstd=ref("fcstd"), mesh=ref("stl"), state=ref("state"),
             modeling_backend="freecad" if any(a["artifact_kind"] == "fcstd" for a in artifacts) else "cadquery" if artifacts else None)
         async with tenant_transaction(context.tenant_id, context.principal_id) as conn:
             await authorized_document(conn, context, current_doc)
             await conn.execute(text("""INSERT INTO document_checkpoints(tenant_id, document_id, revision_id, projector_version, projection)
-                VALUES(:tenant, :doc, :rev, 4, CAST(:projection AS jsonb)) ON CONFLICT DO NOTHING"""),
+                VALUES(:tenant, :doc, :rev, 6, CAST(:projection AS jsonb)) ON CONFLICT DO NOTHING"""),
                 {"tenant": context.tenant_id, "doc": current_doc, "rev": current_rev, "projection": json.dumps(projection)})
         previous = projection
     return previous
@@ -251,15 +266,19 @@ async def document_snapshot(context: PrincipalContext, document_id: UUID) -> dic
 
 async def revision_design_context(conn, tenant_id: UUID, project_id: UUID, revision_id: UUID) -> dict:
     """Read the design inputs of an immutable source, without current preferences."""
-    payload = await conn.scalar(text('''SELECT w.request_payload
+    payload = await conn.scalar(text('''SELECT jsonb_build_object(
+            'requirement_basis', w.request_payload->'operation_context'->'requirement_basis',
+            'manufacturing_profile', COALESCE((
+                SELECT e.payload->'confirmed_manufacturing_profile' FROM task_events e
+                WHERE e.workflow_run_id=w.id AND e.event_type='agent.requirements.completed'
+                ORDER BY e.sequence DESC LIMIT 1), w.request_payload->'manufacturing_profile'))
         FROM project_revisions r
         LEFT JOIN change_sets c ON c.tenant_id=r.tenant_id AND c.candidate_revision_id=r.id
         JOIN workflow_runs w ON w.tenant_id=r.tenant_id
           AND w.id=COALESCE(r.source_workflow_run_id,c.source_workflow_run_id)
         WHERE r.tenant_id=:tenant AND r.project_id=:project AND r.id=:revision'''),
         {'tenant':tenant_id,'project':project_id,'revision':revision_id})
-    return {'manufacturing_profile':(payload or {}).get('manufacturing_profile'),
-            'requirement_basis':((payload or {}).get('operation_context') or {}).get('requirement_basis')}
+    return payload or {'manufacturing_profile': None, 'requirement_basis': None}
 
 
 async def document_revision_view(context: PrincipalContext, document_id: UUID, revision_id: UUID) -> dict:
@@ -269,15 +288,14 @@ async def document_revision_view(context: PrincipalContext, document_id: UUID, r
         revision = (await conn.execute(text("""SELECT r.revision_number, c.id AS change_set_id,
             c.status AS review_status, c.validation_summary, c.base_state_version,
             COALESCE(r.source_workflow_run_id,c.source_workflow_run_id) AS source_workflow_run_id,
-            w.request_payload->'manufacturing_profile' AS manufacturing_profile,
-            w.request_payload->>'objective' AS objective,
-            w.request_payload->'operation_context'->'requirement_basis' AS requirement_basis
+            w.request_payload->>'objective' AS objective
             FROM project_revisions r LEFT JOIN change_sets c ON c.candidate_revision_id=r.id
             LEFT JOIN workflow_runs w ON w.tenant_id=r.tenant_id AND w.id=COALESCE(r.source_workflow_run_id,c.source_workflow_run_id)
             WHERE r.branch_id=:doc AND r.id=:revision"""),
             {"doc": document_id, "revision": revision_id})).mappings().one_or_none()
         if revision is None:
             raise KeyError(revision_id)
+        revision = {**revision, **await revision_design_context(conn, context.tenant_id, doc['project_id'], revision_id)}
         artifacts = (await conn.execute(text("""SELECT id, artifact_kind, filename FROM artifacts a WHERE revision_id=:revision
             AND NOT EXISTS(SELECT 1 FROM workflow_runs w WHERE w.id=a.workflow_run_id AND w.kind='mcad.scene') ORDER BY filename, id"""),
                                        {"revision": revision_id})).mappings().all()

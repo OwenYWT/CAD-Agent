@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_serializer
 from app.freecad.selection import SelectionContextV1
 from app.models.native_modification import FreeCADStructuredModificationV1
+from app.freecad.release_contracts import WorkOrderRequirements
 
 class OperationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -16,11 +17,14 @@ class OperationRequest(BaseModel):
     allow_rebase: bool = False
     objective: str = Field(default="", max_length=4000)
     modification: FreeCADStructuredModificationV1 | None = None
+    work_order: WorkOrderRequirements | None = None
     selection_context: SelectionContextV1 | None = None
 
     @model_serializer(mode="wrap")
     def preserve_legacy_request_hash(self, handler):
         payload = handler(self)
+        if self.work_order is None:
+            payload.pop("work_order", None)
         if self.selection_context is None:
             payload.pop("selection_context", None)
         return payload

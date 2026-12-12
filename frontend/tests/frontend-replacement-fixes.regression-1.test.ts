@@ -18,8 +18,6 @@ test("reported legacy surfaces use the reference workspace token system", () => 
     "src/components/SettingsDrawer.tsx",
     "src/components/DFMRuleConfig.tsx",
     "src/components/KnowledgeGraph.tsx",
-    "src/components/CapabilityCatalog.tsx",
-    "src/components/CapabilityRunner.tsx",
     "src/components/AccountPanel.tsx",
     "src/components/VersionHistoryPanel.tsx",
   ];
@@ -69,7 +67,6 @@ test("production UI exposes a persisted React language switch", () => {
   const main = read("src/main.tsx");
   const i18n = read("src/i18n/I18nProvider.tsx");
   const header = read("src/components/project/WorkspaceHeader.tsx");
-  const runner = read("src/components/CapabilityRunner.tsx");
 
   assert.match(main, /I18nProvider/);
   assert.match(i18n, /cad-agent-locale/);
@@ -82,7 +79,6 @@ test("production UI exposes a persisted React language switch", () => {
   assert.match(i18n, /\["模型存在非闭合边界。", "The model has non-watertight boundaries\."\]/);
   assert.match(header, /LanguageSwitch/);
   assert.match(header, /translate\(props\.project\.branch\)/);
-  assert.match(runner, /aria-label=\{translate\("Action 参数 JSON"\)\}/);
 });
 
 test("version timestamps follow the selected application locale", () => {

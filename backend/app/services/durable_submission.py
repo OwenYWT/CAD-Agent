@@ -367,6 +367,7 @@ async def submit_durable_workflow(
     structured_modification: FreeCADStructuredModificationV1 | None = None,
     revision_restore: FreeCADRevisionRestoreV1 | None = None,
     expected_state_version: int | None = None,
+    clarifications: list[dict[str, Any]] | None = None,
     selection_context: SelectionContextV1 | None = None,
     requirement_basis: RequirementBasisV1 | None = None,
     source_kind: str = "user_task",
@@ -481,6 +482,7 @@ async def submit_durable_workflow(
             modeling_backend=modeling_backend,
             operation_context=operation_context,
             structured_modification=structured_modification,
+            clarifications=clarifications,
             **({"revision_restore": revision_restore} if revision_restore else {}),
             **({"expected_state_version": expected_state_version} if expected_state_version is not None else {}),
         )
@@ -522,12 +524,21 @@ async def submit_durable_workflow(
                 },
             )
         ).mappings().one_or_none()
-        if operation == "modify" and manufacturing_profile is None and revision_restore is None:
+        if operation == "generate" and (
+            existing is None or existing["request_payload_hash"] != payload_hash
+        ):
+            # Preserve a pre-existing request's original explicit inputs on retry.
+            # New admissions derive process/tool settings before recording the hash.
+            normalized_profile = ManufacturingProfile.generation_profile(normalized_objective, normalized_profile)
+            request_payload["manufacturing_profile"] = normalized_profile.model_dump(mode="json") if normalized_profile else None
+            payload_hash = canonical_sha256(request_payload)
+        if operation == "modify" and manufacturing_profile is None:
             # A retry uses its frozen request, including historical requests
             # without a profile. A new edit inherits its immutable source's
             # settings, never today's preferences or a later branch head.
             design = (existing["request_payload"] if existing is not None else
                       await revision_design_context(connection, principal.tenant_id, project_id,
+                          revision_restore.source_revision_id if revision_restore else
                           operation_context.source_candidate_revision_id or expected_base_revision_id))
             saved_profile = design.get("manufacturing_profile")
             normalized_profile = ManufacturingProfile.model_validate(saved_profile) if saved_profile is not None else None
@@ -613,6 +624,7 @@ async def submit_durable_workflow(
                 structured_modification=(
                     None if legacy_generate_replay else structured_modification
                 ),
+                clarifications=clarifications,
                 **({"revision_restore": revision_restore} if revision_restore else {}),
                 **({"expected_state_version": expected_state_version} if expected_state_version is not None else {}),
             )
@@ -690,6 +702,7 @@ async def submit_durable_workflow(
             modeling_backend=modeling_backend,
             operation_context=operation_context,
             structured_modification=structured_modification,
+            clarifications=clarifications,
             **({"revision_restore": revision_restore} if revision_restore else {}),
             **({"expected_state_version": expected_state_version} if expected_state_version is not None else {}),
         )
@@ -802,7 +815,7 @@ async def _workflow_projection(
                     SELECT payload
                     FROM task_events
                     WHERE workflow_run_id=:workflow_run_id
-                      AND event_type='agent.plan.completed'
+                      AND event_type IN ('agent.plan.completed', 'agent.requirements.question')
                     ORDER BY sequence DESC
                     LIMIT 1
                     """
@@ -842,12 +855,11 @@ async def _workflow_projection(
         prepared.update(
             {
                 "needs_confirmation": bool(
-                    agent_plan.get("requires_confirmation")
+                    agent_plan.get("requires_confirmation") or agent_plan.get('question_id')
                 ),
-                "design_brief": plan.get("design_brief"),
-                "manufacturing_profile": workflow["request_payload"].get(
-                    "manufacturing_profile"
-                ),
+                "design_brief": ({"open_questions":[agent_plan["question"]]} if agent_plan.get('question_id')
+                                 else plan.get("design_brief")),
+                "manufacturing_profile": agent_plan.get("manufacturing_profile", workflow["request_payload"].get("manufacturing_profile")),
                 "output_formats": workflow["request_payload"].get(
                     "output_formats"
                 ),

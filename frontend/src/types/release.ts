@@ -1,7 +1,7 @@
 import type { DocumentArtifact } from './document';
 
 export interface ReleaseArtifact extends DocumentArtifact { filename: string }
-export interface ReleaseOptions { component_names:string[]; mesh_precision:'coarse'|'medium'|'fine'; units:'mm' }
+export interface ReleaseOptions { component_names:string[]; mesh_precision:'coarse'|'medium'|'fine'; units:'mm'; include_slice_preview?:boolean }
 export interface DocumentRelease {
   release_id:string; release_name:string; source_revision_id:string; source_state_version:number;
   created_at:string; status:string; error_code:string | null; error_message:string | null;
@@ -9,7 +9,14 @@ export interface DocumentRelease {
 export interface ReleaseSource {
   document_id:string; project_id:string; revision_id:string; state_version:number; fcstd_artifact_id:string; fcstd_sha256:string;
 }
+export type { PurchaseField, DeliveryFormat, WorkOrderSpec } from './requirements';
+import type { PurchaseField, WorkOrderSpec } from './requirements';
+export interface WorkOrderInput {
+  checklist:WorkOrderSpec & {reviewed_revision_id:string; reviewed_fcstd_sha256:string; reviewed_component_names:string[]; fields:Partial<Record<PurchaseField,string>>; source:string; review_note:string};
+  drawing?:{filename:string; source:string; dimension_review:string; content_base64:string};
+}
 export interface ReleaseManifest {
+  delivery?:WorkOrderInput['checklist'] & {reviewed_by:string; drawing?:{filename:string;sha256:string;dimension_review:string;source:string}|null};
   schema_version:'cad-engineering-release.v1'; release_name:string; source:ReleaseSource;
   files:Array<{path:string;role:string;size_bytes:number;sha256:string}>;
   engineering_artifacts:Array<{workflow_run_id:string;artifact_kind:string;package_filename:string;sha256:string}>;

@@ -124,6 +124,9 @@ class DFMRuleEngine:
                 evidence.append(item)
                 continue
             try:
+                if rule.id == "fdm_bridge_distance" and rule.unit == "mm":
+                    rule = rule.model_copy(update={"check_type": "geometric", "threshold_max": rule.threshold_max or 0.0})
+                    item.update(method="geometric", threshold_max=rule.threshold_max)
                 if rule.check_type == "geometric":
                     actual = self._get_actual_value(rule, geometry, step_data)
                     item["actual_value"] = actual
@@ -135,7 +138,8 @@ class DFMRuleEngine:
                     item["status"] = "violated" if violation else "passed"
                 elif rule.check_type == "heuristic":
                     violation = self._eval_heuristic(rule, geometry, step_data)
-                    item["status"] = "advisory"
+                    unmeasured = violation and violation.severity == "info" and rule.severity != "info"
+                    item["status"] = "indeterminate" if unmeasured else "advisory"
                     item["reason"] = "Deterministic heuristic; not a proof of manufacturing suitability."
                 else:
                     violation = None
@@ -201,6 +205,14 @@ class DFMRuleEngine:
         cat = rule.category
         dm = step_data.derived_metrics if step_data and not step_data.error else None
 
+        if rule.id == "fdm_bridge_distance" and rule.unit == "mm":
+            return dm.bridge_span_mm if dm else None
+        if rule.id == "fdm_min_feature" and rule.unit == "mm":
+            if dm and dm.min_feature_size_mm is not None and dm.min_wall_thickness is not None:
+                return min(dm.min_feature_size_mm, dm.min_wall_thickness)
+            return dm.min_feature_size_mm if dm else None
+        if cat == "hole" and rule.unit == "ratio":
+            return dm.max_hole_depth_ratio if dm else None
         # A category alone does not identify a physical quantity. In particular,
         # hole diameter (mm) cannot prove depth/diameter (ratio), and minimum
         # wall thickness cannot prove wall-thickness uniformity. Unsupported

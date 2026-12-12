@@ -15,6 +15,7 @@ import { AGENT_CONTEXT_LABELS } from "./agentContext";
 import RequirementCard, { RequirementSummary } from "./RequirementCard";
 import TaskCard from "./TaskCard";
 import ChatComposer from "./ChatComposer";
+import DesignAnswer from "./DesignAnswer";
 
 const ERROR_CODE_LABELS: Record<string, string> = {
   agent_plan_backend_mismatch: "建模计划与执行后端不匹配",
@@ -116,7 +117,7 @@ export default function AgentPanel({mainThread=false,modelArtifact,viewError,onR
       setError(task.continuationOnly && !task.recoveryObjective ? '当前线程没有可恢复的具体需求，请补充建模目标。' : null);
     }
   };
-  const reviewRequest=()=>{
+  const reviewRequest=(withBasis=false)=>{
     if(!input.trim() || task.running || pendingRequest)return;
     followLatest.current = true;
     if (task.phase === 'candidate' && onReviewDraft) { onReviewDraft(input.trim()); return; }
@@ -127,21 +128,23 @@ export default function AgentPanel({mainThread=false,modelArtifact,viewError,onR
       void onRetry().then(()=>setInput('')).catch(e=>setError(e instanceof Error?e.message:'重试失败'));return;
     }
     if(isContinuationOnly(input)){setError('请描述具体建模目标，或使用当前任务的确认、重试入口。');return;}
-    reviewedTarget.current=selectionLabel;setPendingRequest(input.trim());setReviseRequirements(false);setError(null);
+    reviewedTarget.current=selectionLabel;
+    if (withBasis) {setPendingRequest(input.trim());setReviseRequirements(true);setError(null);return;}
+    execute(undefined,input.trim());
   };
-  const execute=(basis?:RequirementBasis)=>{
-    if(!pendingRequest)return;
+  const execute=(basis?:RequirementBasis, objective=pendingRequest)=>{
+    if(!objective)return;
     if(reviewedTarget.current!==selectionLabel){setPendingRequest(null);setError('AI 目标或版本已改变，请重新预览修改范围。');return;}
     if(blockedReason){setError(blockedReason);return;}
-    const confirmedRequest = basis?.target || pendingRequest;
+    const confirmedRequest = basis?.target || objective;
     if(!onSend(confirmedRequest,basis)){setError('实时连接尚未就绪，需求已保留。');return;}
     useSessionStore.getState().beginGeneration(undefined,basis);useSessionStore.getState().addMessage({role:'user',content:confirmedRequest});
     setInput('');setPendingRequest(null);setError(null);
   };
-  const submitServerConfirmation=async(accepted:boolean)=>{
+  const submitServerConfirmation=async(accepted:boolean, answer="")=>{
     const confirmation=panel.durable?.confirmation;if(!confirmation || confirmationPending || task.status!=='waiting_confirmation')return;
     setConfirmationPending(true);setError(null);
-    try{await confirmDurableTask(confirmation.workflow_run_id,accepted,accepted?'':'用户拒绝当前执行计划');}
+    try{await confirmDurableTask(confirmation.workflow_run_id,accepted,accepted?answer:'用户拒绝当前执行计划',confirmation.question_id);}
     catch(cause){setError(cause instanceof EngineeringApiError && cause.code==='confirmation_not_waiting'?'任务状态已变化，正在等待最新状态。':cause instanceof Error?cause.message:'任务确认失败');}
     finally{setConfirmationPending(false);}
   };
@@ -171,7 +174,11 @@ export default function AgentPanel({mainThread=false,modelArtifact,viewError,onR
       {pendingRequest ? <div className="ww-request-message" aria-label="待确认的需求"><p data-i18n-skip>{pendingRequest}</p></div> : null}
       {pendingRequest && (!task.hasSaved || reviseRequirements) ? <RequirementCard key={pendingRequest} objectiveInThread objective={pendingRequest} profile={profile} initialBasis={reviseRequirements ? contextValue?.requirement_basis || panel.requirementBasis || undefined : undefined} onBack={()=>{setPendingRequest(null);setReviseRequirements(false);}} onConfirm={basis=>execute(basis)} disabled={task.running || !canModify}/>:null}
       {pendingRequest && task.hasSaved && !reviseRequirements ? <div className="ww-agent-confirmation" data-task-phase="needs_input"><p>确认本次修改</p><p>目标：{selectionLabel || '当前已保存版本'}。修改明确尺寸或依据时，请先重新确认需求；原版本记录保留。</p><div className="mt-3 flex flex-wrap gap-2"><button className="workspace-button" onClick={()=>setPendingRequest(null)} type="button">返回修改</button><button className="workspace-button" onClick={()=>setReviseRequirements(true)} type="button">修改需求尺寸或依据</button><button className="workspace-button workspace-button--primary" onClick={()=>execute()} type="button">确认并执行</button></div></div>:null}
-      {task.status==='waiting_confirmation' && panel.durable?.confirmation?<div className="ww-agent-confirmation ww-agent-confirmation--server" role="group" aria-label="服务端执行计划确认"><p>执行计划等待确认</p><dl><div><dt>需要确认</dt><dd>{panel.durable.confirmation.reason}</dd></div><div><dt>影响对象</dt><dd>{panel.durable.confirmation.affected_objects.map(item=>`${item.label}（${item.change}）`).join('、')}</dd></div></dl><details><summary>计划身份</summary><code>{panel.durable.confirmation.plan_hash}</code></details><div className="mt-3 flex gap-2"><button className="workspace-button" disabled={confirmationPending || !canConfirm} onClick={()=>void submitServerConfirmation(false)} type="button">拒绝</button><button className="workspace-button workspace-button--primary" disabled={confirmationPending || !canConfirm} onClick={()=>void submitServerConfirmation(true)} type="button">{confirmationPending?'提交中…':'确认并继续'}</button></div></div>:null}
+      {task.status==='waiting_confirmation' && panel.durable?.confirmation?.question_id ?
+        <DesignAnswer key={panel.durable.confirmation.question_id} question={panel.durable.confirmation.reason}
+          references={panel.durable.confirmation.part_references}
+          disabled={confirmationPending || !canConfirm} onAnswer={answer=>void submitServerConfirmation(true,answer)}/>
+        : task.status==='waiting_confirmation' && panel.durable?.confirmation?.plan_hash?<div className="ww-agent-confirmation ww-agent-confirmation--server" role="group" aria-label="服务端执行计划确认"><p>执行计划等待确认</p><dl><div><dt>需要确认</dt><dd>{panel.durable.confirmation.reason}</dd></div><div><dt>影响对象</dt><dd>{panel.durable.confirmation.affected_objects.map(item=>`${item.label}（${item.change}）`).join('、')}</dd></div></dl><details><summary>计划身份</summary><code>{panel.durable.confirmation.plan_hash}</code></details><div className="mt-3 flex gap-2"><button className="workspace-button" disabled={confirmationPending || !canConfirm} onClick={()=>void submitServerConfirmation(false)} type="button">拒绝</button><button className="workspace-button workspace-button--primary" disabled={confirmationPending || !canConfirm} onClick={()=>void submitServerConfirmation(true)} type="button">{confirmationPending?'提交中…':'确认并继续'}</button></div></div>:null}
       {!modelArtifact && (task.phase==='candidate' || task.phase==='saved') && panel.result?.success && onPreview?<button className="workspace-button my-2" onClick={onPreview} type="button"><Icon name="box" size={14}/>查看{task.phase==='candidate'?'候选模型':'已保存模型'}</button>:null}
       {error?<p className="ww-agent-error" role="alert">{error}</p>:null}
       </div>
@@ -180,13 +187,16 @@ export default function AgentPanel({mainThread=false,modelArtifact,viewError,onR
       {selectionLabel ? <div className="ww-chat-selection" data-testid="agent-selection">已选中：<span data-i18n-skip>{selectionLabel}</span>
         {onClearSelection ? <button type="button" onClick={onClearSelection}>清除本次 AI 选择</button> : null}</div> : null}
       {blockedReason && !onReviewDraft ? <p role="status" className="ww-chat-notice">{blockedReason}</p> : null}
-      <ChatComposer inputRef={composer} label="询问 Agent" submitLabel="审查请求" value={input} onChange={setInput} onSubmit={reviewRequest}
+      <ChatComposer inputRef={composer} label="询问 Agent" submitLabel="发送需求" value={input} onChange={setInput} onSubmit={()=>reviewRequest()}
         placeholder={pendingRequest ? "请先确认上方的建模条件" : onReviewDraft ? "描述你希望怎样修改这个候选模型…" : "继续描述你的设计…"}
         disabled={!!pendingRequest || (!canModify && !onReviewDraft)}
         sendDisabled={task.running || (!!blockedReason && !onReviewDraft)}
         onStop={task.running && mainThread ? onCancel : undefined}
         stopDisabled={!canModify || !task.taskId || task.status === 'cancelling'}
-        tools={canModify && suggestions.length > 0 && !pendingRequest ? <details className="ww-chat-suggestions" ref={examples}
+        tools={canModify && !pendingRequest ? <>
+          {input.trim() && !task.running && !onReviewDraft && <button className="ww-chat-tool" type="button" title="补充设计依据" aria-label="补充设计依据"
+            onClick={()=>reviewRequest(true)}><Icon name="compose" size={18}/></button>}
+          {suggestions.length > 0 && <details className="ww-chat-suggestions" ref={examples}
           onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
           onKeyDown={event => {
             if (event.key !== "Escape" || !event.currentTarget.open) return;
@@ -200,7 +210,7 @@ export default function AgentPanel({mainThread=false,modelArtifact,viewError,onR
             if (examples.current) examples.current.open = false;
             composer.current?.focus();
           }} suggestions={suggestions}/></div>
-        </details> : null} />
+        </details>}</> : null} />
     </footer>
   </section>;
 }

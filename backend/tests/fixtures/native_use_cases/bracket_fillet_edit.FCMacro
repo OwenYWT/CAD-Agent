@@ -1,0 +1,3 @@
+blend = document.getObject('MilledCorners')
+blend.Edges = [(index, 4, 4) for index, _, _ in blend.Edges]
+document.recompute()

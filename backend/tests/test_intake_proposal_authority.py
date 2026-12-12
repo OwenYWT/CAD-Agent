@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.agent.planner import _planning_format, _v2_requirements_prompt
+from app.agent.planner import _planning_format, _v2_requirements_prompt, _validate_v2
 from app.contracts.acceptance_v2 import AcceptanceContractV2, RequirementBindingError
 from app.domain.requirement_basis import RequirementBasisV1
 from app.models.schemas import CADPlan, ModificationPlan
@@ -74,9 +74,12 @@ def test_server_metadata_binding_never_repairs_or_waives_measurement_requirement
         proposal['checks'][0]['required'] = False
     else:
         proposal['checks'].pop()
-    binding.bind_acceptance_proposal(objective, proposal, requirement_sources=sources)
+    records = binding.bind_acceptance_proposal(objective, proposal, requirement_sources=sources)
+    contract = AcceptanceContractV2.model_validate(proposal)
     with pytest.raises(RequirementBindingError):
-        binding.validate_requirement_bindings(objective, AcceptanceContractV2.model_validate(proposal), requirement_sources=sources)
+        _validate_v2(contract, records)
+    with pytest.raises(RequirementBindingError):
+        binding.validate_requirement_bindings(objective, contract, requirement_sources=sources)
 
 
 @pytest.mark.parametrize('model,name', [(CADPlan, 'submit_cad_plan'), (ModificationPlan, 'submit_modification_plan')])
@@ -97,3 +100,63 @@ def test_frozen_context_still_rejects_a_different_source_even_if_proposal_admiss
     frozen['objective'] = objective
     with pytest.raises(RequirementBindingError, match='source context'):
         binding.validate_requirement_bindings(objective, AcceptanceContractV2.model_validate(frozen), requirement_sources=sources)
+
+
+def test_only_new_proposals_derive_requiredness_from_the_saved_source():
+    task = RECEIPTS[-1]
+    objective, sources = replay_inputs(task)
+    proposal = deepcopy(task['calls'][-1]['acceptance'])
+    proposal['objective'] = objective
+    proposal['checks'][0]['required'] = False
+    assumption = dict(proposal['checks'][0], check_id='suggested', binding_ref='assumption',
+                      source_kind='assumption', source_quote='暂定设计尺寸', required=True)
+    proposal['checks'].append(assumption)
+    with pytest.raises(ValueError, match='requiredness'):
+        AcceptanceContractV2.model_validate(proposal)
+    binding.bind_acceptance_proposal(objective, proposal, requirement_sources=sources)
+    contract = AcceptanceContractV2.model_validate(proposal)
+    assert contract.checks[0].required and not contract.checks[-1].required
+    assert binding.validate_requirement_bindings(objective, contract, requirement_sources=sources)['status'] == 'bound'
+    schema = _planning_format(CADPlan, 'submit_cad_plan', True, 'engineering-acceptance.v2')
+    assert 'required' not in schema['tools'][0]['function']['parameters']['$defs']['AcceptanceCheckV2']['properties']
+
+
+def test_a_question_is_a_planner_result_without_geometry_or_confirmation_of_a_guess():
+    from app.agent.planner import _planning_content
+    question = '你想研究内部装配，还是先设计展示用的外形？'
+    call = SimpleNamespace(function=SimpleNamespace(name='ask_design_question', arguments=json.dumps({'question':question})))
+    reply = _planning_content(SimpleNamespace(tool_calls=[call]), 'submit_cad_plan', True, 'engineering-acceptance.v2')
+    assert reply.question == question
+    assert not hasattr(reply, 'checks')
+
+
+def test_a_question_cannot_be_used_as_the_source_of_a_confirmed_dimension():
+    request = SimpleNamespace(objective='设计支架', operation_context=None, output_formats=['step'])
+    turns = [{'question':'安装孔距是否为 45 mm？', 'answer':'实际孔距为 31 mm'}]
+    objective = requirements_objective(request, turns)
+    sources = requirements_sources(request, turns)
+    check = dict(check_id='pitch', kind='overall_dimension', binding_ref='answer-1', source_kind='confirmed',
+                 source_quote='45 mm', required=False, description='安装孔距', comparison={'op':'eq','value':45,'unit':'mm'})
+    with pytest.raises(RequirementBindingError, match='saved user input'):
+        binding.bind_acceptance_proposal(objective, {'checks':[check]}, requirement_sources=sources)
+    check.update(source_quote='31 mm', comparison={'op':'eq','value':31,'unit':'mm'})
+    binding.bind_acceptance_proposal(objective, {'checks':[check]}, requirement_sources=sources)
+    assert check['required'] and check['comparison']['value'] == 31
+
+
+@pytest.mark.asyncio
+async def test_a_catalog_lookup_returns_only_known_parts_and_preserves_the_actual_tool_exchange():
+    from app.agent.planner import Planner
+    from tests.test_freecad_agent_tools import ProviderTurns, call
+    planner = Planner()
+    planner._client = ProviderTurns(
+        [call('lookup_standard_part', {'designation':'unknown-part'}, 'missing')],
+        [call('lookup_standard_part', {'designation':'NEMA 17'}, 'motor')],
+        [call('ask_design_question', {'question':'请确认实际电机型号与底座孔距。'}, 'question')])
+    result = await planner.plan_new([{'role':'user', 'content':'设计一个电机支架'}], require_acceptance=True,
+                                    acceptance_version='engineering-acceptance.v2')
+    history = planner._client.requests[-1]['messages']
+    records = json.loads(history[-1]['content'])
+    assert records == result.part_references and records[0]['mount_threads'] == '4 × M3'
+    assert history[-1]['tool_call_id'] == 'motor' and history[-2]['reasoning_content']
+    assert json.loads(history[-3]['content']) == []

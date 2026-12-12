@@ -111,7 +111,7 @@ def main():
             expect(page.get_by_test_id('document-scene')).to_have_attribute('data-revision',source['id'],timeout=60000)
             composer=page.locator('textarea[aria-label="询问 Agent"]:visible').first
             composer.fill('将这个历史模型的厚度改为 20 mm')
-            expect(page.get_by_role('button',name='审查请求',exact=True)).to_be_disabled()
+            expect(page.get_by_role('button',name='发送需求',exact=True)).to_be_disabled()
             composer.fill('')
             row.get_by_role('button',name='从此版本生成恢复候选',exact=True).click()
             deadline=time.monotonic()+60

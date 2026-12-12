@@ -121,6 +121,9 @@ cut=document.addObject('Part::Cut','Final');cut.Base=base;cut.Tool=tool
     else:
         raise AssertionError('checkpoint accepted final measurement export')
     gui=runner.run_task(task("""Gui.activateWorkbench('PartWorkbench')
+from PySide import QtGui
+metrics = QtGui.QFontMetrics(QtGui.QFont('sans-serif', 22))
+assert all(metrics.inFontUcs4(ord(char)) for char in 'AB孔径铣轴⌀'), 'engineering annotation glyph missing'
 box=document.addObject('Part::Box','GuiBox')
 box.Length=17;box.Width=9;box.Height=5
 document.recompute()
@@ -137,7 +140,7 @@ Gui.activeDocument().activeView().fitAll()
         else:
             raise AssertionError('failed program authorized a candidate')
         assert Path(gui['files']['fcstd']).read_bytes()==before
-print('CAD_API_CONTRACT='+json.dumps({'spreadsheet_expression_variants':2,'gui_workbench':True,'failed_programs_rejected':2,
+print('CAD_API_CONTRACT='+json.dumps({'spreadsheet_expression_variants':2,'gui_workbench':True,'annotation_glyphs':'AB孔径铣轴⌀','failed_programs_rejected':2,
     'preserved_document_name_variants':len(document_names),'document_name_environments':['headless','gui'],
     'continued_named_documents':2*len(document_names),'saved_document_continuation':True,
     'missing_export_diagnostic':True,'document_rebinding_rejected':True}))

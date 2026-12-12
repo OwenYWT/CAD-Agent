@@ -116,6 +116,7 @@ export interface ChangeSet {
   validation: {
     status: "pass" | "warning" | "fail" | "unknown";
     summary: string;
+    modificationChecks?: Array<{kind:string; quantity:string; before:number|null; after:number|null; expected:number|null; unit:string; status:string}>;
     gates?: Array<{
       gate: string;
       mode: string;
@@ -143,26 +144,6 @@ export interface ExportJob {
   status: "available" | "generating" | "failed";
   artifact?: Artifact;
   limitation?: string;
-}
-
-export interface OnshapeConfig {
-  configured: boolean;
-  default_document_public: boolean;
-}
-
-export interface OnshapeLink {
-  request_id: string;
-  status: string;
-  onshape_url: string;
-  document_id: string;
-  workspace_id: string;
-  element_id?: string | null;
-  translation_id?: string | null;
-  document_name?: string;
-  step_filename?: string;
-  mode?: string;
-  created_at?: string;
-  updated_at?: string;
 }
 
 export interface HistoryProject {

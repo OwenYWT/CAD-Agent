@@ -539,6 +539,55 @@ def _cylindrical_voids(shape, tolerance, *, boundary_faces=None):
     return passages
 
 
+def _rectangle_pitches(centres, tolerance):
+    from itertools import combinations
+    if len(centres) != 4:
+        raise MeasurementSelectionError('expected four mounting centres')
+    a,b,c,d,e,f = sorted(math.dist(p,q) for p,q in combinations(centres,2))
+    if a <= tolerance or max(b-a,d-c,f-e,abs(math.hypot(a,c)-e)) > tolerance:
+        raise MeasurementSelectionError('mounting centres do not form a rectangle')
+    return a,c
+
+
+def _square_rim(shape, tolerance):
+    bounds = _geometric_bounds(shape)
+    rims = [wire for face in shape.Faces()
+            if face.geomType() == 'PLANE' and abs(_geometric_bounds(face)[2] - bounds[5]) <= tolerance
+            for wire in face.innerWires()]
+    if len(shape.Solids()) != 1 or len(rims) != 1:
+        raise MeasurementSelectionError('expected one solid with a unique inner rim at its top plane')
+    edges = rims[0].Edges()
+    if len(edges) != 4 or any(edge.geomType() != 'LINE' for edge in edges):
+        raise MeasurementSelectionError('inner rim does not have four straight sides')
+    directions = [(edge.endPoint()-edge.startPoint()).normalized() for edge in edges]
+    for direction in directions:
+        if sum(abs(direction.dot(other)) <= 1e-7 for other in directions) != 2:
+            raise MeasurementSelectionError('inner rim is not rectangular')
+    return rims[0], [edge.Length() for edge in edges], bounds
+
+
+def _sealed_cavity(shape, rim, bounds, tolerance):
+    import cadquery as cq
+
+    x, y, z, xmax, ymax, top = bounds
+    margin = max(xmax-x, ymax-y, top-z) * 0.05
+    surround = cq.Solid.makeBox(xmax-x+4*margin, ymax-y+4*margin, top-z+4*margin,
+                                cq.Vector(x-2*margin, y-2*margin, z-2*margin))
+    # Cover only the mouth. A leak elsewhere must still connect to exterior air.
+    plug = cq.Solid.extrudeLinear(rim, [], cq.Vector(0, 0, margin))
+    void = _measurement_boolean(surround, shape, 'cavity_void', difference=True)
+    air = _measurement_boolean(void, plug, 'cavity_cap', difference=True)
+    if air is None:
+        raise MeasurementKernelError('missing surrounding air', stage='cavity_cap')
+    probe = rim.Center() - cq.Vector(0, 0, 10*tolerance)
+    exterior = cq.Vector(x-margin, y-margin, z-margin)
+    inside = [i for i, solid in enumerate(air.Solids()) if solid.isInside(probe, tolerance)]
+    outside = [i for i, solid in enumerate(air.Solids()) if solid.isInside(exterior, tolerance)]
+    if len(inside) != 1 or len(outside) != 1:
+        raise MeasurementSelectionError('cavity and exterior probes must lie in unique air volumes')
+    return int(inside != outside)
+
+
 def _closed_brep_topology(shape):
     """Euler data of complete shells, independent of analytic surface type.
 
@@ -801,6 +850,60 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                 row['method'] = 'complete_rectangular_assembly_material_and_void_inventory'
                 row['measured'] = certificate['values'][scope['assembly_measurement']]
                 row['details']['rectangular_assembly'] = certificate
+            elif kind in {'square_mouth', 'square_mouth_width', 'sealed_cavity'}:
+                rim, lengths, bounds = _square_rim(shape, tolerance)
+                if max(lengths)-min(lengths) > tolerance:
+                    raise MeasurementSelectionError('inner rim sides are unequal')
+                row['details']['inner_edge_lengths_mm'] = lengths
+                if kind != 'sealed_cavity':
+                    row.update(measured=lengths if kind == 'square_mouth_width' else [1],
+                               method='top_inner_wire_four_orthogonal_sides')
+                else:
+                    row.update(measured=[_sealed_cavity(shape, rim, bounds, tolerance)],
+                               method='capped_inner_rim_cavity_exterior_connectivity')
+            elif kind in {'mounting_plate_gauge', 'base_mount_hole_count', 'base_pitch_short', 'base_pitch_long', 'motor_axis_height'}:
+                if len(shape.Solids()) != 1:
+                    raise MeasurementSelectionError('bracket measurements require one manufactured solid')
+                if passages is None:
+                    passages = _cylindrical_voids(shape, tolerance)
+                bottom = _geometric_bounds(shape)[2]
+                base_holes = [h for h in passages if h['complete'] and abs(h['axis'][2]-1) <= tolerance
+                              and abs(h['start']-bottom) <= tolerance]
+                if kind == 'base_mount_hole_count':
+                    row.update(measured=[len(base_holes)], method='cylindrical_openings_at_bottom_datum')
+                elif kind.startswith('base_pitch_'):
+                    pitches = _rectangle_pitches([h['origin'] for h in base_holes], tolerance)
+                    row.update(measured=[pitches[0 if kind == 'base_pitch_short' else 1]],
+                               method='four_base_bore_centres_rectangular_pitch')
+                else:
+                    horizontal = [h for h in passages if h['complete'] and abs(h['axis'][2]) <= tolerance]
+                    if not base_holes or not horizontal:
+                        raise MeasurementSelectionError('missing bores on one of the two mounting planes')
+                    if kind == 'motor_axis_height':
+                        if len(horizontal) != 5:
+                            raise MeasurementSelectionError('expected a pilot and four motor mounting bores')
+                        *screws, pilot = sorted(horizontal, key=lambda h: h['diameter'])
+                        p,q = _rectangle_pitches([h['origin'] for h in screws], tolerance)
+                        centre = [sum(h['origin'][i] for h in screws)/4 for i in range(3)]
+                        if (abs(p-q) > tolerance or math.dist(centre,pilot['origin']) > tolerance
+                                or screws[-1]['diameter']-screws[0]['diameter'] > tolerance
+                                or pilot['diameter']-screws[-1]['diameter'] <= tolerance
+                                or any(math.dist(h['axis'],pilot['axis']) > tolerance or
+                                       abs(h['start']-pilot['start']) > tolerance for h in screws)):
+                            raise MeasurementSelectionError('no unique central pilot on a square mounting pattern')
+                        row.update(measured=[centre[2]-bottom],method='central_pilot_axis_height_above_base')
+                    else:
+                        gauges = []
+                        for hole in base_holes + horizontal:
+                            if abs(hole['depth']-hole['shaft_length']) > tolerance:
+                                raise MeasurementSelectionError('stepped holes cannot establish plate thickness')
+                            if shape_id not in exterior_cache:
+                                exterior_cache[shape_id] = _exterior_void(shape, tolerance)
+                            through, _ = _through_passage(shape, hole, tolerance, exterior_cache[shape_id][0])
+                            if not through:
+                                raise MeasurementSelectionError('blind holes cannot establish plate thickness')
+                            gauges.append(hole['shaft_length'])
+                        row.update(measured=gauges, method='straight_bore_gauges_on_both_mounting_plates')
             elif kind == 'bounding_box':
                 if not component_region:
                     raise MeasurementSelectionError('bounding box requires source-authorized component region')

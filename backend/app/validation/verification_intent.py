@@ -5,6 +5,8 @@ remain blocking; it never removes a geometric condition from the source audit.
 """
 import re
 
+from app.models.schemas import PRINT_SETTING, end_mill_inputs
+
 
 _PRINT = re.compile(r'(?<![A-Za-z0-9_])FDM(?![A-Za-z0-9_])(?:[ \t]+PLA(?![A-Za-z0-9_]))?(?:打印)?|(?<![A-Za-z0-9_])PLA(?![A-Za-z0-9_])(?:打印)?|3D[ \t]*打印|\b3D[ -]printing\b', re.I)
 _WATER = re.compile(r'防水|防尘|\bwaterproof\b|\bdustproof\b|\bIP[0-9X]{2}\b', re.I)
@@ -68,7 +70,10 @@ _PHYSICAL_DISCLAIMER_ZH = re.compile(
 
 def non_geometric_clauses(text):
     """Return source spans whose complete predicate describes input or scope."""
-    result = []
+    result = [{'source_span':[a,b], 'physical_disclaimer':False} for a,b,_ in end_mill_inputs(text)]
+    result.extend({'source_span': list(m.span()), 'physical_disclaimer': False} for m in PRINT_SETTING.finditer(text))
+    for role in re.finditer(r'(?:^|(?<=[。；;，,\n]))\s*我是(?:一名|一个)?\s*(?:硬件设计师?|3D\s*打印(?:爱好者|极客))(?=\s*[，,。；;\n]|$)', text, re.I):
+        result.append({'source_span': list(role.span()), 'physical_disclaimer': False})
     for match in _CONTEXT_CLAUSE.finditer(text):
         raw = match.group()
         clause = raw.strip()

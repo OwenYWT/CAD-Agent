@@ -14,8 +14,18 @@ def test_model_timeout_has_actionable_public_message():
     payload = public_generation_error(error)
 
     assert payload["type"] == "TimeoutError"
-    assert "未设置模型 API 等待时限" in payload["message"]
+    assert "检查模型服务与网络链路" in payload["message"]
     assert "LLM_TIMEOUT_S" not in payload["message"]
+
+
+def test_worker_idle_timeout_survives_wrapping_and_maps_to_gateway_timeout():
+    from app.llm import ProviderIdleTimeout
+    stalled = ProviderIdleTimeout("模型服务连续 900 秒未返回有效响应，本次调用已终止。")
+    wrapped = ValueError("provider failed")
+    wrapped.__cause__ = stalled
+    payload = public_generation_error(wrapped)
+    assert payload == {"type": "ProviderIdleTimeout", "message": str(stalled)}
+    assert generation_error_http_status(payload) == 504
 
 
 def test_unexpected_error_keeps_original_type_and_message():

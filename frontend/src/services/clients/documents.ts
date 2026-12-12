@@ -132,13 +132,13 @@ export async function updateSketchDimensions(document: CloudDocument, feature: S
   }), "草图约束提交失败");
 }
 
-export async function updateDocumentParameters(document: CloudDocument, updates: Array<{ parameter_id: string; value: number }>, idempotencyKey: string, leaseToken?: string): Promise<{ workflow_run_id: string }> {
+export async function updateDocumentParameters(document: CloudDocument, updates: Array<{ parameter_id: string; value: number }>, idempotencyKey: string, leaseToken?: string, checks?: {preserve: string[]; expected_linkage: Array<{parameter_id:string; value:number}>}, workOrder?: import("../../types/release").WorkOrderSpec | null): Promise<{ workflow_run_id: string }> {
   return readJson(await authFetch(`${API_BASE}/api/documents/${document.document_id}/operations`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action: "parameters.update", expected_base_revision_id: document.head_revision_id,
       expected_state_version: document.state_version, idempotency_key: idempotencyKey,
       lease_token: leaseToken || null, allow_rebase: false,
-      modification: { expected_state_sha256: document.parameter_state_sha256, parameter_updates: updates } }),
+      ...(workOrder ? {work_order:workOrder} : {}), modification: { expected_state_sha256: document.parameter_state_sha256, parameter_updates: updates, ...checks } }),
   }), "参数修改提交失败");
 }
 

@@ -104,8 +104,7 @@ def main():
             prompt = (f"将当前选中的 Pad 特征的 Length 从 {length['value']:g} mm 改为 {target_length:g} mm。"
                       "继续编辑这个已提交的原生模型，保持 Hole 的孔径为 9 mm 和现有孔位置，不要重建其他特征。导出 FCStd、STEP 和 STL。")
             page.locator('textarea[aria-label="询问 Agent"]:visible').first.fill(prompt)
-            page.get_by_role("button", name="审查请求", exact=True).click()
-            page.get_by_role("button", name="确认并执行", exact=True).click()
+            page.get_by_role("button", name="发送需求", exact=True).click()
             deadline = time.monotonic() + 90
             task_id = None
             while time.monotonic() < deadline:
@@ -159,7 +158,7 @@ def main():
             assert parameter(after, "Hole", "Diameter")[1]["value"] == 9
             assert parameter(after, "Pad", "Length")[1]["value"] == target_length
             assert {f["id"] for f in before["features"]} == {f["id"] for f in after["features"]}
-            assert after["projector_version"] == 4 and after["hierarchy_status"] == "measured"
+            assert after["projector_version"] == 6 and after["hierarchy_status"] == "measured"
             body = next(f for f in after["features"] if f["kernel_name"] == "Body")
             assert body["structure"]["body_tip_id"] == hole["id"]
             assert parameter(after, "Pad", "Length")[0]["structure"]["container_ids"] == [body["id"]]

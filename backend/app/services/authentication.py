@@ -4,14 +4,6 @@ from time import monotonic
 from app.config import settings
 from app.storage import auth as auth_store
 
-async def can_access_shared_onshape(credential: str | None) -> bool:
-    if credential is None:
-        return not settings.auth_required and not settings.api_keys
-    if credential in settings.api_keys or not credential.startswith("user:"):
-        return False
-    user = await auth_store.get_user(credential.removeprefix("user:"))
-    return bool(user and user.get("is_admin"))
-
 
 class AttemptWindows(OrderedDict):
     """Active keys in last-write order. Never evict an unexpired penalty."""

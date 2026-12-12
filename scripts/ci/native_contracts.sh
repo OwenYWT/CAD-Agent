@@ -137,3 +137,7 @@ invocation=("${common[@]}" -e PYTHONPATH=/opt/cad-agent --entrypoint python "$im
 "${invocation[@]}" > "$report/cadquery-svg.log" 2>&1
 grep -F 'CADQUERY_SVG_CONTRACT=' "$report/cadquery-svg.log"
 "${CAD_CI_PYTHON:-python}" "$root/scripts/ci/step_metadata.py" "$report" cadquery-svg "${invocation[@]}"
+invocation=(bash "$root/scripts/ci/manufacturing_use_cases.sh")
+CAD_NATIVE_CONTRACT_REPORT="$report/manufacturing" "${invocation[@]}" > "$report/manufacturing-use-cases.log" 2>&1
+grep -F CAD_MANUFACTURING_USE_CASES_PASSED "$report/manufacturing-use-cases.log"
+"${CAD_CI_PYTHON:-python}" "$root/scripts/ci/step_metadata.py" "$report" manufacturing-use-cases "${invocation[@]}"

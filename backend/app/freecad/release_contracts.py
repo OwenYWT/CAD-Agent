@@ -1,8 +1,8 @@
 """Public release selection and the server-frozen native packaging request."""
-from typing import Literal
-from uuid import UUID
+from typing import Annotated, Literal
+from uuid import UUID, NAMESPACE_URL, uuid5
 import json
-from pydantic import Field,model_validator,model_serializer
+from pydantic import Field, StringConstraints, model_validator,model_serializer
 from app.freecad.engineering_contracts import EngineeringContract
 from app.freecad.contracts import ObjectName
 
@@ -11,12 +11,85 @@ class ReleaseOptions(EngineeringContract):
     component_names: tuple[ObjectName, ...] = Field(default=(), max_length=1000)
     mesh_precision: Literal['coarse','medium','fine'] = 'medium'
     units: Literal['mm'] = 'mm'
+    include_slice_preview: bool = False
+
+    @model_serializer(mode='wrap')
+    def serialize_options(self, handler):
+        result = handler(self)
+        if not self.include_slice_preview:
+            result.pop('include_slice_preview', None)
+        return result
 
     @model_validator(mode='after')
     def unique_scope(self):
         if len(self.component_names) != len(set(self.component_names)):
             raise ValueError('发布范围不能包含重复部件')
         return self
+
+
+ReviewText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+PurchaseField = Literal['part_number', 'material', 'finish', 'stock']
+DeliveryFormat = Literal['fcstd', 'step', 'stl', 'bom_json', 'bom_csv', 'pdf']
+Sha256 = Annotated[str, Field(pattern=r'^[0-9a-f]{64}$')]
+
+
+class WorkOrderRequirements(EngineeringContract):
+    work_order: ReviewText
+    filename_stem: str = Field(pattern=r'^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$')
+    required_formats: tuple[DeliveryFormat, ...] = Field(min_length=1, max_length=6)
+    required_fields: tuple[PurchaseField, ...] = Field(max_length=4)
+
+    @model_validator(mode='after')
+    def unique_requirements(self):
+        if self.filename_stem.lower() == 'bom-source':
+            raise ValueError('文件名与原生 BOM 源文件重名')
+        if len(set(self.required_formats)) != len(self.required_formats) or len(set(self.required_fields)) != len(self.required_fields):
+            raise ValueError('交付清单包含重复项')
+        return self
+
+
+class DeliveryChecklist(WorkOrderRequirements):
+    reviewed_revision_id: UUID
+    reviewed_fcstd_sha256: Sha256
+    reviewed_component_names: tuple[ObjectName, ...] = Field(max_length=1)
+    fields: dict[PurchaseField, ReviewText]
+    source: ReviewText
+    review_note: ReviewText
+
+    @model_validator(mode='after')
+    def complete(self):
+        if set(self.required_fields) != set(self.fields):
+            raise ValueError('请填写并复核全部选定的采购属性')
+        return self
+
+
+class DrawingUpload(EngineeringContract):
+    filename: ReviewText
+    source: ReviewText
+    dimension_review: ReviewText
+    # The HTTP boundary accepts one PDF up to 2 MiB. Only its digest and
+    # review metadata may enter the durable workflow.
+    content_base64: str = Field(min_length=1, max_length=2796204, repr=False)
+
+
+class ReviewedDrawing(EngineeringContract):
+    filename: ReviewText
+    source: ReviewText
+    dimension_review: ReviewText
+    sha256: Sha256
+    size_bytes: int = Field(ge=1, le=2*1024*1024)
+
+    def object_key(self, tenant_id, document_id, revision_id):
+        return f'tenants/{tenant_id}/release-drawings/{document_id}/{revision_id}/{self.sha256}.pdf'
+
+    @property
+    def artifact_id(self):
+        return str(uuid5(NAMESPACE_URL, 'release-drawing:' + self.sha256))
+
+
+class ReviewedDelivery(DeliveryChecklist):
+    reviewed_by: UUID
+    drawing: ReviewedDrawing | None = None
 
 
 class ReleaseSubmission(EngineeringContract):
@@ -26,11 +99,19 @@ class ReleaseSubmission(EngineeringContract):
     engineering_workflow_ids:tuple[UUID,...]=Field(default=(),max_length=8)
     idempotency_key:str=Field(min_length=1,max_length=120)
     options: ReleaseOptions = Field(default_factory=ReleaseOptions)
+    checklist: DeliveryChecklist | None = None
+    drawing: DrawingUpload | None = None
 
     @model_validator(mode='after')
     def valid_release(self):
         if not self.release_name.strip() or len(set(self.engineering_workflow_ids))!=len(self.engineering_workflow_ids):
             raise ValueError('发布名称不能为空，工程任务不能重复')
+        if bool(self.drawing) != bool(self.checklist and 'pdf' in self.checklist.required_formats):
+            raise ValueError('清单中的必需 PDF 图纸与实际附件不一致')
+        if self.checklist and self.checklist.reviewed_revision_id != self.expected_revision_id:
+            raise ValueError('工单复核属于其他修订，请重新复核')
+        if self.checklist and self.checklist.reviewed_component_names != self.options.component_names:
+            raise ValueError('发布部件与复核范围不一致，请重新复核')
         return self
 
 
@@ -62,6 +143,7 @@ class ReleaseTask(EngineeringContract):
     options: ReleaseOptions = Field(default_factory=ReleaseOptions)
     manufacturing_profile: dict | None = None
     requirements: dict | None = None
+    delivery: ReviewedDelivery | None = None
 
     @model_serializer(mode='wrap')
     def historical_identity(self, handler):
@@ -72,10 +154,17 @@ class ReleaseTask(EngineeringContract):
             payload.pop('manufacturing_profile', None)
         if self.requirements is None:
             payload.pop('requirements', None)
+        if self.delivery is None:
+            payload.pop('delivery', None)
         return payload
 
     @model_validator(mode='after')
     def bounded_source_evidence(self):
+        if self.delivery and (self.delivery.reviewed_revision_id != self.source.revision_id or
+                self.delivery.reviewed_fcstd_sha256 != self.source.fcstd_sha256 or
+                self.delivery.reviewed_component_names != self.options.component_names or
+                ('pdf' in self.delivery.required_formats) != bool(self.delivery.drawing)):
+            raise ValueError('工单、图纸和发布来源的复核记录不一致')
         if len(json.dumps(self.annotations,ensure_ascii=False))>256*1024:
             raise ValueError('发布标注超过单次上下文预算')
         if len({a.artifact_id for a in self.engineering_artifacts})!=len(self.engineering_artifacts) or len({a.package_filename for a in self.engineering_artifacts})!=len(self.engineering_artifacts):

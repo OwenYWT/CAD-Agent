@@ -1,0 +1,9 @@
+{
+  "kind": "linear_static",
+  "component_name": "Bracket",
+  "material": {"name": "6061-T6 test material", "young_modulus_mpa": 69000, "poisson_ratio": 0.33},
+  "mesh_size_mm": 5,
+  "fixed_face": {"points_mm": [[-27.25, 12, 2.5], [-27.25, 52, 2.5], [32.75, 12, 2.5], [32.75, 52, 2.5]]},
+  "loaded_face": {"points_mm": [[-13.7, 2.5, 19.5], [-13.7, 2.5, 50.5], [17.3, 2.5, 19.5], [17.3, 2.5, 50.5]]},
+  "force_n": [0, -100, 0]
+}

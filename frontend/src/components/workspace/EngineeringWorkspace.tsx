@@ -361,8 +361,11 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
   };
   const latestUserPrompt = panel.messages.filter((message) => message.role === "user").at(-1)?.content || "";
   const restoreSnapshot = (snapshot: ModelSnapshotDetail) => {
-    if (useSessionStore.getState().activePanelId !== panel.id) throw new Error("面板已切换，请在当前面板重新选择历史版本");
-    if (panel.isGenerating) throw new Error("请先完成或取消当前任务，再恢复历史版本");
+    const current = useSessionStore.getState();
+    if (current.ownerId !== ownerId || current.sessionId !== sessionId || current.activePanelId !== panel.id) {
+      throw new Error("面板已切换，请在当前面板重新选择历史版本");
+    }
+    if (current.panels.find(p => p.id === panel.id)?.isGenerating) throw new Error("请先完成或取消当前任务，再恢复历史版本");
     if (snapshot.files?.fcstd || snapshot.result?.files?.fcstd) {
       if (!restoreRevision(snapshot.revision_id || snapshot.id)) return false;
       useSessionStore.getState().beginGeneration("正在准备历史原生版本恢复");
@@ -504,7 +507,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
         steps={currentResultVisible ? panel.stepHistory : []}
       />
 
-      <ExportDialog embedded canExport={canExport} key={`export:${panel.id}:${documentView.identity?.viewedRevisionId}`} viewLabel={viewLabel(documentView.identity)} jobs={model.exports} onClose={() => setExportOpen(false)} open={exportOpen} requestId={model.result?.request_id} />
+      <ExportDialog embedded canExport={canExport} key={`export:${panel.id}:${documentView.identity?.viewedRevisionId}`} viewLabel={viewLabel(documentView.identity)} jobs={model.exports} onClose={() => setExportOpen(false)} open={exportOpen} />
   </div>;
 
   const mechanical = <MechanicalWorkspace onExpand={conversationOnly && hasPreview ? openModel : undefined} savedDocument={cloud.document} onSelectTopology={viewIsCommitted ? cloud.selectTopology : undefined} nativeDocument={documentView.document} nativeDocumentId={documentView.document?.fcstd ? documentView.document.document_id : documentView.loading && cloud.document?.fcstd ? cloud.document.document_id : undefined} viewedMeshUrl={documentView.document?.mesh?.url}

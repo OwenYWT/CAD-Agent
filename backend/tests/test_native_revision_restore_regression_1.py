@@ -204,7 +204,7 @@ def restore_service(monkeypatch):
         async def __aexit__(self, *_args): return None
         async def scalar(self, sql, params):
             state.queries.append((str(sql), params))
-            return state.source
+            return state.source if "source_revision_id" in params else None
         async def execute(self, *_args, **_kwargs):
             return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: state.existing))
     async def permission(*_args, **_kwargs): return state.allowed
@@ -286,7 +286,7 @@ async def test_restore_submission_hash_includes_source_and_replays_without_movin
     state.existing = {
         "id": result.workflow_run_id, "project_id": state.request.project_id,
         "requested_by_principal_id": state.request.principal_id,
-        "kind": "mcad.agent.v2.modify", "request_payload_hash": canonical_sha256(payload),
+        "kind": "mcad.agent.v2.modify", "request_payload": payload, "request_payload_hash": canonical_sha256(payload),
     }
     await submission.submit_durable_workflow(state.principal, **kwargs)
     assert len(checked) == 1  # idempotent replay still works after the head has moved

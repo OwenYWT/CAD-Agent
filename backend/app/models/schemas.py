@@ -1,8 +1,9 @@
+import re
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator, model_serializer
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator, model_serializer
 from app.contracts.acceptance_v2 import VersionedAcceptance
 
 from app.execution.contracts import ExecutionError
@@ -12,12 +13,93 @@ from app.domain.selection import SelectionContextV1
 from app.domain.requirement_basis import RequirementBasisV1
 
 
+_END_MILL = re.compile(
+    r'最小(?:直径的)?(?:平底)?立铣刀(?:直径)?\s*(?:是|为|[:：=])?\s*[ØøΦφ]?\s*'
+    r'(?P<diameter>\d+(?:\.\d+)?)\s*(?:mm|毫米)', re.I)
+
+
+def end_mill_inputs(text):
+    # Only an entire manufacturing clause can leave the part-dimension audit.
+    items = []
+    for clause in re.finditer(r'[^，,。；;\n!?！？]+', text):
+        phrase = clause.group().strip().rstrip('.').rstrip()
+        match = _END_MILL.fullmatch(phrase)
+        if match:
+            start = clause.start() + len(clause.group())-len(clause.group().lstrip())
+            items.append((start, start+len(phrase), float(match['diameter'])))
+    return items
+
+
+PRINT_SETTING = re.compile(
+    r'(?:^|(?<=[，,。；;\n!?！？]))\s*(喷嘴(?:直径)?|层高)\s*(?:是|为|[:：=])?\s*'
+    r'(\d+(?:\.\d+)?)\s*(?:mm|毫米)\s*\.?(?=[，,。；;\n!?！？]|$)', re.I)
+
+
 class ManufacturingProfile(BaseModel):
     process: Literal["fdm", "sla", "cnc", "laser_cut", "generic"] = "fdm"
     material: str = "PLA"
     nozzle_diameter_mm: float | None = 0.4
     layer_height_mm: float | None = 0.2
     build_volume_mm: list[float] = Field(default_factory=lambda: [220, 220, 250])
+
+    min_end_mill_diameter_mm: float | None = Field(default=None, gt=0, le=1000, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def milling_process(self):
+        if self.min_end_mill_diameter_mm is not None and self.process != "cnc":
+            raise ValueError("最小立铣刀直径仅适用于 CNC")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize_profile(self, handler):
+        result = handler(self)
+        if self.min_end_mill_diameter_mm is None:
+            result.pop("min_end_mill_diameter_mm", None)
+        return result
+
+    @classmethod
+    def generation_profile(cls, objective, supplied):
+        sizes = {value for _, _, value in end_mill_inputs(objective)}
+        clauses = re.split(r'[，,。；;\n]', objective)
+        negation = re.compile(r'不(?:用|要|使用|采用|适合)|无需|禁止|避免|\b(?:without|avoid|not|no)\b', re.I | re.ASCII)
+        positive = ','.join(negation.split(c, maxsplit=1)[0] for c in clauses)
+        cnc = re.search(r'(?<![a-zA-Z0-9_])CNC(?![a-zA-Z0-9_])|数控铣削', positive, re.I)
+        if supplied is not None and supplied.process != 'cnc':
+            if sizes:
+                raise ValueError('已指定最小立铣刀，请核对所选制造工艺')
+            if supplied.process != 'fdm':
+                return supplied
+        if (supplied and supplied.process == 'fdm') or (supplied is None and not cnc and not sizes):
+            settings = {}
+            for match in PRINT_SETTING.finditer(objective):
+                key = 'layer_height_mm' if match[1] == '层高' else 'nozzle_diameter_mm'
+                value = float(match[2])
+                if not 0 < value < float('inf') or settings.get(key, value) != value:
+                    raise ValueError('请确认喷嘴直径和层高，每项需提供一个正数')
+                settings[key] = value
+            polymer = re.search(r'(?<![a-zA-Z0-9_])(?:PETG|PLA)(?![a-zA-Z0-9_])', positive, re.I)
+            if not supplied and not settings and not polymer:
+                return None
+            if polymer:
+                settings['material'] = polymer[0].upper()
+            if supplied:
+                settings.update(supplied.model_dump(exclude_unset=True))
+            return cls.model_validate(settings)
+        if supplied and supplied.min_end_mill_diameter_mm is not None:
+            sizes.add(supplied.min_end_mill_diameter_mm)
+        if len(sizes) > 1:
+            raise ValueError('最小立铣刀直径有多个值，请确认使用的刀具')
+        alloy = re.search(r'(?<![a-zA-Z0-9_.-])(?:6061|7075)(?:[ -]?T(?:6511|651|6|4))?(?![a-zA-Z0-9_-])', positive, re.I)
+        material = re.sub(r'[ -]?(?=T)', '-', alloy[0].upper()) if alloy else '待确认'
+        values = dict(process='cnc', material=material, nozzle_diameter_mm=None,
+                      layer_height_mm=None, build_volume_mm=[])
+        if supplied:
+            values.update(supplied.model_dump(exclude_unset=True))
+            if values['material'] == '待确认':
+                values['material'] = material
+        if sizes:
+            values['min_end_mill_diameter_mm'] = sizes.pop()
+        return cls.model_validate(values)
 
     @classmethod
     def fdm_pla_default(cls) -> "ManufacturingProfile":
@@ -46,6 +128,8 @@ class ManufacturingProfile(BaseModel):
             fields.append(f"nozzle={self.nozzle_diameter_mm}mm")
         if self.layer_height_mm is not None:
             fields.append(f"layer_height={self.layer_height_mm}mm")
+        if self.min_end_mill_diameter_mm is not None:
+            fields.append(f"minimum end mill diameter={self.min_end_mill_diameter_mm:g}mm")
         if self.build_volume_mm:
             fields.append("build_volume=" + "x".join(f"{value:g}" for value in self.build_volume_mm) + "mm")
         return "Manufacturing profile: " + ", ".join(fields)
@@ -162,6 +246,12 @@ class CriticalDimension(BaseModel):
     reason: str = ""
 
 
+class DesignQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    question: str = Field(min_length=1, max_length=1000)
+    part_references: list[dict] = Field(default_factory=list, exclude=True)
+
+
 class DesignBrief(BaseModel):
     intent_summary: str = ""
     artifact_type: str = "custom"
@@ -172,11 +262,14 @@ class DesignBrief(BaseModel):
     printability_targets: list[str] = []
     acceptance_criteria: list[str] = []
     open_questions: list[str] = []
+    part_references: list[dict] = Field(default_factory=list)
     acceptance: VersionedAcceptance | None = None
 
     @model_serializer(mode="wrap")
     def preserve_legacy_wire(self, handler):
         result = handler(self)
+        if not self.part_references:
+            result.pop('part_references', None)
         if self.acceptance is None:
             result.pop("acceptance", None)
         return result
@@ -236,11 +329,14 @@ class ModificationPlan(BaseModel):
     modification_type: str  # "dimension_change"|"add_feature"|"remove_feature"|"redesign"
     target_params: dict[str, float] = {}
     new_features: list[str] = []
+    part_references: list[dict] = Field(default_factory=list)
     acceptance: VersionedAcceptance | None = None
 
     @model_serializer(mode="wrap")
     def preserve_legacy_wire(self, handler):
         result=handler(self)
+        if not self.part_references:
+            result.pop('part_references', None)
         if self.acceptance is None:
             result.pop('acceptance',None)
         return result
@@ -411,6 +507,14 @@ class DurableConfirmationProjection(BaseModel):
     affected_objects: list[DurableAffectedObject]
 
 
+class DurableDesignQuestionProjection(BaseModel):
+    status: Literal["waiting"] = "waiting"
+    workflow_run_id: UUID
+    reason: str
+    question_id: str = Field(pattern=r'^[0-9a-f]{64}$')
+    part_references: list[dict] = Field(default_factory=list)
+
+
 class DurableTaskEvent(BaseModel):
     id: UUID
     workflow_run_id: UUID
@@ -499,7 +603,7 @@ class DurableTaskSnapshot(BaseModel):
     artifacts: list[DurableArtifactSnapshot] = Field(default_factory=list)
     change_set: DurableChangeSetSummary | None = None
     agent: DurableAgentSnapshotProjection | None = None
-    confirmation: DurableConfirmationProjection | None = None
+    confirmation: DurableConfirmationProjection | DurableDesignQuestionProjection | None = None
     parameters: list[CADParameter] = Field(default_factory=list)
     parameter_state_sha256: str | None = None
 
@@ -507,6 +611,7 @@ class DurableTaskSnapshot(BaseModel):
 class TaskConfirmationRequest(BaseModel):
     accepted: bool
     note: str = Field(default="", max_length=4000)
+    question_id: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
 
 
 class TaskCancellationRequest(BaseModel):
@@ -525,64 +630,6 @@ class ChangeSetActionResponse(BaseModel):
     change_set_id: UUID
     status: str
     replayed: bool
-
-
-class OnshapeCreateDocumentRequest(BaseModel):
-    name: str = Field(..., min_length=1, max_length=256)
-    description: str | None = Field(None, max_length=2000)
-    is_public: bool | None = None
-
-
-class OnshapeDocumentResponse(BaseModel):
-    id: str
-    name: str = ""
-    default_workspace_id: str | None = None
-    web_url: str | None = None
-    raw: dict = Field(default_factory=dict)
-
-
-class OnshapeDocumentsResponse(BaseModel):
-    documents: list[dict] = Field(default_factory=list)
-    raw: dict = Field(default_factory=dict)
-
-
-class OnshapePublishRequest(BaseModel):
-    request_id: str = Field(..., min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9_-]+$")
-    document_id: str | None = Field(None, min_length=1, max_length=128)
-    workspace_id: str | None = Field(None, min_length=1, max_length=128)
-    document_name: str | None = Field(None, min_length=1, max_length=256)
-    step_filename: str | None = Field(None, min_length=1, max_length=256, pattern=r"^[a-zA-Z0-9._-]+$")
-    wait_for_completion: bool = False
-    poll_interval_s: float = Field(2.0, ge=0.5, le=10.0)
-    timeout_s: float = Field(60.0, ge=1.0, le=300.0)
-
-
-class OnshapePublishResponse(BaseModel):
-    request_id: str
-    status: str
-    onshape_url: str
-    document_id: str
-    workspace_id: str
-    element_id: str | None = None
-    translation_id: str | None = None
-    document_name: str = ""
-    step_filename: str = ""
-    raw: dict = Field(default_factory=dict)
-
-
-class OnshapeLink(BaseModel):
-    request_id: str
-    status: str
-    onshape_url: str
-    document_id: str
-    workspace_id: str
-    element_id: str | None = None
-    translation_id: str | None = None
-    document_name: str = ""
-    step_filename: str = ""
-    mode: str = "import_step"
-    created_at: str
-    updated_at: str
 
 
 class GenerateResponse(BaseModel):

@@ -1,3 +1,4 @@
+import { formatManufacturingProfile } from "../../utils/manufacturingProfiles";
 import { initialRequirementBasis, requirementNotice } from "../../adapters/requirementIntake";
 import { useEffect, useRef, useState } from "react";
 import { previewRequirements } from "../../services/clients/tasks";
@@ -7,6 +8,7 @@ import type { ManufacturingProfile } from "../../types";
 export function RequirementSummary({ objective, basis, profile, compact = false }: {
   compact?:boolean; objective:string; basis?:RequirementBasis | null; profile?:ManufacturingProfile | null;
 }) {
+  if (!basis && compact) return <section className="ww-request-message" aria-label="用户需求"><p data-i18n-skip>{objective}</p></section>;
   if (compact) return <section className="ww-request-message" aria-label="用户需求">
     <p data-i18n-skip>{basis?.target || objective}</p>
     {basis?.concept_acknowledged || basis?.design_scope !== "geometry" || basis.source_kind === "none"
@@ -19,7 +21,9 @@ export function RequirementSummary({ objective, basis, profile, compact = false 
       {basis?.purpose || basis?.design_scope !== "geometry" ? <div><dt>用途</dt><dd>{basis?.purpose ? <span data-i18n-skip>{basis.purpose}</span> : "待确认（不影响本次外形时可后补）"}</dd></div> : null}
       <div><dt>尺寸来源</dt><dd>{basis?.source_kind==='user_specification' && ['用户指定的设计尺寸','用户需求中指定的设计尺寸'].includes(basis.source_reference) ? "用户指定的设计尺寸" : basis?.source_reference ? <span data-i18n-skip>{basis.source_reference}</span> : "未提供"}{basis?.source_kind && ['reference','user_measurement'].includes(basis.source_kind) ? "（用户提供，未独立核验）" : ""}</dd></div>
       {basis?.dimensions ? <div><dt>明确尺寸</dt><dd data-i18n-skip>{basis.dimensions}</dd></div> : null}
-      <div><dt>采用的制造设置</dt><dd>{profile ? `${profile.material} · ${profile.process.toUpperCase()}` : "待确认"}</dd></div>
+      <div><dt>采用的制造设置</dt><dd>{profile ? formatManufacturingProfile(profile) : "待确认"}</dd></div>
+      {basis?.preserve && <div><dt>禁止变化项</dt><dd>{basis.preserve}</dd></div>}
+      {basis?.expected_linkage && <div><dt>预期联动</dt><dd>{basis.expected_linkage}</dd></div>}
       {basis?.design_scope !== "geometry" ? <div><dt>开孔与装配依据</dt><dd>{basis?.fit_notes ? <span data-i18n-skip>{basis.fit_notes}</span> : "未提供；开孔位置、装配间隙和实物配合未验证"}</dd></div> : null}
     </dl>
     <p className="type-caption text-amber-800">{requirementNotice(basis)}模型生成成功、检查通过和保存版本分别确认。</p>
@@ -76,6 +80,10 @@ export default function RequirementCard({ objective, profile, onConfirm, onBack,
       </select></label>
       {basis.source_kind!=='none' ? <label>来源说明<input aria-label="尺寸来源说明" value={basis.source_reference} maxLength={500} placeholder="测量对象与方法，或图纸名称、页码、链接" onChange={e=>set({source_reference:e.target.value})} /></label> : null}
     </> : null}
+    <details><summary>改型约束</summary>
+      <label>禁止变化项<textarea value={basis.preserve || ''} maxLength={1000} onChange={e=>set({preserve:e.target.value})} /></label>
+      <label>预期联动<textarea value={basis.expected_linkage || ''} maxLength={1000} onChange={e=>set({expected_linkage:e.target.value})} /></label>
+    </details>
     {physical ? <details><summary>开孔、装配间隙等关键依据</summary><textarea aria-label="开孔与装配依据" value={basis.fit_notes} maxLength={1000} rows={2} placeholder="例如相机开孔位置与尺寸、装配间隙；没有资料时保留未验证" onChange={e=>set({fit_notes:e.target.value})} /></details> : null}
     {physical ? <p className="type-caption text-amber-800">{requirementNotice(basis)}</p> : null}
     <details><summary>查看本次需求依据</summary><RequirementSummary objective={basis.target} basis={basis} profile={profile} /></details>

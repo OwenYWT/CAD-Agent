@@ -19,6 +19,29 @@ BEARINGS: dict[str, dict] = {
     "6202": {"inner": 15, "outer": 35, "width": 11},
 }
 
+# Dimensions apply to this manufacturer's part and drawing revision.
+MOTOR_DRAWINGS = {
+    '17HS19-2004S1': {
+        'family': 'NEMA 17',
+        'manufacturer': 'StepperOnline',
+        'drawing': 'A0842 Rev. 0',
+        'datasheet': 'https://www.omc-stepperonline.com/download/17HS19-2004S1.pdf',
+        'model_download_page': 'https://www.omc-stepperonline.com/nema-17-bipolar-59ncm-84oz-in-2a-42x48mm-4-wires-w-1m-cable-connector-17hs19-2004s1',
+        'mount_face_max_mm': [42.3, 42.3], 'mount_pitch_mm': [31, 31], 'pitch_tolerance_mm': 0.2,
+        'mount_threads': '4 × M3', 'thread_depth_min_mm': 4.5, 'pilot_diameter_mm': 22,
+        'shaft_diameter_mm': 5, 'body_length_max_mm': 48,
+    },
+}
+
+
+def reference_parts(designation: str) -> list[dict]:
+    key = ''.join(designation.upper().split())
+    standard = lookup(key)
+    if standard:
+        return [{'designation': key, 'source': 'CAD-Agent 标准件库', 'dimensions_mm': standard}]
+    return [{'designation': part, **record} for part, record in MOTOR_DRAWINGS.items()
+            if key in (part, ''.join(record['family'].split()))]
+
 
 def lookup(designation: str) -> dict | None:
     key = designation.upper()

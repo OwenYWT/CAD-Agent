@@ -43,5 +43,5 @@ test("natural-language edits and durable confirmation use server-owned contracts
   assert.match(agent, /confirmationPending \|\| !canConfirm/);
   assert.match(workspace, /canConfirm=\{cloud\.document\?\.can_review/);
   assert.match(service, /\/confirmation`/);
-  assert.match(service, /JSON\.stringify\(\{ accepted, note \}\)/);
+  assert.match(service, /JSON\.stringify\(\{ accepted, note, .*question_id:questionId/);
 });

@@ -113,6 +113,7 @@ class McadAgentWorkflowV2:
 
     def __init__(self) -> None:
         self._confirmation: dict[str, Any] | None = None
+        self._question_id: str | None = None
         self._cancel_reason: str | None = None
         self._phase = "pending"
         self._plan: dict[str, Any] | None = None
@@ -147,6 +148,10 @@ class McadAgentWorkflowV2:
 
     @workflow.signal(name="confirmation")
     async def confirmation(self, decision: dict[str, Any]) -> None:
+        if decision.get('question_id') != self._question_id:
+            return
+        if self._question_id and decision.get('accepted') and not str(decision.get('note') or '').strip():
+            return
         if self._confirmation is None:
             self._confirmation = {
                 "accepted": bool(decision.get("accepted")),
@@ -241,17 +246,12 @@ class McadAgentWorkflowV2:
         child = await workflow.start_child_workflow(ModelJobWorkflow.run,request,
             id=f"{payload['workflow_run_id']}:model:{suffix}",
             parent_close_policy=workflow.ParentClosePolicy.REQUEST_CANCEL)
-        cancel_wait = asyncio.create_task(workflow.wait_condition(lambda:self._cancel_reason is not None))
-        try:
-            done,_ = await workflow.wait({child,cancel_wait},return_when=asyncio.FIRST_COMPLETED)
-            if cancel_wait in done or self._cancel_reason is not None:
-                child.cancel()
-                await asyncio.gather(child,return_exceptions=True)
-                raise asyncio.CancelledError
-            return await child
-        finally:
-            cancel_wait.cancel()
-            await asyncio.gather(cancel_wait,return_exceptions=True)
+        await workflow.wait_condition(lambda: child.done() or self._cancel_reason is not None)
+        if self._cancel_reason is not None:
+            child.cancel()
+            await asyncio.gather(child, return_exceptions=True)
+            raise asyncio.CancelledError
+        return await child
 
     async def _record_cancel(self, request: dict[str, Any]) -> dict[str, Any]:
         self._phase = "cancelling"
@@ -1306,6 +1306,52 @@ class McadAgentWorkflowV2:
             return {}
         return {"checkpoint_enabled": True, "checkpoint_manifest_id": modeled["checkpoint_manifest_id"]}
 
+    async def _wait_for_decision(self, request: dict, suffix: str = "") -> dict | None:
+        self._phase = "waiting_confirmation"
+        await self._activity(
+            "mcad.wait_confirmation",
+            request,
+            suffix="wait-confirmation" + suffix,
+        )
+        try:
+            await workflow.wait_condition(
+                lambda: (
+                    self._confirmation is not None
+                    or self._cancel_reason is not None
+                ),
+                timeout=timedelta(
+                    seconds=int(request["confirmation_timeout_seconds"])
+                ),
+                timeout_summary="Durable Agent plan confirmation deadline",
+            )
+        except asyncio.TimeoutError:
+            self._phase = "timed_out"
+            return await self._activity(
+                "mcad.record_timeout",
+                request,
+                suffix="confirmation-timeout" + suffix,
+            )
+        if self._cancel_reason is not None:
+            return await self._record_cancel(request)
+        if not bool(
+            self._confirmation and self._confirmation["accepted"]
+        ):
+            self._cancel_reason = (
+                str(self._confirmation.get("note") or "用户拒绝执行计划")
+                if self._confirmation
+                else "用户拒绝执行计划"
+            )
+            return await self._record_cancel(request)
+        await self._activity(
+            "mcad.resume_after_confirmation",
+            {
+                **request,
+                "note": str(self._confirmation.get("note") or ""),
+            },
+            suffix="resume-confirmation" + suffix,
+        )
+        return None
+
     @workflow.run
     async def run(self, request: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -1314,6 +1360,8 @@ class McadAgentWorkflowV2:
             backend_policy_v1 = workflow.patched(
                 "agent-v2-backend-policy-v1"
             )
+            native_assembly = (request["operation"] == "generate" and request.get("modeling_backend") in {"auto", "freecad"}
+                               and workflow.patched("agent-v2-freecad-assembly-v1"))
             native_bom_v1 = workflow.patched("agent-v2-native-bom-v1")
             self._final_solid_acceptance_v1 = workflow.patched("agent-v2-final-solid-acceptance-v1")
             self._native_source_solid_count_v1 = workflow.patched('agent-v2-native-source-solid-count-v1')
@@ -1337,16 +1385,35 @@ class McadAgentWorkflowV2:
             self._preserve_advisory_visual = workflow.patched('agent-v2-preserve-advisory-visual-v1')
             self._scoped_geometry_targets = workflow.patched('agent-v2-scoped-geometry-targets-v1')
             self._phase = "requirements"
-            requirements = await self._activity(
-                "agent_v2.requirements",
+            requirements_input = (
                 {**request, "engineering_acceptance_v1": True,
                  **({'acceptance_bindings_v2': True} if acceptance_bindings_v2 else {}),
                  **({'all_3d_acceptance_v1': True} if all_3d_acceptance_v1 else {})}
-                if self._engineering_acceptance_v1 else request,
-                suffix="requirements",
-            )
-            if self._cancel_reason is not None:
-                return await self._record_cancel(request)
+                if self._engineering_acceptance_v1 else request)
+            answers = request.get("clarifications") or []
+            while True:
+                self._phase = "requirements"
+                requirements = await self._activity(
+                    "agent_v2.requirements",
+                    {**requirements_input, "clarifications": answers} if answers else requirements_input,
+                    suffix=f"requirements-answer-{len(answers)}" if answers else "requirements",
+                )
+                if self._cancel_reason is not None:
+                    return await self._record_cancel(request)
+                if 'question_id' not in requirements:
+                    if 'confirmed_manufacturing_profile' in requirements:
+                        request = {**request, 'manufacturing_profile': requirements['confirmed_manufacturing_profile']}
+                    break
+                self._question_id = requirements['question_id']
+                self._confirmation = None
+                terminal = await self._wait_for_decision(
+                    {**request, 'question_id':self._question_id}, suffix=f"-question-{len(answers)}")
+                if terminal is not None:
+                    return terminal
+                answers = [*answers, {'question':requirements['question'], 'answer':self._confirmation['note'].strip(),
+                                      **({'part_references':requirements['part_references']} if requirements.get('part_references') else {})}]
+                self._confirmation = None
+                self._question_id = None
 
             decomposition: dict[str, Any] | None = None
             if request["operation"] == "generate":
@@ -1357,6 +1424,7 @@ class McadAgentWorkflowV2:
                         **request,
                         "requirements": requirements["requirements"],
                         "backend_policy_v1": backend_policy_v1,
+                        **({"native_assembly": True} if native_assembly else {}),
                     },
                     suffix="decompose",
                 )
@@ -1375,6 +1443,7 @@ class McadAgentWorkflowV2:
                         else None
                     ),
                     "backend_policy_v1": backend_policy_v1,
+                    **({"native_assembly": True} if native_assembly else {}),
                     "validation_repair_v2": self._validation_repair_v2,
                     **({'repair_accounting_v2': True} if repair_accounting_v2 else {}),
                     **({'solid_count_policy_v2': True} if solid_count_policy_v2 else {}),
@@ -1389,49 +1458,9 @@ class McadAgentWorkflowV2:
                 self._repair_accounting_v2 = True
 
             if planned["requires_confirmation"]:
-                self._phase = "waiting_confirmation"
-                await self._activity(
-                    "mcad.wait_confirmation",
-                    request,
-                    suffix="wait-confirmation",
-                )
-                try:
-                    await workflow.wait_condition(
-                        lambda: (
-                            self._confirmation is not None
-                            or self._cancel_reason is not None
-                        ),
-                        timeout=timedelta(
-                            seconds=int(request["confirmation_timeout_seconds"])
-                        ),
-                        timeout_summary="Durable Agent plan confirmation deadline",
-                    )
-                except asyncio.TimeoutError:
-                    self._phase = "timed_out"
-                    return await self._activity(
-                        "mcad.record_timeout",
-                        request,
-                        suffix="confirmation-timeout",
-                    )
-                if self._cancel_reason is not None:
-                    return await self._record_cancel(request)
-                if not bool(
-                    self._confirmation and self._confirmation["accepted"]
-                ):
-                    self._cancel_reason = (
-                        str(self._confirmation.get("note") or "用户拒绝执行计划")
-                        if self._confirmation
-                        else "用户拒绝执行计划"
-                    )
-                    return await self._record_cancel(request)
-                await self._activity(
-                    "mcad.resume_after_confirmation",
-                    {
-                        **request,
-                        "note": str(self._confirmation.get("note") or ""),
-                    },
-                    suffix="resume-confirmation",
-                )
+                terminal = await self._wait_for_decision(request)
+                if terminal is not None:
+                    return terminal
 
             self._phase = "allocating_candidate"
             candidate = await self._activity(
@@ -1655,7 +1684,7 @@ class McadAgentWorkflowV2:
                     )
                 )
             bom_result: dict[str, Any] | None = None
-            if native_bom_v1 and self._plan["model_kind"] == "assembly":
+            if native_bom_v1 and self._plan["model_kind"] == "assembly" and not use_freecad:
                 combine_index = next(i for i, item in enumerate(fully_validated)
                                      if item["step"]["kind"] == "assembly_combine")
                 component_ids = {item['step']['step_key']: item['executed']['staging_manifest_id']

@@ -91,3 +91,76 @@ def measure_brep(shape) -> dict[str,float|int]:
     if positive:
         measured["min_feature_size_mm"]=min(positive)
     return measured
+
+
+def sample_wall_thickness(shape):
+    """Sample the continuous material chord inward from a point on each face."""
+    import cadquery as cq
+
+    faces = shape.Faces()
+    reach = shape.BoundingBox().DiagonalLength + 1.0
+    samples = []
+    stride = max(1, math.ceil(len(faces) / 50))
+    for face in faces[::stride]:
+        try:
+            if face.geomType() == "PLANE":
+                point = face.Center()
+                normal = face.normalAt()
+            else:
+                u0, u1, v0, v1 = face.uvBounds()
+                normal, point = face.normalAt((u0 + u1) / 2, (v0 + v1) / 2)
+        except (RuntimeError, ValueError):
+            continue  # A singular sample has no surface normal.
+        # A face centre can lie in a hole or outside a trimmed curved patch.
+        if face.distance(cq.Vertex.makeVertex(*point.toTuple())) > 1e-6:
+            continue
+        ray = cq.Edge.makeLine(point, point - normal * reach)
+        adjacent = [
+            edge.Length() for edge in shape.intersect(ray).Edges()
+            if min((edge.startPoint() - point).Length, (edge.endPoint() - point).Length) <= 1e-6
+        ]
+        if len(adjacent) == 1:
+            samples.append({
+                "point": [round(value, 3) for value in point.toTuple()],
+                "thickness": round(adjacent[0], 3),
+            })
+    return samples
+
+
+def measure_cnc(shape):
+    """Round bores and side-milled corners for the supplied world-Z setup."""
+    try:
+        from feature_verification import _cylindrical_voids
+    except ModuleNotFoundError:
+        from sandbox.feature_verification import _cylindrical_voids
+
+    passages = _cylindrical_voids(shape, 1e-7)
+    holes = [p for p in passages if p['complete']]
+    metrics = {}
+    if holes:
+        metrics['min_hole_diameter_mm'] = min(h['diameter'] for h in holes)
+        metrics['max_hole_depth_ratio'] = max(h['depth']/h['diameter'] for h in holes)
+    corners = [(seg['radius'], seg['face_index']+1) for p in passages
+               if not p['complete'] and abs(p['axis'][2]) > 1-1e-7
+               for seg in p['segments'] if seg['radius'] is not None and seg['angular_span'] < 2*math.pi-1e-7]
+    if corners:
+        radius, index = min(corners)
+        metrics.update(min_internal_radius_mm=radius, internal_radius_face_index=index)
+    # A sharp reentrant edge also constrains the cutter. Convex outline and
+    # drilled holes do not. Sample the two mixed quadrants at a manifold edge.
+    for index, edge in enumerate(shape.Edges(), 1):
+        if edge.geomType() != 'LINE' or abs(edge.tangentAt().z) < 1-1e-7:
+            continue
+        faces = edge.ancestors(shape, 'Face').Faces()
+        if len(faces) != 2 or any(f.geomType() != 'PLANE' for f in faces):
+            continue
+        a, b = (f.normalAt() for f in faces)
+        if abs(a.z) > 1e-7 or abs(b.z) > 1e-7 or abs(a.dot(b)) >= 1-1e-7:
+            continue
+        mid = edge.Center()
+        offset = (a-b).normalized()*1e-4
+        if all(any(s.isInside(point, 1e-7) for s in shape.Solids()) for point in (mid+offset, mid-offset)):
+            metrics.pop('internal_radius_face_index', None)
+            metrics.update(min_internal_radius_mm=0., internal_radius_edge_index=index)
+            break
+    return metrics
