@@ -618,10 +618,10 @@ def validate_geometry_files(
             outcomes.append('indeterminate');issues.append('acceptance:unresolved_requirements')
         if acceptance.get('verification_limits'):
             outcomes.append('indeterminate');issues.append('acceptance:verification_unavailable')
-        # Match the host acceptance_outcome policy: missing requirements or
-        # unsupported measurements cannot be repaired by changing CAD source.
-        # Keep every failed measurement/artifact diagnostic in the report.
-        if acceptance.get('unresolved') or acceptance.get('verification_limits'):
+        # A separate manual criterion stays pending after a measured fault is
+        # repaired. Missing intent and tool capability gaps still block repair.
+        if acceptance.get('unresolved') or (acceptance.get('verification_limits')
+                                             and not acceptance.get('manual_review_only')):
             result['outcome'] = 'indeterminate'
         elif result['outcome'] != 'failed':
             if 'failed' in outcomes:result['outcome']='failed'

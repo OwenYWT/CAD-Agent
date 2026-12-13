@@ -81,6 +81,8 @@ def compile_design(proposal, sources, records, contract):
                                    comparison=dict(op='eq', value=1, unit='count')))
         bind_bore_inventory(checks)
     review = [quote for quote in design.review_quotes if quote.strip() and any(quote in s['text'] for s in sources)]
+    if checks and review and not contract.get('verification_limits'):
+        contract = {**contract, 'manual_review_only': True}
     if not checks:
         review.append('仅验证了有效实体，具体形态需人工核对。')
         # The request is for solid output. Check material existence without

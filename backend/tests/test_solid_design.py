@@ -264,6 +264,7 @@ def test_coordinate_edits_partition_and_recheck_the_sealed_array():
     for text, selected in [
         ('仅把（-17，0）的孔径从4 mm改为5 mm，其余不变。', [0]),
         ('将孔径从4 mm改为5 mm，仅针对(-17,0)。', [0]),
+        ('只把(-17,0)的孔径由4 mm改为5 mm并保持其他孔不变。', [0]),
         ('只改安装孔直径从4 mm改为5 mm，（-17，0）的孔不要动。', [1,2,3]),
         ('除(-17,0)外，其他孔径从4 mm改为5 mm，其余不变。', [1,2,3]),
         ('仅将四个孔径从4 mm改为5 mm，其余不变。', [0,1,2,3]),
@@ -304,3 +305,57 @@ def test_manual_review_preserves_frozen_measurements():
     contract = design(text, review_quotes=['握持区贴合手部自由曲面','没有来源']).design_brief.acceptance
     assert contract.verification_limits == ('握持区贴合手部自由曲面',)
     assert any(c.kind == 'overall_dimension' and c.comparison.value == 71 for c in contract.checks)
+    from app.contracts.acceptance import MeasurementEvidence, acceptance_outcome
+    for outcome, expected in [('failed', 'failed'), ('indeterminate', 'indeterminate'), ('passed', 'indeterminate')]:
+        rows = tuple(MeasurementEvidence(check_id=c.check_id, method='final_step_brep', outcome=outcome)
+                     for c in contract.checks)
+        assert acceptance_outcome(contract, rows) == expected
+    with pytest.raises(ValidationError, match='manual review'):
+        type(contract).model_validate({**contract.model_dump(), 'verification_limits': ['missing capability']})
+
+
+def test_commas_and_coordinate_lists_preserve_feature_ownership():
+    checks = design('单位 mm。矩形板 77×53×12。底面中心开一个直径 7，深 5 的盲孔，不要通孔。').design_brief.acceptance.checks
+    blind, = (c.pattern for c in checks if c.pattern and c.pattern.through is False)
+    assert (blind.count, blind.centered, blind.entrance, blind.depth, blind.diameter) == (1, True, '-z', 5, 7)
+    checks = design('单位 mm。矩形板 77×53×12。四角各开一个直径 3 的通孔，孔中心是 (±26, ±16)。').design_brief.acceptance.checks
+    assert not any(c.kind == 'hole_position' for c in checks)
+    assert any(c.pattern and len(c.pattern.centers) == 4 for c in checks)
+
+
+@pytest.mark.parametrize('description', [
+    '沿 X 方向均匀排列 3 条平行筋，沿 Y 贯穿，最外侧中心线在 X=-18 与 X=18。',
+    '均布 3 条平行筋。每条筋沿 Y 贯穿整个宽度。最外侧筋中心线在 X=-18 与 X=18。',
+])
+def test_array_direction_and_span_are_independent(description):
+    checks = design('单位 mm。底板 56×38×6。' + description).design_brief.acceptance.checks
+    group, = (c.pattern for c in checks if c.pattern)
+    assert group.layout == 'x' and group.limits == (-18, 18) and group.full_span and group.equally_spaced
+
+
+def test_local_edits_retain_measured_centers_and_recompute_material_on_repeated_splits():
+    import math
+    from app.contracts.acceptance_v2 import decode_acceptance
+    from app.contracts.feature_patterns import pattern_matches
+    from app.services.revision_validation import _measured_pattern
+    from app.validation.requirement_binding import measured_feature_change
+    check, = (c for c in design('单位 mm。四角各开一个直径 4 的通孔。').design_brief.acceptance.checks if c.pattern)
+    facts = [dict(center=[x,y], origin=[0,0], axis=[0,0,1], through=True, depth=8, diameter=4)
+             for x in (-13,13) for y in (-9,9)]
+    group = _measured_pattern(check, dict(observations=facts, numerical_tolerance_mm=1e-7))
+    assert group['centers'] == [r['center'] for r in facts]
+    rows = [dict(check_id=check.check_id, kind=check.kind, pattern=group, values=[1], scope={})]
+    volume = 10000
+    for xy, old, selected in [('±13,9', 4, [1,3]), ('13,9', 5, [3])]:
+        text = f'仅将({xy})的孔径从{old} mm改为{old+1} mm，其余不变。'
+        sources = [dict(source_input_id='objective', text=text, source_kind='user', execution_scope='cad_geometry')]
+        state = dict(revision_id='a', verified_acceptance=dict(revision_id='a', measurements=rows, volume_mm3=volume))
+        checks = decode_acceptance(measured_feature_change(text, sources, state)).checks
+        for i in selected:
+            facts[i]['diameter'] += 1
+        volume -= len(selected)*math.pi*2*((old+1)**2-old**2)
+        value, = (c.comparison.value for c in checks if c.kind == 'volume')
+        assert value == pytest.approx(volume)
+        assert all(pattern_matches(c.pattern.model_dump(),facts,1e-7) for c in checks if c.pattern)
+        rows = [dict(check_id=c.check_id,kind=c.kind,scope={},pattern=c.pattern.model_dump() if c.pattern else None,
+                     values=[c.comparison.value]) for c in checks]

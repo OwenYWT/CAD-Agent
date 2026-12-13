@@ -436,6 +436,9 @@ class AcceptanceContractV2(AcceptanceModel):
         'Required conditions that the available geometric measurement tools cannot verify. '
         'Not source-parser diagnostics, export requirements, optional advice or physical-performance disclaimers. '
         'The server separately records unverified manufacturing/material/waterproof performance from saved user intent.'))
+    manual_review_only: bool = Field(default=False, description=(
+        'All verification limits are verbatim user criteria for manual review. '
+        'Independent, measured geometry failures still require repair.'))
     comparison_policy_id: Literal['occt-confusion-v1'] = COMPARISON_POLICY_ID
     verification_scope: Literal['cad_geometry'] = 'cad_geometry'
     source_context: SourceContextV1 | None = None
@@ -444,6 +447,8 @@ class AcceptanceContractV2(AcceptanceModel):
     @model_serializer(mode='wrap')
     def retain_existing_digest(self, handler):
         result = handler(self)
+        if not self.manual_review_only:
+            result.pop('manual_review_only', None)
         if self.source_context is None:
             result.pop('source_context', None)
         if not self.verification_notices:
@@ -452,6 +457,9 @@ class AcceptanceContractV2(AcceptanceModel):
 
     @model_validator(mode='after')
     def provenance(self):
+        if self.manual_review_only and (not self.verification_limits or any(
+                not s.strip() or s not in self.objective for s in self.verification_limits)):
+            raise ValueError('manual review must quote the original requirement')
         if not any(c.required for c in self.checks) and not self.unresolved and not self.verification_limits:
             raise ValueError('acceptance requires explicit criteria or unresolved requirements')
         if len({c.check_id for c in self.checks}) != len(self.checks):

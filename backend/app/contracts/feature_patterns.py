@@ -80,6 +80,26 @@ def _projection_layout(pattern, row, tolerance):
     return True
 
 
+def select_bores(pattern, observations, tolerance):
+    """Select by location first so a wrong diameter at a requested point stays visible."""
+    centers = pattern.get('centers')
+    pitch = pattern.get('pitch_diameter')
+    diameter = pattern.get('diameter')
+    through = pattern.get('through')
+    rows = observations
+    if centers or pattern.get('centered') or pitch is not None:
+        rows = [r for r in rows if abs(r['axis'][2]-1) <= tolerance
+                and (not pattern.get('centered') or math.dist(r['center'], r['origin']) <= tolerance)
+                and (not centers or any(math.dist(r['center'], point) <= tolerance for point in centers))
+                and (pitch is None or abs(2*math.hypot(*r['center'])-pitch) <= tolerance)]
+    else:
+        rows = [r for r in rows if (diameter is None or abs(r['diameter']-diameter) <= tolerance)
+                and (through is None or r['through'] in (None, through))]
+    if pattern.get('layout') == 'corners':
+        rows = [r for r in rows if math.dist(r['center'], r['origin']) > tolerance]
+    return rows
+
+
 def pattern_matches(pattern, observations, tolerance):
     """True / false require evidence. None denotes an unresolved measurement."""
     feature = pattern['feature']
@@ -114,18 +134,7 @@ def pattern_matches(pattern, observations, tolerance):
         raise ValueError('unknown feature observation')
     if pattern.get('total_bores') is not None and len(observations) != pattern['total_bores']:
         return False
-    rows = observations
-    if centers or pattern.get('centered'):
-        rows = [r for r in rows if abs(r['axis'][2]-1) <= tolerance and centered(r)
-                and (not centers or any(math.dist(r['center'], point) <= tolerance for point in centers))]
-    if pattern.get('pitch_diameter') is not None:
-        rows = [r for r in rows if abs(r['axis'][2]-1) <= tolerance
-                and matches('pitch_diameter', 2*math.hypot(*r['center']))]
-    if not centers and not pattern.get('centered') and pattern.get('pitch_diameter') is None:
-        rows = [r for r in rows if matches('diameter', r['diameter'])
-                and (pattern.get('through') is None or r['through'] in (None, pattern['through']))]
-    if pattern.get('layout') == 'corners':
-        rows = [r for r in rows if math.dist(r['center'], r['origin']) > tolerance]
+    rows = select_bores(pattern, observations, tolerance)
     if count == 0:
         rows = [r for r in rows if matches('diameter', r['diameter'])]
         if any(r['through'] is pattern['through'] for r in rows):

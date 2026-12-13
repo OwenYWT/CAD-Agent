@@ -3,6 +3,7 @@ from uuid import UUID
 
 from sqlalchemy import text
 
+from app.contracts.feature_patterns import select_bores
 from app.execution.canonical import canonical_sha256
 
 
@@ -28,6 +29,25 @@ async def revision_dfm_summary(connection, document_id: UUID, revision_id: UUID)
     return {"status": row["outcome"], "revision_id": str(revision_id), "evidence_id": str(row["id"]),
             "policy_hash": report.get("policy_hash"), "issues": list(report.get("issues") or [])[:12],
             "violations": list(report.get("violations") or [])[:12]}
+
+
+def _measured_pattern(check, details):
+    """Carry the actual placement of a fully identified bore group into local edits."""
+    pattern = check.pattern.model_dump(mode='json', exclude_none=True)
+    if pattern['feature'] != 'bore' or not pattern.get('count') or not details.get('observations'):
+        return pattern
+    tolerance = details['numerical_tolerance_mm']
+    rows = select_bores(pattern, details['observations'], tolerance)
+    if (len(rows) != pattern['count'] or any(abs(r['axis'][2]-1) > tolerance for r in rows)
+            or len({tuple(r['center']) for r in rows}) != len(rows)):
+        return pattern
+    if not pattern.get('centers'):
+        pattern['centers'] = [r['center'] for r in rows]
+    for key in ('depth', 'diameter', 'entrance', 'through'):
+        value = rows[0].get(key)
+        if value is not None and all(r.get(key) == value for r in rows):
+            pattern.setdefault(key, value)
+    return pattern
 
 
 async def revision_geometry_baseline(connection, document_id: UUID, revision_id: UUID) -> dict | None:
@@ -64,9 +84,9 @@ async def revision_geometry_baseline(connection, document_id: UUID, revision_id:
     return {'revision_id': str(revision_id), 'evidence_id': str(row['id']),
         'evidence_sha256': row['evidence_hash'], 'acceptance_digest': parsed.digest(),
         'artifact_sha256s': [a['sha256'] for a in report.get('artifacts', [])],
-        'bounds_mm': bounds,
+        'bounds_mm': bounds, 'volume_mm3': steps[0].get('volume_mm3') if len(steps) == 1 else None,
         'measurements': [{'kind': by_id[r.check_id].kind, 'scope': by_id[r.check_id].scope.model_dump(mode='json'),
                           'check_id': r.check_id, 'values': list(r.measured),
-                          **({'pattern': by_id[r.check_id].pattern.model_dump(mode='json', exclude_none=True)}
+                          **({'pattern': _measured_pattern(by_id[r.check_id], r.details)}
                              if by_id[r.check_id].kind == 'feature_pattern' else {})}
                          for r in measured.evidence if r.outcome == 'passed' and by_id[r.check_id].required]}

@@ -339,12 +339,14 @@ def acceptance_outcome(contract: AcceptanceContract, evidence: tuple[Measurement
     """Missing, duplicate or unknown evidence cannot silently authorize a candidate."""
     by_id = {e.check_id: e for e in evidence}
     expected = {c.check_id for c in contract.checks}
-    if len(by_id) != len(evidence) or set(by_id) != expected or contract.unresolved or contract.verification_limits:
+    if len(by_id) != len(evidence) or set(by_id) != expected or contract.unresolved:
+        return "indeterminate"
+    if contract.verification_limits and not getattr(contract, 'manual_review_only', False):
         return "indeterminate"
     required = [by_id[c.check_id].outcome for c in contract.checks if c.required]
     if "failed" in required:
         return "failed"
-    if "indeterminate" in required:
+    if "indeterminate" in required or contract.verification_limits:
         return "indeterminate"
     return "passed"
 
