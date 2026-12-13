@@ -45,7 +45,7 @@ def main():
                 if page:
                     button=page.get_by_role('button',name='确认并继续',exact=True)
                     expect(button).to_be_visible(timeout=20000);button.click()
-                else: post('/api/tasks/'+task_id+'/confirmation',{'accepted':True,'note':'Review the real exact-edit validation plan'})
+                else: post('/api/tasks/'+task_id+'/confirmation',{'accepted':True,'plan_hash':task['confirmation']['plan_hash'],'note':'Review the real exact-edit validation plan'})
             if last in {'succeeded','failed','cancelled','timed_out'}:
                 assert last=='succeeded',task
                 return task

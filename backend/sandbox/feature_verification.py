@@ -771,6 +771,8 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
     population_cache = {}
     assembly_cache = {}
     features = {}
+    on_projection = any((c.get('pattern') or {}).get('on_projection') for c in checks)
+    radial = any((c.get('pattern') or {}).get('layout') == 'radial' for c in checks)
     grouped_checks = [c for c in checks if c.get('hole_group')]
     if grouped_checks:
         try:
@@ -844,6 +846,8 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                     from app.contracts.feature_patterns import pattern_matches
                 pattern = check['pattern']
                 feature = pattern['feature']
+                if (feature != 'bore' or on_projection) and 'projection' not in features:
+                    features.update(surface_inventory(shape, tolerance, radial=radial))
                 if feature == 'bore' and 'bore' not in features:
                     if passages is None:
                         boundary_face_cache[shape_id] = []
@@ -851,13 +855,17 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                     if passages and shape_id not in exterior_cache:
                         exterior_cache[shape_id] = _exterior_void(shape, tolerance)
                     features['bore'] = bore_inventory(shape, passages, tolerance,
-                        exterior_cache[shape_id][0] if passages else None, _through_passage)
-                elif feature not in features:
-                    features.update(surface_inventory(shape, tolerance))
+                        exterior_cache[shape_id][0] if passages else None, _through_passage,
+                        projections=features.get('projection') if on_projection else None)
                 facts = features[feature]
                 row['method'] = 'analytic_surface_inventory'
                 row['details']['observations'] = facts
-                row['measured'] = [int(pattern_matches(pattern, facts, tolerance))]
+                matched = pattern_matches(pattern, facts, tolerance)
+                if matched is None:
+                    row['issues'].append('incomplete_feature_measurement')
+                    row['details']['cad_source_repair_allowed'] = False
+                else:
+                    row['measured'] = [int(matched)]
             elif kind.startswith('assembly_'):
                 if shape_id not in assembly_cache:
                     try:

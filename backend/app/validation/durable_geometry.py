@@ -37,6 +37,8 @@ class GeometryArtifactEvidence(BaseModel):
     volume_mm3: float | None = Field(default=None, ge=0)
     bounds_mm: GeometryBounds | None = None
     dimensions_mm: tuple[float, ...] = ()
+    drawing_dimensions_mm: tuple[float, float] | None = None
+    view_dimensions_mm: dict[str, tuple[float, float]] = Field(default_factory=dict)
     max_dimension_error: float | None = Field(default=None, ge=0)
     issues: tuple[str, ...] = ()
     regenerated_preview: tuple[str, str] | None = None
@@ -66,8 +68,9 @@ class DurableGeometryReport(BaseModel):
     def preserve_legacy_wire(self, handler):
         result = handler(self)
         for artifact in result['artifacts']:
-            if artifact.get('regenerated_preview') is None:
-                artifact.pop('regenerated_preview', None)
+            for name in ('regenerated_preview', 'drawing_dimensions_mm', 'view_dimensions_mm'):
+                if not artifact.get(name):
+                    artifact.pop(name, None)
         if self.acceptance is None:
             result.pop("acceptance", None)
         if self.acceptance_contract is None:
@@ -109,7 +112,8 @@ def verify_geometry_evidence(report, *, request_sha256, acceptance, expected_sol
             raise ValueError("displayed measurement criteria differ from the acceptance contract")
         if report.acceptance is None or report.acceptance.contract_sha256 != acceptance.digest():
             raise ValueError("geometry evidence is not bound to the acceptance contract")
-        if report.outcome == "passed" and acceptance_outcome(acceptance, report.acceptance.evidence) != "passed":
+        measured_outcome = acceptance_outcome(acceptance, report.acceptance.evidence)
+        if report.outcome == "passed" and measured_outcome != "passed":
             raise ValueError("required acceptance evidence did not pass")
         checks = {c.check_id: c for c in acceptance.checks}
         # Historical contracts remain readable, but neither a legacy contract
@@ -153,14 +157,8 @@ def verify_geometry_evidence(report, *, request_sha256, acceptance, expected_sol
                         selection = row.details['measurement_binding']['proof']['selection']
                         if any(selection.get(key) != row.details.get(key) for key in ('feature_count','feature_failure')):
                             raise ValueError('feature cardinality differs from its bound scope evidence')
-                if row.outcome == 'indeterminate':
-                    continue
-                comparison = checks[row.check_id].comparison.model_dump(mode='json')
-                if (row.details.get('comparison_policy_id') != acceptance.comparison_policy_id
-                        or row.details.get('comparison') != comparison):
-                    raise ValueError('v2 geometry evidence omitted or changed its frozen comparison')
                 check = checks[row.check_id].model_dump(mode='json')
-                if check['kind'] == 'feature_pattern':
+                if check['kind'] == 'feature_pattern' and (row.outcome != 'indeterminate' or 'observations' in row.details):
                     from app.contracts.feature_patterns import pattern_matches
                     facts = row.details.get('observations')
                     if measurement_context is not None:
@@ -168,9 +166,18 @@ def verify_geometry_evidence(report, *, request_sha256, acceptance, expected_sol
                         proof = row.details['measurement_binding']['proof']['selection']
                         if proof.get('observations_sha256') != binding_digest(facts):
                             raise ValueError('observed surfaces differ from the bound geometry evidence')
-                    if not isinstance(facts, list) or list(row.measured) != [
-                            int(pattern_matches(check['pattern'], facts, row.details['numerical_tolerance_mm']))]:
+                    if not isinstance(facts, list):
+                        raise ValueError('feature verification requires measured STEP surfaces')
+                    matched = pattern_matches(check['pattern'], facts, row.details['numerical_tolerance_mm'])
+                    if ((matched is None) != (row.outcome == 'indeterminate')
+                            or list(row.measured) != ([] if matched is None else [int(matched)])):
                         raise ValueError('feature verification differs from measured STEP surfaces')
+                if row.outcome == 'indeterminate':
+                    continue
+                comparison = checks[row.check_id].comparison.model_dump(mode='json')
+                if (row.details.get('comparison_policy_id') != acceptance.comparison_policy_id
+                        or row.details.get('comparison') != comparison):
+                    raise ValueError('v2 geometry evidence omitted or changed its frozen comparison')
                 if check.get('hole_group'):
                     pool_id = digest(check.get('scope') or {})
                     inventory = row.details.get('hole_inventory')
@@ -197,6 +204,8 @@ def verify_geometry_evidence(report, *, request_sha256, acceptance, expected_sol
                     raise ValueError('v2 geometry outcome differs from measured values')
                 if result.get('feature_failure') != row.details.get('feature_failure'):
                     raise ValueError('v2 feature failure differs from measured cardinality')
+        if report.outcome != measured_outcome and all(a.valid for a in report.artifacts):
+            raise ValueError("geometry outcome differs from required acceptance evidence")
     if expected_solid_count is not None and report.outcome == "passed":
         solids = [a for a in report.artifacts if a.format in {"step", "stl"}]
         if not solids:

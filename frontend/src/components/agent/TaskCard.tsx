@@ -76,8 +76,8 @@ export default function TaskCard({task,onRetry,onRecover,onTakeover,onCancel,onR
     <div className="ww-task-actions">
       {task.running && onCancel && !composerHasStop ? <button className="workspace-button" type="button" disabled={!canModify || !task.taskId || task.status==='cancelling'} onClick={onCancel}>取消任务</button>:null}
       {task.phase==='candidate' && onReview ? <button className="workspace-button workspace-button--primary" type="button" onClick={onReview} aria-label="审阅候选与参数变化">{children ? "审阅候选模型" : "审阅候选与参数变化"}</button>:null}
-      {task.phase==='failed' && task.recovery==='retry' && onRetry ? <button className="workspace-button workspace-button--primary" type="button" disabled={!canModify || retrying} onClick={()=>void retry()}>{retrying?'正在确认重试请求…':'重试本次任务'}</button>:null}
-      {task.phase==='failed' && task.recovery!=='retry' && onRecover ? <button className="workspace-button workspace-button--primary" type="button" disabled={!canModify} onClick={onRecover}>{task.recovery==='properties'?'返回属性修正参数':task.recovery==='versions'?'返回版本重新确认':task.continuationOnly ? task.recoveryObjective ? '恢复历史需求并确认' : '补充建模目标' : '修改保留的需求'}</button>:null}
+      {task.phase==='failed' && !snapshot?.recovery_question && task.recovery==='retry' && onRetry ? <button className="workspace-button workspace-button--primary" type="button" disabled={!canModify || retrying} onClick={()=>void retry()}>{retrying?'正在确认重试请求…':'重试本次任务'}</button>:null}
+      {task.phase==='failed' && !snapshot?.recovery_question && task.recovery!=='retry' && onRecover ? <button className="workspace-button workspace-button--primary" type="button" disabled={!canModify} onClick={onRecover}>{task.recovery==='properties'?'返回属性修正参数':task.recovery==='versions'?'返回版本重新确认':task.continuationOnly ? task.recoveryObjective ? '恢复历史需求并确认' : '补充建模目标' : '修改保留的需求'}</button>:null}
       {task.phase==='failed' && (task.quota || /provider|configuration|worker_unavailable|sandbox_protocol|internal_error/.test(task.errorCode || '')) ? <button className="workspace-button" type="button" onClick={()=>setContact(!contact)}>{isAdmin?'管理员处理说明':'联系管理员'}</button>:null}
     </div>
     {task.phase==='failed' && task.originalModelFailure && task.repairFailureMessage ? <div data-testid="repair-failure-chain">
@@ -86,7 +86,8 @@ export default function TaskCard({task,onRetry,onRecover,onTakeover,onCancel,onR
         <p><strong>修复失败原因：</strong>{task.repairFailureMessage}</p>
       </details><p className="type-caption">修复结果未通过检查，没有生成新的可审核候选。</p>
     </div>:null}
-    {task.taskId && task.phase === 'failed' && (/sketch_|constraint_|repair_/.test(task.errorCode || '') || task.originalModelFailure) ? <FailureDiagnostic taskId={task.taskId} canModify={canModify} onRecover={onTakeover} /> : null}
+    {task.taskId && task.phase === 'failed' && snapshot?.diagnostic_kind === 'constraint' ? <FailureDiagnostic taskId={task.taskId} canModify={canModify} onRecover={onTakeover} /> : null}
+    {snapshot?.diagnostic_kind === 'planning' && <details><summary>查看规划拒绝原因</summary><p>{snapshot.error_message || task.errorCode}</p></details>}
     {task.taskId || planned.length || snapshot?.steps?.length ? <details className="ww-run-record"><summary>执行记录</summary>
       <dl><div><dt>任务状态</dt><dd>{task.label}</dd></div><div><dt>操作</dt><dd>{task.operationLabel}</dd></div>
         {task.taskId ? <div><dt>任务编号</dt><dd><code>{task.taskId}</code></dd></div> : null}</dl>

@@ -5,11 +5,19 @@ function record(value: unknown): RecordValue {
 }
 
 export function engineeringVerificationNotices(report: RecordValue) {
-  const notices = record(report.acceptance_contract).verification_notices;
-  return (Array.isArray(notices) ? notices : []).map(record)
+  const contract = record(report.acceptance_contract);
+  const notices = contract.verification_notices;
+  const limits = Array.isArray(contract.verification_limits) ? contract.verification_limits : [];
+  const messages = (Array.isArray(notices) ? notices : []).map(record)
     .filter(n => n.schema_version === 'verification-notice.v1' && n.status === 'unverified' && typeof n.message === 'string')
     .map(n => ({message: String(n.message), references: (Array.isArray(n.source_refs) ? n.source_refs : [])
       .map(record).filter(r => typeof r.source_quote === 'string').map(r => String(r.source_quote))}));
+  for (const message of limits) {
+    if (typeof message === "string" && !messages.some(item => item.message === message)) {
+      messages.push({ message, references: [] });
+    }
+  }
+  return messages;
 }
 
 export function engineeringSourceContext(report: RecordValue) {
@@ -72,7 +80,7 @@ export function engineeringMeasurements(report: RecordValue) {
     if (v2 && predicate && comparison.op === 'eq' && comparison.value === 1) expectedText = '满足';
     if (v2 && kind === 'feature_pattern') {
       const p = record(check?.pattern);
-      const names: Record<string, string> = { bore: '孔', projection: '凸起', pocket: '凹腔', blend: '圆角' };
+      const names: Record<string, string> = { bore: '孔', projection: '凸起', pocket: '凹腔', blend: '圆角', outer_cylinder: '外圆' };
       const label = p.through === true ? '通孔' : p.through === false ? '盲孔' : names[String(p.feature)];
       const target = [label || '特征'];
       if (finite(p.count)) target.push(`${p.count} 个`);
@@ -82,6 +90,16 @@ export function engineeringMeasurements(report: RecordValue) {
       if (finite(p.radius)) target.push(`R${p.radius} mm`);
       if (Array.isArray(p.size) && p.size.length === 2 && p.size.every(finite)) target.push(`${p.size.join(' × ')} mm`);
       if (finite(p.pitch_diameter)) target.push(`分度圆直径 ${p.pitch_diameter} mm`);
+      if (p.centered) target.push('相对零件居中');
+      if (p.on_projection) target.push('与凸台顶面中心同轴');
+      if (p.full_span) target.push('延伸至两端');
+      if (p.entrance) target.push(p.entrance === '+z' ? '从上方开入' : '从下方开入');
+      if (finite(p.total_bores)) target.push(`全件共 ${p.total_bores} 孔`);
+      if (finite(p.base_thickness)) target.push(`底厚 ${p.base_thickness} mm`);
+      if (p.layout === 'corners') target.push('四角分布');
+      if (p.layout === 'x' || p.layout === 'y') target.push(`沿 ${p.layout.toUpperCase()} 排列`);
+      if (finite(p.sweep_degrees)) target.push(`${p.sweep_degrees < 0 ? '顺' : '逆'}时针 ${Math.abs(p.sweep_degrees)}°`);
+      if (finite(p.spacing)) target.push(`间距 ${p.spacing} mm`);
       if (p.equally_spaced) target.push('均布');
       if (Array.isArray(p.centers) && p.centers.length) target.push('指定中心位置');
       expectedText = target.join('，');

@@ -83,3 +83,23 @@ def test_retry_preserves_native_selection_and_engineering_basis():
     assert args['selection_context'].model_dump(mode='json')['feature_ids'] == payload['operation_context']['selection_context']['feature_ids']
     assert args['operation_context'].requirement_basis.dimensions == '壁厚 2 mm'
     assert str(args['selection_context'].revision_id) == payload['expected_base_revision_id']
+
+
+def test_terminal_question_keeps_evidence_separate_from_plan_approval():
+    from app.services.event_relay import _recovery_question
+    task = original()
+    task.update(status="timed_out",error_code="confirmation_timeout")
+    legacy = {"confirmation_reason":"必须确认：场地的长宽是多少？", "requires_confirmation":True}
+    pending = _recovery_question(task, legacy)
+    assert pending["question"] == legacy["confirmation_reason"]
+    assert _recovery_question(task, legacy) == pending
+    assert _recovery_question(task, {**legacy,"confirmation_reason":"必须确认此执行计划"}) is None
+    question = {"question":"尺寸？", "question_id":"a"*64}
+    assert _recovery_question(task, {**question, "step_key":"internal"}) == question
+    task.update(status="failed",error_code="engineering_input_required",
+                error_message="engineering_input_required: needs_clarification: 请明确采用的单位")
+    actual = _recovery_question(task, legacy)
+    assert actual["question"] == "请明确采用的单位"
+    assert actual["question_id"] != pending["question_id"]
+    task["status"] = "cancelled"
+    assert _recovery_question(task, question) is None

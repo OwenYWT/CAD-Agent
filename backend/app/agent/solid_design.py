@@ -5,8 +5,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.domain.requirement_basis import has_2d_output_intent
 from app.contracts.geometry_request import is_whole_world_scope
-from app.validation.requirement_binding import quoted_target_matches, feature_requirements
+from app.validation.requirement_binding import bind_bore_inventory, explicit_extents, quoted_target_matches, feature_requirements
 
 
 class Target(BaseModel):
@@ -24,28 +25,19 @@ class SolidDesign(BaseModel):
     features: list[str] = []
     assumptions: list[str] = []
     targets: list[Target] = []
-
-
-def has_2d_output_intent(objective: str) -> bool:
-    lowered = objective.lower()
-    return any(marker in lowered for marker in ("dxf", "svg", "2d", "二维", "profile"))
+    review_quotes: list[str] = []
 
 
 def design_prompt(records):
     checks = ', '.join(f"{r['kind']} ({r['source_quote']})" for r in records.values())
-    return """Summarize the requested 3D design briefly. Leave construction and calculations to the CAD tool turn.
-Use lookup_standard_part for needed references. Ask a concise ask_design_question only for missing
-decisions that prevent a useful design. Otherwise submit_cad_plan in the user's language.
-Use part_type=assembly for separate components or profile_2d for an explicit 2D-only DXF request.
-Describe features and critical tests concisely,
-including local dimensions, placement, relationships and exclusions. State reversible assumptions.
-The next turn can write and run FreeCAD Python and check these features on the actual shape.
-For additional independent STEP tests, targets are ONLY the final whole model extents x,y,z
-in mm and the requested total number of solids. Quote the user's words including the value.
-Omit targets when unspecified. Never substitute a feature dimension, range or assumption.
-Preserve all other requirements in features. Export, file integrity and
-the scope of independent verification are handled by the server.
-Server measurements already supplied: """ + (checks or 'none')
+    return """Plan in the user's language. Use lookup_standard_part if needed and ask_design_question
+only for a blocking decision. Otherwise submit_cad_plan. Use assembly for separate parts,
+profile_2d for DXF only. Leave construction and calculations to the FreeCAD Python turn.
+Preserve exclusions, counts per feature, local sizes, placement and direction in features.
+Separate assumptions. For targets quote explicit overall x/y/z extents in mm or total solid
+count only. Omit guesses, ranges and local sizes. In review_quotes copy verbatim any critical
+geometric condition needing manual review beyond STEP sizes, analytic features and placement.
+Existing measurements: """ + (checks or 'none')
 
 
 def compile_design(proposal, sources, records, contract):
@@ -53,20 +45,26 @@ def compile_design(proposal, sources, records, contract):
     if design.part_type == 'profile_2d':
         if not has_2d_output_intent(contract['objective']):
             raise ValueError('A 3D design requires a solid part or assembly.')
-        return design.model_dump(exclude={'targets', 'assumptions'})
+        return design.model_dump(exclude={'targets', 'assumptions', 'review_quotes'})
     checks = []
     for ref, row in records.items():
         checks.append(dict(check_id=str(len(checks)), binding_ref=ref, description=row['property'],
                            **{key: row[key] for key in ('source_kind', 'source_quote', 'kind', 'comparison',
                                                        'scope', 'hole_group') if key in row}))
-    for target in design.targets:
+    targets = []
+    if design.part_type != 'assembly':
+        for source in sources:
+            for axis, value, quote in explicit_extents(source, sources):
+                targets.append((source, Target(dimension=axis, quote=quote, value=value)))
+    targets.extend((None, target) for target in design.targets)
+    for source, target in targets:
         count = target.dimension == 'solids'
         scope = {} if count else {'axis': [int(axis == target.dimension) for axis in 'xyz']}
         kind = 'solid_count' if count else 'overall_dimension'
         if any(c['kind'] == kind and c['scope'].get('axis') == scope.get('axis')
                and is_whole_world_scope(c['scope']) for c in checks):
             continue  # Server-owned ranges, tolerances and nominal values take precedence.
-        source = next((s for s in sources if target.quote in s['text'] and
+        source = source or next((s for s in sources if target.quote in s['text'] and
                        quoted_target_matches(s['text'], target.quote, target.value, sources, dimension=target.dimension)), None)
         if not source:
             raise ValueError(f'Quote the exact original input including the value for {target.dimension}')
@@ -81,7 +79,12 @@ def compile_design(proposal, sources, records, contract):
                                    binding_ref=source['source_input_id'], source_kind=source['source_kind'],
                                    description=quote, source_quote=quote,
                                    comparison=dict(op='eq', value=1, unit='count')))
+        bind_bore_inventory(checks)
+    review = [quote for quote in design.review_quotes if quote.strip() and any(quote in s['text'] for s in sources)]
+    if checks and review and not contract.get('verification_limits'):
+        contract = {**contract, 'manual_review_only': True}
     if not checks:
+        review.append('仅验证了有效实体，具体形态需人工核对。')
         # The request is for solid output. Check material existence without
         # presenting a guessed size or a component count as a user requirement.
         source = sources[0]
@@ -89,6 +92,8 @@ def compile_design(proposal, sources, records, contract):
                            binding_ref=source['source_input_id'], source_kind=source['source_kind'],
                            source_quote=source['text'], description='三维输出含有效实体，具体形态需审阅',
                            comparison=dict(op='ge', lower=1, unit='count')))
+    if review:
+        contract = {**contract, 'verification_limits': list(dict.fromkeys([*contract.get('verification_limits', ()), *review]))}
     return {
         'description': design.description, 'part_type': design.part_type,
         'dimensions': design.dimensions, 'features': design.features,

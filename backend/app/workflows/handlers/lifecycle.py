@@ -141,9 +141,11 @@ async def record_failure(payload: dict[str, Any]) -> dict[str, Any]:
 
 async def acquire_document(payload: dict) -> dict:
     from app.services.cloud_documents import acquire_operation
-    return await acquire_operation(UUID(payload["tenant_id"]), UUID(payload["principal_id"]), UUID(payload["workflow_run_id"]))
+    return await acquire_operation(UUID(payload["tenant_id"]), UUID(payload["principal_id"]), UUID(payload["workflow_run_id"]),
+        ready_version=payload['expected_state_version'] if payload.get('deferred_document_queue') else None)
 
 
 async def release_document(payload: dict) -> dict:
     from app.services.cloud_documents import finish_operation
-    return await finish_operation(UUID(payload["tenant_id"]), UUID(payload["principal_id"]), UUID(payload["workflow_run_id"]))
+    return await finish_operation(UUID(payload["tenant_id"]), UUID(payload["principal_id"]), UUID(payload["workflow_run_id"]),
+        allow_unqueued=bool(payload.get('deferred_document_queue')))

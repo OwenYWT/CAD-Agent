@@ -401,3 +401,89 @@ async def test_modification_plan_requires_confirmation_and_base_revision():
     assert result.expected_base_revision_id == base
     assert result.confirmation_policy is ConfirmationPolicy.REQUIRED
     assert result.steps[0].kind == "modify"
+
+
+@pytest.mark.asyncio
+async def test_floor_plan_aliases_preserve_drawing_axes_and_do_not_require_height():
+    from app.domain.requirement_basis import has_2d_output_intent
+    from app.models.schemas import DesignQuestion
+
+    assert has_2d_output_intent("建筑平面图")
+    assert has_2d_output_intent("三视图，含高度尺寸")
+    assert not has_2d_output_intent("不要二维，只输出 STEP")
+    assert not has_2d_output_intent("根据建筑平面图生成三维实体")
+    assert not has_2d_output_intent("根据二维平面图生成一个三维模型")
+    assert not has_2d_output_intent("按三视图建模，导出 STEP")
+    assert has_2d_output_intent("画一张不要家具的二维平面图")
+    from app.domain.requirement_basis import generation_formats
+    assert generation_formats(("step",),"建筑平面图") == ("step",)
+    assert generation_formats(("step","stl"),"建筑设计",[{"answer":"只需二维平面图"}]) == ("dxf",)
+    for width,depth in (("envelope_width_mm","envelope_depth_mm"), ("overall_width_mm","overall_depth_mm"),
+                        ("overall_width","overall_depth")):
+        service,_,_ = _planner(_cad_plan(part_type="profile_2d", dimensions={width:8000,depth:7200}))
+        plan = await service.requirements_generation("CAD二维平面图，1∶50，单位米", output_formats=("step","stl"))
+        assert plan.part_type == "profile_2d"
+        assert plan.dimensions == {width:8000,depth:7200,"x":8000,"y":7200,"scale_denominator":50,"dimension_unit_mm":1000}
+    service,_,_ = _planner(_cad_plan(part_type="profile_2d", dimensions={"overall_width":8000}))
+    assert isinstance(await service.requirements_generation("建筑平面图", output_formats=("dxf",)), DesignQuestion)
+
+
+def test_drawing_blockers_require_an_answer_and_preserve_approval_only_plans():
+    from app.domain.requirement_basis import blocking_design_question
+    from app.agent.durable_planner import _drawing_dimensions
+    from app.domain.requirement_basis import RequirementBasisV1, missing_drawing_reference
+    from app.workflows.handlers.planning import site_area_question
+
+    basis = RequirementBasisV1(target="防护户型图", source_kind="reference",
+                               source_reference="户型图", dimensions="文件里面有明细")
+    assert missing_drawing_reference(basis.target,basis,[])
+    assert missing_drawing_reference("按照附件精确复原户型图，墙厚200毫米",None,[])
+    assert not missing_drawing_reference(basis.target,basis,[{"answer":"只做概念方案"}])
+    assert blocking_design_question(["必须确认净长和隔板厚度后才能执行"], needs_answer=True)
+    flat = _cad_plan(part_type="profile_2d",dimensions={"overall_width_mm":6500,"overall_depth_mm":5300})
+    assert _drawing_dimensions(flat, "单位米，画一层平面图，不需要二层平面图，不要三视图，改成单位毫米") is None
+    assert flat.dimensions["dimension_unit_mm"] == 1
+    assert not missing_drawing_reference(basis.target,basis,[{"answer":"面宽8300mm，进深6900mm"}])
+    assert blocking_design_question(["必须确认执行计划"], needs_answer=True) is None
+    assert blocking_design_question(["可选颜色", "必须确认：净长是多少？"], needs_answer=True)
+    assert site_area_question("地块约 600㎡", [{"answer":"南北70米长，东西11米宽"}])
+    assert not site_area_question("地块约 600㎡", [{"answer":"南北60米长，东西10米宽"}])
+    plan = _cad_plan(part_type="profile_2d", dimensions={"length":240,"width":160,"height":200,
+        "left_length":140,"right_length":100,"divider_thickness":5})
+    assert "245" in _drawing_dimensions(plan, "正视图、侧视图、俯视图").question
+    assert plan.dimensions["left_length"] == 140
+    aliases = _cad_plan(part_type="profile_2d",dimensions={k+"_mm":v for k,v in plan.dimensions.items()})
+    assert "245" in _drawing_dimensions(aliases, "三视图").question
+    plan.dimensions["left_length"] = 135
+    assert _drawing_dimensions(plan, "三视图") is None
+    assert (plan.dimensions["front_y"],plan.dimensions["side_x"],plan.dimensions["top_x"]) == (200,160,240)
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_floor_proposal_asks_then_uses_confirmed_profile_without_solid_schema():
+    from types import SimpleNamespace
+    from app.agent.planner import Planner
+    from app.models.schemas import DesignQuestion
+    from app.workflows.handlers.planning import requirements_sources
+    from tests.test_freecad_agent_tools import call, ProviderTurns
+
+    objective = "帮我根据公馆设计一份 CAD"
+    request = SimpleNamespace(objective=objective, operation_context=None, operation="generate",
+                              modeling_backend="auto", output_formats=("step","stl"))
+    planner = Planner()
+    proposal = {"description":"建筑平面", "part_type":"2d_floor_plan", "features":[],
+                "dimensions":{"envelope_width_mm":8100,"envelope_depth_mm":6600}}
+    planner._client = ProviderTurns(*[[call("submit_cad_plan",proposal,str(i))] for i in range(2)])
+    options = dict(require_acceptance=True, acceptance_version="engineering-acceptance.v2")
+    plan = await planner.plan_new([{"role":"user","content":objective}],
+                                  requirement_sources=requirements_sources(request), **options)
+    assert isinstance(plan,DesignQuestion) and "DXF" in plan.question
+    answers = [{"question":plan.question, "answer":"只需二维 DXF"}]
+    sources = requirements_sources(request,answers)
+    assert all(row["acceptance_domain"]=="profile" for row in sources)
+    plan = await planner.plan_new([{"role":"user","content":objective+"，只需二维 DXF"}],
+                                  requirement_sources=sources, **options)
+    assert plan.part_type == "profile_2d"
+    tools = planner._client.requests[-1]["tools"]
+    assert "ask_design_question" in {t["function"]["name"] for t in tools}
+    assert set(tools[0]["function"]["parameters"]["$defs"]) == {"DesignBrief"}

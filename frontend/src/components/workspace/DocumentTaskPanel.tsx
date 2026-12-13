@@ -28,7 +28,7 @@ export default function DocumentTaskPanel({ taskId, onReview }: { taskId: string
   },[taskId]);
   const confirm = async (accepted: boolean, answer?: string) => {
     setPending(true); setError("");
-    try { await confirmDurableTask(taskId,accepted,answer ?? (accepted ? "确认共享文档修改计划" : "拒绝共享文档修改计划"),task?.confirmation?.question_id); }
+    try { await confirmDurableTask(taskId,accepted,answer ?? (accepted ? "确认共享文档修改计划" : "拒绝共享文档修改计划"),task?.confirmation?.question_id,task?.confirmation?.plan_hash); }
     catch (e) { setError(e instanceof Error ? e.message : "确认失败"); }
     finally { setPending(false); }
   };

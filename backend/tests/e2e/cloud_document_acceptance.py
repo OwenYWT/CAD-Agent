@@ -61,7 +61,7 @@ def wait_task(client, task_id, timeout=900):
             print(f"task {task_id[:8]}: {status}", flush=True)
             last = status
         if status == "waiting_confirmation":
-            call(client, "POST", f"/api/tasks/{task_id}/confirmation", json={"accepted": True, "note": "Live integration test plan reviewed"})
+            call(client, "POST", f"/api/tasks/{task_id}/confirmation", json={"accepted": True, "plan_hash": task["confirmation"]["plan_hash"], "note": "Live integration test plan reviewed"})
         if status in {"succeeded", "failed", "cancelled", "timed_out"}:
             return task
         time.sleep(2)

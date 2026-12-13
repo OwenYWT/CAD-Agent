@@ -280,3 +280,17 @@ test("a review rejection event returns the live edit baseline to base", () => {
     },
   );
 });
+
+test("unverified geometry is preview-only even after a review note", () => {
+  const validation_summary = {
+    status: "indeterminate", issue_count: 1,
+    gates: [{ gate: "geometry", mode: "required", outcome: "indeterminate" }],
+  };
+  const preview = changeSet({ status: "pending_review", validation_summary });
+  assert.equal(preview.validation.status, "unknown");
+  assert.match(preview.validation.summary, /仅供预览/);
+  assert.deepEqual(durableChangeSetAcceptanceState(preview, "已审阅"), {
+    canAccept: false, reason: "validation_unknown",
+  });
+  assert.equal(durableChangeSetCanCommit(changeSet({ validation_summary, review_note: "已审阅" })), false);
+});

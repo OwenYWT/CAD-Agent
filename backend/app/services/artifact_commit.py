@@ -1,7 +1,7 @@
 """Two-phase S3 artifact authorization, verification, and atomic DB commit."""
 from __future__ import annotations
 
-from app.validation.gate_policy import gate_blocks
+from app.validation.gate_policy import gate_blocks, geometry_preview_allowed
 
 import hashlib
 import hmac
@@ -531,7 +531,9 @@ async def _load_candidate_seal_selection(
                 or evidence["staging_manifest_id"] != manifest_id
                 or evidence["gate"] != gate
                 or evidence["mode"] != mode
-                or gate_blocks(gate, mode, evidence["outcome"], stage="seal")
+                or (gate_blocks(gate, mode, evidence["outcome"], stage="seal")
+                    and not (gate == 'geometry' and evidence['outcome'] == 'indeterminate'
+                             and geometry_preview_allowed(evidence['evidence'])))
             ):
                 raise CandidateSealVerificationError(
                     f"selected {gate} evidence does not satisfy its gate"

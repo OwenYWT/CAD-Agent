@@ -59,21 +59,22 @@ export async function confirmDurableTask(
   accepted: boolean,
   note = "",
   questionId?: string,
+  planHash?: string,
 ): Promise<DurableConfirmationResult> {
   const response = await authFetch(
     `${API_BASE}/api/tasks/${encodeURIComponent(workflowRunId)}/confirmation`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ accepted, note, ...(questionId ? {question_id:questionId} : {}) }),
+      body: JSON.stringify({ accepted, note, ...(questionId ? {question_id:questionId} : {}), ...(planHash ? {plan_hash:planHash} : {}) }),
     },
   );
   return readJson<DurableConfirmationResult>(response, "任务确认失败");
 }
 
-export async function retryDurableTask(workflowRunId:string,idempotencyKey:string) {
+export async function retryDurableTask(workflowRunId:string,idempotencyKey:string, reply?:{question_id:string;answer:string}) {
   const response=await authFetch(`${API_BASE}/api/tasks/${encodeURIComponent(workflowRunId)}/retry`,{
-    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({idempotency_key:idempotencyKey}),
+    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({idempotency_key:idempotencyKey,...reply}),
   });
   return readJson<{workflow_run_id:string;project_id:string;branch_id:string;expected_base_revision_id:string;status:string}>(response,"重试提交失败");
 }

@@ -194,8 +194,8 @@ class HoleGroupRef(AcceptanceModel):
 
 class FeaturePattern(AcceptanceModel):
     """A server-bound group of analytic features on the final solid, in mm."""
-    feature: Literal['bore', 'projection', 'blend', 'pocket']
-    count: int | None = Field(default=None, ge=1)
+    feature: Literal['bore', 'projection', 'blend', 'pocket', 'outer_cylinder']
+    count: int | None = Field(default=None, ge=0)
     diameter: Quantity | None = None
     depth: Quantity | None = None
     through: bool | None = None
@@ -206,12 +206,32 @@ class FeaturePattern(AcceptanceModel):
     size: tuple[Quantity, Quantity] | None = None
     radius: Quantity | None = None
     surface: Literal['torus', 'cylinder'] | None = None
+    centered: bool | None = None
+    entrance: Literal['+z', '-z'] | None = None
+    total_bores: int | None = Field(default=None, ge=1)
+    layout: Literal['corners', 'x', 'y', 'radial'] | None = None
+    limits: tuple[float, float] | None = None
+    spacing: Quantity | None = None
+    spacing_axis: Literal['x', 'y'] | None = None
+    full_span: bool | None = None
+    on_projection: bool | None = None
+    base_thickness: Quantity | None = None
+    sweep_degrees: float | None = None
+    start_degrees: float | None = None
+
+    @model_validator(mode='after')
+    def counted_group(self):
+        if self.count == 0 and (self.feature != 'bore' or self.through is None):
+            raise ValueError('a zero count requires an excluded bore type')
+        return self
 
     @model_serializer(mode='wrap')
     def geometry_fields(self, handler):
         result = handler(self)
-        if self.surface is None:
-            result.pop('surface', None)
+        for name in ('surface', 'centered', 'entrance', 'total_bores', 'layout', 'limits', 'spacing',
+                     'spacing_axis', 'full_span', 'on_projection', 'base_thickness', 'sweep_degrees', 'start_degrees'):
+            if result.get(name) is None:
+                result.pop(name, None)
         return result
 
 
@@ -416,6 +436,9 @@ class AcceptanceContractV2(AcceptanceModel):
         'Required conditions that the available geometric measurement tools cannot verify. '
         'Not source-parser diagnostics, export requirements, optional advice or physical-performance disclaimers. '
         'The server separately records unverified manufacturing/material/waterproof performance from saved user intent.'))
+    manual_review_only: bool = Field(default=False, description=(
+        'All verification limits are verbatim user criteria for manual review. '
+        'Independent, measured geometry failures still require repair.'))
     comparison_policy_id: Literal['occt-confusion-v1'] = COMPARISON_POLICY_ID
     verification_scope: Literal['cad_geometry'] = 'cad_geometry'
     source_context: SourceContextV1 | None = None
@@ -424,6 +447,8 @@ class AcceptanceContractV2(AcceptanceModel):
     @model_serializer(mode='wrap')
     def retain_existing_digest(self, handler):
         result = handler(self)
+        if not self.manual_review_only:
+            result.pop('manual_review_only', None)
         if self.source_context is None:
             result.pop('source_context', None)
         if not self.verification_notices:
@@ -432,6 +457,9 @@ class AcceptanceContractV2(AcceptanceModel):
 
     @model_validator(mode='after')
     def provenance(self):
+        if self.manual_review_only and (not self.verification_limits or any(
+                not s.strip() or s not in self.objective for s in self.verification_limits)):
+            raise ValueError('manual review must quote the original requirement')
         if not any(c.required for c in self.checks) and not self.unresolved and not self.verification_limits:
             raise ValueError('acceptance requires explicit criteria or unresolved requirements')
         if len({c.check_id for c in self.checks}) != len(self.checks):

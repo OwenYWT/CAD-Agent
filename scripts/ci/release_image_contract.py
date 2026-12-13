@@ -221,7 +221,7 @@ asyncio.run(main())
         'idempotency_key': str(uuid4()), 'modification': {'expected_state_sha256': initial['parameter_state_sha256'],
             'parameter_updates': [{'parameter_id': 'Pad.Length', 'value': 9.5}]}})
     running_task = pending['workflow_run_id']
-    wait_task(running_task, 'waiting_confirmation')
+    running_plan = wait_task(running_task, 'waiting_confirmation')
     # Lock one actual queued/running job row after confirmation. This holds
     # the worker's final status write, without substituting its CAD execution.
     hold = """import asyncio,sys
@@ -250,7 +250,7 @@ asyncio.run(main())
                 poll.register(barrier.stdout, selectors.EVENT_READ)
                 assert poll.select(15), 'job observer did not start'
                 assert barrier.stdout.readline().strip() == 'JOB_OBSERVER_READY'
-                call('POST', '/api/tasks/' + running_task + '/confirmation', json={'accepted': True})
+                call('POST', '/api/tasks/' + running_task + '/confirmation', json={'accepted': True, 'plan_hash':running_plan['confirmation']['plan_hash']})
                 assert poll.select(15), 'job observer did not acquire an active job'
                 assert barrier.stdout.readline().strip() == 'MODEL_JOB_LOCK_HELD'
             before_switch = container('backend')
@@ -296,7 +296,7 @@ asyncio.run(main())
         resumed = call('GET', '/api/tasks/' + task + '/snapshot')
         assert resumed['status'] == 'waiting_confirmation'
         assert resumed['request_payload'] == pending['request_payload']
-        call('POST', '/api/tasks/' + task + '/confirmation', json={'accepted': True})
+        call('POST', '/api/tasks/' + task + '/confirmation', json={'accepted': True, 'plan_hash':resumed['confirmation']['plan_hash']})
         done = wait_task(task, 'succeeded')
         assert call('GET', path)['head_revision_id'] == before['head_revision_id']
         commit(done['change_set']['id'])

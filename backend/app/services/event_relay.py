@@ -17,6 +17,7 @@ from app.db import tenant_transaction
 from app.domain.identity import PrincipalContext
 from app.domain.projects import Permission
 from app.agent.durable_plan import AgentPlan, ConfirmationPolicy
+from app.domain.requirement_basis import blocking_design_question
 from app.execution.canonical import canonical_sha256
 from app.execution.contracts import ExecutionError, ExecutionErrorCategory
 from app.freecad.state_contract import (
@@ -314,6 +315,21 @@ def _project_task_bom(
         "csv_download_url": None,
         "error": error,
     }
+
+
+def _recovery_question(workflow, last_plan):
+    """Recover the actual pending question, including plans recorded before question IDs."""
+    last_plan = last_plan or {}
+    question = None
+    if workflow['status'] == 'timed_out' and last_plan.get('question_id'):
+        return {key:last_plan[key] for key in ('question','question_id','part_references') if key in last_plan}
+    if workflow['status'] == 'failed' and workflow['error_code'] == 'engineering_input_required':
+        question = str(workflow['error_message'] or '').split('needs_clarification:')[-1].strip()
+    if (not question and workflow['status'] in {'failed','timed_out'} and last_plan.get('requires_confirmation')):
+        question = blocking_design_question([last_plan.get('confirmation_reason')], needs_answer=True)
+    if question:
+        return {'question':question, 'question_id':canonical_sha256([str(workflow['id']),question])}
+    return None
 
 
 def _confirmation_projection(
@@ -766,6 +782,13 @@ async def get_task_snapshot(
             ),
             {"workflow_run_id": workflow_run_id},
         )
+        diagnostic = None
+        if workflow['status'] == 'failed':
+            diagnostic = await connection.scalar(text("""
+                SELECT event_type FROM task_events WHERE workflow_run_id=:id AND tenant_id=:tenant
+                AND event_type IN ('agent.freecad.constraint_diagnostic', 'agent.freecad.plan_rejected')
+                ORDER BY (event_type='agent.freecad.constraint_diagnostic') DESC, sequence DESC LIMIT 1
+            """), {'id': workflow_run_id, 'tenant': context.tenant_id})
         validation_rows = (
             await connection.execute(
                 text(
@@ -912,8 +935,24 @@ async def get_task_snapshot(
         steps=steps,
         workflow_error=dict(workflow),
     )
+    recovery = _recovery_question(workflow, plan_event_payload)
+    kind = None
+    if workflow['status'] == 'failed':
+        geometry = next((r for r in reversed(validation_rows) if r['gate'] == 'geometry'), None)
+        if geometry and geometry['outcome'] == 'failed' and workflow['error_code'] in {
+            'agent_geometry_validation_failed', 'agent_repair_not_allowed'
+        }:
+            kind = 'geometry'
+        elif diagnostic == 'agent.freecad.constraint_diagnostic':
+            kind = 'constraint'
+        elif diagnostic and workflow['error_code'] in {
+            'engineering_input_required','operation_plan_invalid','capability_lookup_stalled'
+        }:
+            kind = 'planning'
     return {
         **dict(workflow),
+        **({'recovery_question': recovery} if recovery else {}),
+        **({'diagnostic_kind':kind} if kind else {}),
         "error": task_error,
         "steps": steps,
         "artifacts": [

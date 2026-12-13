@@ -909,8 +909,13 @@ async def test_public_modify_preserves_versioned_profile_through_commit_and_relo
         assert response.status_code == 200, response.text
         workflow_id = response.json()['workflow_run_id']
         if response.json()['needs_confirmation']:
+            snapshot = (await client.get(f'/api/tasks/{workflow_id}/snapshot', headers=headers)).raise_for_status().json()
+            for stale in (None, '0'*64):
+                rejected = await client.post(f'/api/tasks/{workflow_id}/confirmation', headers=headers,
+                                             json={'accepted': True, 'plan_hash':stale})
+                assert rejected.status_code == 409
             confirmation = await client.post(f'/api/tasks/{workflow_id}/confirmation', headers=headers,
-                                              json={'accepted': True, 'note': '确认新尺寸及制造设置。'})
+                json={'accepted': True, 'plan_hash':snapshot['confirmation']['plan_hash'], 'note': '确认新尺寸及制造设置。'})
             assert confirmation.status_code == 200, confirmation.text
         await temporal.get_workflow_handle(temporal_agent_v2_workflow_id(UUID(workflow_id))).result()
         async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:

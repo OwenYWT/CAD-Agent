@@ -15,6 +15,12 @@ from app.workflows.constraint_evidence import evidence_key
 async def failure_diagnostic(principal, workflow_id: UUID, *, describe_requirements=None) -> dict:
     await workflow_project_id(principal, workflow_id, permission=Permission.VIEW_PROJECT)
     task = await get_task_snapshot(principal, workflow_id)
+    kind = task.get('diagnostic_kind')
+    if kind in {'geometry', 'planning'}:
+        return {'kind': kind, 'task_status': task['status'], 'task_error_code': task.get('error_code'),
+                'message': task.get('error_message'),
+                'checks': [check for check in (task.get('agent') or {}).get('validations', [])
+                           if check['outcome']=='failed' and check['gate']=='geometry']}
     async with tenant_transaction(principal.tenant_id, principal.principal_id) as conn:
         event = (await conn.execute(text('''SELECT payload FROM task_events
             WHERE tenant_id=:tenant AND workflow_run_id=:workflow

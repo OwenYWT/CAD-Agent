@@ -10,6 +10,7 @@ from app.agent.conversation import ConversationContext
 from app.agent.design_brief import ensure_design_brief, apply_manufacturing_profile_to_brief
 from app.agent.failure_taxonomy import FixPath, classify
 from app.agent.planner import Planner
+from app.domain.requirement_basis import blocking_design_question
 from app.agent.assembly_manifest import code_hash, enrich_assembly_parts
 from app.agent.run_steps import ensure_timeline_fields, make_step
 from app.agent.recovery_actions import build_recovery_actions
@@ -33,25 +34,13 @@ from app.validation.vision_validator import VisionValidator
 
 logger = logging.getLogger(__name__)
 
-_BLOCKING_CONFIRMATION_MARKERS = (
-    "必须确认",
-    "无法安全默认",
-    "无法继续",
-    "无法生成",
-    "必须先确认",
-)
-
-
 def requires_design_confirmation(brief: DesignBrief) -> bool:
     """Only block generation for explicitly blocking questions.
 
     Normal open_questions are design brief reminders and should not interrupt
     first-pass CAD generation. This keeps the agent usable for simple prompts.
     """
-    return any(
-        any(marker in question for marker in _BLOCKING_CONFIRMATION_MARKERS)
-        for question in brief.open_questions
-    )
+    return blocking_design_question(brief.open_questions) is not None
 
 
 class Orchestrator:

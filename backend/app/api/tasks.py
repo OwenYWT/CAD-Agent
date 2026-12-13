@@ -153,6 +153,8 @@ async def validation_evidence(
 
 class TaskRetryRequest(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=500)
+    question_id: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
+    answer: str = Field(default='', max_length=4000)
 
 
 @router.get("/{workflow_run_id}/diagnostic")
@@ -181,17 +183,21 @@ async def retry_failed_task(
     principal: PrincipalContext = Depends(get_durable_principal),
 ):
     from app.services.task_retry import retry_task
+    from app.services.cloud_documents import DocumentConflict
     from app.repositories.revisions import StaleBaseRevision
     from app.services.run_state import IdempotencyConflict
     from app.temporal_client import TemporalWorkerUnavailable
     try:
-        submission = await retry_task(principal, workflow_run_id, body.idempotency_key)
+        if body.question_id and not body.answer.strip():
+            raise _confirmation_http_error(422, 'answer_required', '请输入本次设计问题的回答')
+        submission = await retry_task(principal, workflow_run_id, body.idempotency_key,
+            question_id=body.question_id, answer=body.answer)
         current = await get_task_snapshot(principal, submission.workflow_run_id)
         return {"workflow_run_id": str(submission.workflow_run_id),
             "project_id": str(submission.project_id), "branch_id": str(submission.branch_id),
             "expected_base_revision_id": str(submission.expected_base_revision_id),
             "retry_of_workflow_run_id": str(workflow_run_id), "status": current["status"]}
-    except (StaleBaseRevision, IdempotencyConflict) as exc:
+    except (StaleBaseRevision, IdempotencyConflict, DocumentConflict) as exc:
         raise HTTPException(status_code=409, detail={"code":"retry_base_conflict",
             "message":"原任务的版本或重试标识已变化，请查看当前版本并重新确认修改范围。"}) from exc
     except TemporalWorkerUnavailable as exc:
@@ -221,6 +227,9 @@ async def confirm_task(
                 "任务当前不在等待确认状态",
             )
         question_id = (snapshot.get('confirmation') or {}).get('question_id')
+        plan_hash = (snapshot.get('confirmation') or {}).get('plan_hash')
+        if plan_hash != body.plan_hash:
+            raise _confirmation_http_error(409, 'confirmation_not_waiting', '方案已更新，请核对当前计划')
         if question_id != body.question_id:
             raise _confirmation_http_error(409, 'confirmation_not_waiting', '问题已更新，请查看当前任务')
         if question_id and body.accepted and not body.note.strip():
@@ -230,6 +239,7 @@ async def confirm_task(
             accepted=body.accepted,
             note=body.note,
             **({'question_id':question_id} if question_id else {}),
+            **({'plan_hash':plan_hash} if plan_hash else {}),
             workflow_kind=snapshot["kind"],
         )
         return {
