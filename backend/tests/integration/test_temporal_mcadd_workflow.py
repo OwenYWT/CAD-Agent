@@ -4199,9 +4199,9 @@ async def test_native_engineering_acceptance_gates_commit(required_diameter,exec
     requirements_provider=None
     if execution_path=='requirements_tool':
         from types import SimpleNamespace
-        from app.agent.planner import Planner
+        from tests.intake_semantics import RecordedContractPlanner
         requirements_provider=_RequirementsToolFixture(objective)
-        durable_planner.planner=Planner()
+        durable_planner.planner=RecordedContractPlanner()
         durable_planner.planner._client=SimpleNamespace(chat=SimpleNamespace(completions=requirements_provider))
     async with build_agent_v2_workflow_worker(client,backend=get_execution_backend(),
             durable_planner=durable_planner,durable_visual=_V2PassingVisualStub(),

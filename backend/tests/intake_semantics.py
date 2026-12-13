@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 from app.agent.durable_planner import DurableAgentPlanner
+from app.agent.planner import Planner
 from app.contracts.acceptance_v2 import AcceptanceContractV2
 from app.domain.requirement_basis import RequirementBasisV1
 from app.freecad.contracts import FreeCADOperationPlan
@@ -55,9 +56,22 @@ def intake_case(name):
     return objective, basis
 
 
+class RecordedContractPlanner(Planner):
+    """Replay the full v2 proposal with the source format used to record it."""
+
+    async def plan_new(self, messages, *, requirement_sources, **kwargs):
+        # The recorded tool included its checks. Keep all source quotes, units
+        # and scope, without adding the later compact-tool routing field.
+        sources = [{k: v for k, v in source.items() if k != 'acceptance_domain'}
+                   for source in requirement_sources]
+        return await super().plan_new(messages, requirement_sources=sources, **kwargs)
+
+
 class IntakeSemanticsRequirements(IncidentRequirements):
     def __init__(self, name, question=None, *, inspect_fillet=False):
-        super().__init__()
+        # Receipts and explicit, independently supplied measurement contracts
+        # exercise the full proposal. New solid requests use the current tool.
+        super().__init__(planner=RecordedContractPlanner() if name in {'fdm', 'context', 'annular'} else None)
         self.name = name
         self.provider = None
         self.question = question
@@ -75,6 +89,9 @@ class IntakeSemanticsRequirements(IncidentRequirements):
                 turns.insert(0, [call('lookup_standard_part', {'designation':'NEMA 17'})])
             self.planner._client = ProviderTurns(*turns)
             return await DurableAgentPlanner.requirements_generation(self, objective, **kwargs)
+        source = kwargs['requirement_sources'][0]
+        part_type = 'assembly' if self.name == 'motor_bracket' else 'custom' if self.name == 'draped_vase' else 'bracket'
+        proposal = None
         if self.name in {'fdm','context'}:
             saved = RECEIPTS[0 if self.name == 'fdm' else 1]
             proposal = deepcopy(saved['calls'][-1]['acceptance'])
@@ -88,15 +105,17 @@ class IntakeSemanticsRequirements(IncidentRequirements):
                 proposal['checks'].append({'check_id':kind,'kind':kind,'binding_ref':'objective',
                     'source_quote':quote,'description':kind,'comparison':{'op':'eq','value':value,'unit':unit},
                     'scope':{'axis':[0,0,1]}})
-        else:
+        elif source['execution_scope'] != 'cad_geometry' or source['acceptance_domain'] != 'solid':
             extracted = require_bound_sources(objective, requirement_sources=kwargs.get('requirement_sources'))
             proposal = AcceptanceContractV2.model_validate({'objective':objective, 'checks':[
                 {'check_id':r['requirement_id'],'binding_ref':r['requirement_id'], 'kind':r['kind'],
                  'source_kind':r['source_kind'], 'source_quote':r['source_quote'],'description':r['property'],
                  'comparison':r['comparison'], 'scope':r['scope']} for r in extracted['requirements']]}).model_dump(mode='json')
-        self.provider = ProviderTurns([call('submit_cad_plan', {'description':objective, 'part_type':'assembly' if self.name == 'motor_bracket' else 'custom' if self.name == 'draped_vase' else 'bracket',
-            'dimensions':{}, 'features':[], 'constraints':[], 'design_brief':{'intent_summary':objective,
-            'artifact_type':'custom', 'acceptance':proposal}})])
+        fields = {'description': objective, 'part_type': part_type, 'dimensions': {}, 'features': []}
+        if proposal is not None:
+            fields.update(constraints=[], design_brief={'intent_summary': objective,
+                'artifact_type': 'custom', 'acceptance': proposal})
+        self.provider = ProviderTurns([call('submit_cad_plan', fields)])
         self.planner._client = self.provider
         return await DurableAgentPlanner.requirements_generation(self, objective, **kwargs)
 
