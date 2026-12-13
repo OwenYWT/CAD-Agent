@@ -22,7 +22,7 @@ def wait_for_task(client, workflow, *, accept_confirmation=False):
     while True:
         snapshot = client.get(f'/api/tasks/{workflow}/snapshot').raise_for_status().json()
         if snapshot['status'] == 'waiting_confirmation' and accept_confirmation and not confirmed:
-            client.post(f'/api/tasks/{workflow}/confirmation', json={'accepted': True}).raise_for_status()
+            client.post(f'/api/tasks/{workflow}/confirmation', json={'accepted': True, 'plan_hash': snapshot['confirmation']['plan_hash']}).raise_for_status()
             confirmed = True
         if snapshot['status'] in {'succeeded', 'failed', 'cancelled', 'timed_out'}:
             return snapshot

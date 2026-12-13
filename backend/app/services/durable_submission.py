@@ -14,7 +14,7 @@ from sqlalchemy import text
 from app.db import tenant_transaction
 from app.domain.identity import PrincipalContext
 from app.domain.projects import Permission
-from app.domain.requirement_basis import RequirementBasisV1
+from app.domain.requirement_basis import RequirementBasisV1, generation_formats
 from app.models.schemas import GenerateResponse, ManufacturingProfile
 from app.execution.canonical import canonical_sha256
 from app.repositories.projects import principal_has_permission
@@ -524,6 +524,13 @@ async def submit_durable_workflow(
                 },
             )
         ).mappings().one_or_none()
+        # Re-delivery of a persisted key must use the original frozen formats.
+        if operation == "generate" and modeling_backend == "auto" and set(output_formats) == {"step", "stl"}:
+            resolved = generation_formats(output_formats, normalized_objective, clarifications or ())
+            if resolved == ("dxf",) and (existing is None or existing["request_payload"]["output_formats"] == ["dxf"]):
+                output_formats = list(resolved)
+                request_payload["output_formats"] = output_formats
+                payload_hash = canonical_sha256(request_payload)
         if operation == "generate" and (
             existing is None or existing["request_payload_hash"] != payload_hash
         ):

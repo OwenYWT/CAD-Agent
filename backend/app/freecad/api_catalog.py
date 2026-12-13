@@ -44,7 +44,8 @@ def query_capabilities(query: CapabilityQuery):
         entries=modules[0]['symbols']
         if query.symbol:
             entries=[e for e in entries if query.symbol.casefold() in e['name'].casefold()]
-    return {'freecad':catalog['freecad'],'environment':'gui' if catalog['gui'] else 'headless',
+    return {'category':query.category, 'offset':query.offset,
+        'freecad':catalog['freecad'],'environment':'gui' if catalog['gui'] else 'headless',
         'functional_coverage':catalog['functional_coverage'],'total':len(entries),
         'entries':entries[query.offset:query.offset+query.limit],
         'next_offset':query.offset+query.limit if query.offset+query.limit<len(entries) else None}

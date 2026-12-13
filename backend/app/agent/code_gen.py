@@ -118,7 +118,9 @@ class CodeGenerator:
 
         user_content = (
             f"需求描述: {plan.description}\n"
-            f"零件类型: 2D 轮廓\n"
+            f"原始目标: {conversation[-1]['content'] if conversation else plan.description}\n"
+            f"工程依据与后续补充（后续明确修订优先）: {plan.constraints}\n"
+            f"交付: 1 份 DXF，包含全部要求的视图\n"
             f"尺寸: {plan.dimensions}\n"
             f"特征: {plan.features}\n"
         )
@@ -223,13 +225,19 @@ class CodeGenerator:
     async def fix_error(
         self, code: str, error: dict, plan: CADPlan | None = None
     ) -> str:
-        system = ERROR_FIX_PROMPT.format(
-            error_table=render_prompt_table(),
-            code=code,
-            error_type=error.get("type", "Unknown"),
-            error_message=error.get("message", ""),
-            traceback=error.get("traceback", ""),
-        )
+        drawing = "import ezdxf" in code or "from ezdxf" in code
+        if drawing:
+            system = (EZDXF_CODEGEN_PROMPT.format(examples="") +
+                      f"\n按实际执行与几何诊断修复以下完整程序，保留无关构件和标注。\n{code}\n"
+                      f"{error.get('type')}: {error.get('message')}\n{error.get('traceback', '')}")
+        else:
+            system = ERROR_FIX_PROMPT.format(
+                error_table=render_prompt_table(),
+                code=code,
+                error_type=error.get("type", "Unknown"),
+                error_message=error.get("message", ""),
+                traceback=error.get("traceback", ""),
+            )
         if "solid_count_mismatch" in str(error.get("message", "")):
             system += (
                 "\n\n## Solid-count mismatch repair\n"
@@ -297,7 +305,7 @@ class CodeGenerator:
             error.get("type"), error.get("message", ""),
             error.get("traceback", ""), error.get("gate"),
         )
-        hint = f"\n\n具体修复建议: {fix_hint_for(fc)}"
+        hint = "" if drawing else f"\n\n具体修复建议: {fix_hint_for(fc)}"
 
         messages = [{"role": "user", "content": f"请修复上述代码错误。{hint}"}]
 

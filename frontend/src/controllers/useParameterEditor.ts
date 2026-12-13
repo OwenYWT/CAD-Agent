@@ -32,7 +32,7 @@ export function useParameterEditor({feature, document, onSubmitted, operations =
   const confirm = async (accepted:boolean) => {
     if (!confirmation || confirming) return;
     setConfirming(true); setError("");
-    try { await confirmDurableTask(confirmation.workflow_run_id, accepted, accepted ? '' : '用户拒绝当前参数执行计划'); }
+    try { await confirmDurableTask(confirmation.workflow_run_id, accepted, accepted ? '' : '用户拒绝当前参数执行计划', undefined, confirmation.plan_hash); }
     catch(e){ setError(e instanceof Error ? e.message : "执行计划确认失败"); }
     finally {setConfirming(false);}
   };

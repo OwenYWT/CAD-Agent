@@ -1,7 +1,6 @@
 """Cloud document authority layered on immutable revisions and existing RBAC.
 
-Kernel execution is serialized for each document, including Agent planning and
-validation. Reviewable candidates release the kernel slot; only the existing
+Kernel execution is serialized for each document, including validation. Reviewable candidates release the kernel slot; only the existing
 review/commit CAS advances the document. No implicit rebasing is performed.
 """
 from __future__ import annotations
@@ -32,6 +31,12 @@ async def _active_workspace_member(connection, tenant_id: UUID, principal_id: UU
         WHERE p.id=:principal AND p.tenant_id=:tenant AND p.status='active' AND t.status='active'"""),
         {"principal": principal_id, "tenant": tenant_id})
     return member is not None
+
+
+async def may_modify_document(connection, tenant_id: UUID, principal_id: UUID, project_id: UUID) -> bool:
+    return await _active_workspace_member(connection, tenant_id, principal_id) and await principal_has_permission(
+        connection, tenant_id=tenant_id, project_id=project_id, principal_id=principal_id,
+        permission=Permission.MODIFY_DESIGN)
 
 
 async def authorized_document(connection, context: PrincipalContext, document_id: UUID,
@@ -66,15 +71,8 @@ async def freeze_checkpoint_selection(connection, projection, selection, *, revi
                             objective=objective, native_catalog=catalog)
 
 
-async def enqueue_operation(connection, *, workflow_id: UUID, tenant_id: UUID,
-                            principal_id: UUID, payload: dict, idempotency_key: str,
-                            request_hash: str):
-    """Called in the WorkflowRun creation transaction, never for read-only checks."""
-    if not payload.get("branch_id") or not (
-        payload.get("operation") in {"generate", "modify"} or payload.get("primary") or payload.get("preparation")
-    ):
-        return
-    document_id = UUID(payload["branch_id"])
+async def document_for_operation(connection, payload):
+    document_id = UUID(payload['branch_id'])
     doc = (await connection.execute(text(
         "SELECT * FROM cloud_documents WHERE id=:id FOR UPDATE"
     ), {"id": document_id})).mappings().one()
@@ -83,6 +81,19 @@ async def enqueue_operation(connection, *, workflow_id: UUID, tenant_id: UUID,
         expected is not None and int(expected) != doc["state_version"]
     ):
         raise DocumentConflict("文档已更新，请读取当前版本后重新提交")
+    return doc
+
+
+async def enqueue_operation(connection, *, workflow_id: UUID, tenant_id: UUID,
+                            principal_id: UUID, payload: dict, idempotency_key: str,
+                            request_hash: str):
+    """Freeze queue arguments under the document lock when a write becomes eligible."""
+    if not payload.get("branch_id") or not (
+        payload.get("operation") in {"generate", "modify"} or payload.get("primary") or payload.get("preparation")
+    ):
+        return
+    document_id = UUID(payload["branch_id"])
+    doc = await document_for_operation(connection, payload)
     frozen_arguments = {**payload, "_feature_annotations": await annotation_context(connection, document_id)}
     selection = (payload.get("operation_context") or {}).get("selection_context")
     if selection is not None:
@@ -117,8 +128,33 @@ async def enqueue_operation(connection, *, workflow_id: UUID, tenant_id: UUID,
             {"token":UUID(str(lease_token)),"doc":document_id,"principal":principal_id})
 
 
-async def acquire_operation(tenant_id: UUID, principal_id: UUID, workflow_id: UUID) -> dict:
+async def acquire_operation(tenant_id: UUID, principal_id: UUID, workflow_id: UUID,
+                            *, ready_version: int | None = None) -> dict:
     async with tenant_transaction(tenant_id, principal_id) as conn:
+        if ready_version is not None:
+            # Lock the run before checking for a lost activity receipt or a concurrent terminal transition.
+            run = (await conn.execute(text("""SELECT project_id,request_payload,request_payload_hash,idempotency_key,
+                status,cancellation_requested_at FROM workflow_runs WHERE id=:id AND tenant_id=:tenant
+                AND requested_by_principal_id=:actor AND kind='mcad.agent.v2.generate' FOR UPDATE"""),
+                {'id': workflow_id, 'tenant': tenant_id, 'actor': principal_id})).mappings().one()
+            if run['cancellation_requested_at'] or run['status'] in {'failed','timed_out','cancelled','succeeded'}:
+                return {'status':'rejected', 'error_code':'document_operation_terminal'}
+            if not await conn.scalar(text('SELECT 1 FROM cad_operations WHERE id=:id'), {'id': workflow_id}):
+                from app.services.feature_leases import FeatureLeaseConflict
+                if not await may_modify_document(conn, tenant_id, principal_id, run['project_id']):
+                    return {'status':'rejected', 'error_code':'permission_denied'}
+                version = run['request_payload'].get('expected_state_version')
+                if version is not None and ready_version != version:
+                    return {'status':'rejected', 'error_code':'document_state_stale'}
+                try:
+                    await enqueue_operation(conn, workflow_id=workflow_id, tenant_id=tenant_id,
+                        principal_id=principal_id, idempotency_key=run['idempotency_key'],
+                        request_hash=run['request_payload_hash'],
+                        payload={**run['request_payload'], 'expected_state_version': ready_version})
+                except DocumentConflict:
+                    return {'status':'rejected', 'error_code':'document_state_stale'}
+                except FeatureLeaseConflict as exc:
+                    return {'status':'rejected', 'error_code':exc.code}
         op = (await conn.execute(text("SELECT * FROM cad_operations WHERE id=:id"), {"id": workflow_id})).mappings().one()
         doc = (await conn.execute(text("SELECT * FROM cloud_documents WHERE id=:id FOR UPDATE"),
                                   {"id": op["document_id"]})).mappings().one()
@@ -133,8 +169,7 @@ async def acquire_operation(tenant_id: UUID, principal_id: UUID, workflow_id: UU
         current = await conn.scalar(text("SELECT status FROM cad_operations WHERE id=:id"), {"id": workflow_id})
         if current not in {"queued", "running"}:
             return {"status": current, "error_code": "document_operation_terminal"}
-        if not await _active_workspace_member(conn, tenant_id, principal_id) or not await principal_has_permission(conn, tenant_id=tenant_id, project_id=doc["project_id"],
-                principal_id=principal_id, permission=Permission.MODIFY_DESIGN):
+        if not await may_modify_document(conn, tenant_id, principal_id, doc['project_id']):
             await conn.execute(text("UPDATE cad_operations SET status='rejected', error_code='permission_denied', finished_at=CURRENT_TIMESTAMP WHERE id=:id"), {"id": workflow_id})
             return {"status": "rejected", "error_code": "permission_denied"}
         if current == "running":
@@ -149,7 +184,7 @@ async def acquire_operation(tenant_id: UUID, principal_id: UUID, workflow_id: UU
         return {"status": "acquired"}
 
 
-async def finish_operation(tenant_id: UUID, principal_id: UUID, workflow_id: UUID):
+async def finish_operation(tenant_id: UUID, principal_id: UUID, workflow_id: UUID, *, allow_unqueued=False):
     async with tenant_transaction(tenant_id, principal_id) as conn:
         await conn.execute(text("""
             UPDATE cad_operations o SET status=CASE WHEN w.status='succeeded' THEN 'reviewable'
@@ -160,6 +195,8 @@ async def finish_operation(tenant_id: UUID, principal_id: UUID, workflow_id: UUI
         """), {"id": workflow_id})
         status = await conn.scalar(text("SELECT status FROM cad_operations WHERE id=:id"), {"id": workflow_id})
         if status is None:
+            if allow_unqueued:
+                return {"status": "unqueued"}
             raise KeyError(workflow_id)
     return {"status": status}
 

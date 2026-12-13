@@ -24,7 +24,7 @@ from app.workflows.work_accounting import WorkAccounting, WorkBudgetPolicy
 from app.geometry_ir.planner import build_geometry_plan, summarize_geometry_plan
 from app.topology.step_resolver import resolve_step_topology
 from app.validation.durable_geometry import DurableGeometryReport
-from app.validation.gate_policy import gate_blocks
+from app.validation.gate_policy import gate_blocks, geometry_preview_allowed
 from app.validation.feature_evidence import (
     build_feature_evidence,
     build_feature_repair_context,
@@ -114,6 +114,7 @@ class McadAgentWorkflowV2:
     def __init__(self) -> None:
         self._confirmation: dict[str, Any] | None = None
         self._question_id: str | None = None
+        self._plan_hash: str | None = None
         self._cancel_reason: str | None = None
         self._phase = "pending"
         self._plan: dict[str, Any] | None = None
@@ -122,6 +123,7 @@ class McadAgentWorkflowV2:
         self._preserve_advisory_visual = False
         self._program_visual_repair = False
         self._scoped_geometry_targets = False
+        self._geometry_preview = False
         self._advisory_dfm_recovery_v1 = False
         self._provider_streaming_v1 = False
         self._model_jobs_v1 = False
@@ -149,6 +151,8 @@ class McadAgentWorkflowV2:
 
     @workflow.signal(name="confirmation")
     async def confirmation(self, decision: dict[str, Any]) -> None:
+        if decision.get('plan_hash') and decision['plan_hash'] != self._plan_hash:
+            return
         if decision.get('question_id') != self._question_id:
             return
         if self._question_id and decision.get('accepted') and not str(decision.get('note') or '').strip():
@@ -818,7 +822,8 @@ class McadAgentWorkflowV2:
                     if row['check_id'] in required and row.get('details', {}).get('error_code') == 'acceptance_scope_invalid']
                 measurement_errors = [row for row in (geometry['report'].get('acceptance') or {}).get('evidence', [])
                     if row['check_id'] in required and row.get('details', {}).get('error_code') == 'acceptance_measurement_failed']
-            if geometry["outcome"] == "passed" and not selection_errors and not measurement_errors:
+            preview = self._geometry_preview and geometry_preview_allowed(geometry['report'])
+            if preview or (geometry["outcome"] == "passed" and not selection_errors and not measurement_errors):
                 return {
                     **modeled,
                     "generated": generated,
@@ -1370,7 +1375,9 @@ class McadAgentWorkflowV2:
     @workflow.run
     async def run(self, request: dict[str, Any]) -> dict[str, Any]:
         try:
-            if request.get("document_queue"):
+            # The dispatch marker is immutable. Released histories keep the original command order.
+            deferred = request.get('deferred_document_queue') and workflow.patched('agent-v2-ready-queue-v1')
+            if request.get("document_queue") and not deferred:
                 await wait_for_document(self, request)
             backend_policy_v1 = workflow.patched(
                 "agent-v2-backend-policy-v1"
@@ -1400,6 +1407,7 @@ class McadAgentWorkflowV2:
             self._preserve_advisory_visual = workflow.patched('agent-v2-preserve-advisory-visual-v1')
             self._program_visual_repair = workflow.patched('agent-v2-program-visual-repair-v1')
             self._scoped_geometry_targets = workflow.patched('agent-v2-scoped-geometry-targets-v1')
+            self._geometry_preview = workflow.patched('agent-v2-unverified-geometry-preview-v1')
             self._phase = "requirements"
             requirements_input = (
                 {**request, "engineering_acceptance_v1": True,
@@ -1417,6 +1425,10 @@ class McadAgentWorkflowV2:
                 if self._cancel_reason is not None:
                     return await self._record_cancel(request)
                 if 'question_id' not in requirements:
+                    if 'confirmed_output_formats' in requirements:
+                        request = {**request, 'output_formats':requirements['confirmed_output_formats']}
+                    if 'drawing_checks' in requirements:
+                        request = {**request, 'drawing_checks':requirements['drawing_checks']}
                     if 'confirmed_manufacturing_profile' in requirements:
                         request = {**request, 'manufacturing_profile': requirements['confirmed_manufacturing_profile']}
                     break
@@ -1467,6 +1479,7 @@ class McadAgentWorkflowV2:
                 suffix="plan",
             )
             self._plan = dict(planned["plan"])
+            self._plan_hash = planned.get('plan_hash')
             if solid_count_policy_v2:
                 self._solid_count_policy = planned['solid_count_policy']
             if repair_accounting_v2:
@@ -1478,6 +1491,8 @@ class McadAgentWorkflowV2:
                 if terminal is not None:
                     return terminal
 
+            if deferred:
+                await wait_for_document(self, request)
             self._phase = "allocating_candidate"
             candidate = await self._activity(
                 "agent_v2.allocate_candidate",

@@ -391,7 +391,7 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
             objective = text
             if data.get("capability", "auto") == "dxf":
                 objective = (
-                    "只生成 1:1 的二维 DXF 图纸，不生成三维模型。"
+                    "生成二维 DXF，模型空间采用毫米原尺寸，出图比例按用户要求。"
                     "请将下述需求规划为 profile_2d，并输出 DXF：\n"
                     + text
                 )

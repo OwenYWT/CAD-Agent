@@ -499,6 +499,8 @@ export interface StructuredExecutionError {
 }
 
 export interface DurableTaskSnapshot {
+  diagnostic_kind?: "constraint" | "planning" | "geometry";
+  recovery_question?: {question_id:string; question:string; part_references?:DesignBrief["part_references"]};
   id: string;
   project_id: string;
   kind: string;

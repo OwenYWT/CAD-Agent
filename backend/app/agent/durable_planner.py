@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 from uuid import UUID
 
@@ -17,9 +18,8 @@ from app.agent.durable_plan import (
     ValidationGatePolicy,
 )
 from app.agent.multi_step import BuildPhase, BuildPlan, BuildStep, PlanDecomposer
-from app.agent.orchestrator import requires_design_confirmation
 from app.agent.planner import Planner
-from app.agent.solid_design import has_2d_output_intent
+from app.domain.requirement_basis import blocking_design_question, has_2d_output_intent, requested_features
 from app.models.schemas import CADPlan, DesignBrief, DesignQuestion, ModificationPlan, ManufacturingProfile
 from app.validation.requirement_binding import extract_requirements
 
@@ -170,7 +170,7 @@ def _normalize_generation_requirements(
         return plan
     if not set(output_formats) & {"step", "stl"}:
         return plan
-    if has_2d_output_intent(objective):
+    if set(output_formats) == {'step','stl'} and has_2d_output_intent(source_objective or objective):
         return plan
     dimensions = plan.dimensions
     if not {"length", "width", "height"}.issubset(dimensions):
@@ -191,6 +191,69 @@ def _normalize_generation_requirements(
         objective,
         source_objective=source_objective,
     )
+
+
+
+def _drawing_dimensions(plan: CADPlan, objective: str) -> DesignQuestion | None:
+    """Freeze drawing extents in model mm. Named views share one DXF, with independent axes."""
+    objective = requested_features(objective)
+    dims = plan.dimensions
+
+    def value(*names):
+        return next((dims[key] for name in names for key in (name, name + '_mm') if dims.get(key, 0) > 0), None)
+
+    if '三视图' in objective or all(view in objective for view in ('俯视图', '正视图', '侧视图')):
+        x, y, z = (value(name, name + '_mm', 'overall_' + name + '_mm', 'overall_' + name)
+                   for name in ('length', 'width', 'height'))
+        if not all((x, y, z)):
+            return DesignQuestion(question='请补充三视图共用的长、宽、高及单位。')
+        spans = {}
+        for key, mm in dims.items():
+            match = re.fullmatch(r'(.*?)(?:left|right|compartment_\d+)_length(?:_mm)?', key)
+            if match:
+                spans.setdefault(match[1], []).append(mm)
+        for prefix, clearances in spans.items():
+            if len(clearances) < 2:
+                continue
+            divider = value(prefix+'divider_thickness', 'divider_thickness', 'partition_thickness') or 0
+            wall = value('wall_thickness','wall_thickness_mm') or 0
+            required = sum(clearances) + (len(clearances)-1)*divider + 2*wall
+            if required > x + 1e-6:
+                return DesignQuestion(question=(
+                    f'分区净长、隔板和侧壁合计 {required:g} mm，超过外长 {x:g} mm。'
+                    '请明确保留外形还是净空，并说明侧壁、隔板及其他分区如何占位。'))
+        dims.update(front_x=x, front_y=z, top_x=x, top_y=y, side_x=y, side_y=z)
+    else:
+        groups = re.findall(r'((?:[一二三四五六七八九\d]+层?\s*[、和与及,，]\s*)*[一二三四五六七八九\d]+)层平面图', objective)
+        floors = [level for group in groups for level in re.findall(r'[一二三四五六七八九\d]+',group)]
+        views = ['site'] if '总平面图' in objective else []
+        for label in floors:
+            if label in '一二三四五六七八九':
+                label = str('一二三四五六七八九'.index(label) + 1)
+            views.append('floor_' + label)
+        if len(set(views)) > 1:
+            for name in dict.fromkeys(views):
+                for axis, alias in (('x', 'width'), ('y', 'depth')):
+                    mm = value(f'{name}_{axis}', f'{name}_{alias}', f'{name}_{alias}_mm')
+                    if mm is None:
+                        return DesignQuestion(question=f'请明确 {name} 的面宽和进深，或说明可采用哪些概念尺寸。')
+                    dims[f'{name}_{axis}'] = mm
+        else:
+            x = value('envelope_width_mm', 'overall_width_mm', 'overall_width', 'envelope_width')
+            y = value('envelope_depth_mm', 'overall_depth_mm', 'overall_depth', 'envelope_depth')
+            if x or y or '平面图' in objective or '户型图' in objective:
+                x = x or value('x', 'length', 'length_mm', 'width')
+                y = y or value('y', 'depth', 'depth_mm') or (value('width') if value('length','length_mm') else None)
+                if not x or not y:
+                    return DesignQuestion(question='请补充平面图的面宽和进深及单位，或说明可采用哪些概念尺寸。')
+                dims.update(x=x, y=y)
+    scales = re.findall(r'(?<!\d)1\s*[:：∶]\s*(\d+(?:\.\d+)?)', objective)
+    if scales:
+        dims['scale_denominator'] = float(scales[-1])
+    units = re.findall(r'单位[为是用：: ]*(毫米|厘米|米|mm\b|cm\b|m\b)', objective)
+    if units:
+        dims['dimension_unit_mm'] = {'毫米':1,'mm':1,'厘米':10,'cm':10,'米':1000,'m':1000}[units[-1]]
+    return None
 
 
 class DurableAgentPlanner:
@@ -221,25 +284,9 @@ class DurableAgentPlanner:
 
     @staticmethod
     def _confirmation(brief: DesignBrief) -> tuple[ConfirmationPolicy, str | None]:
-        if not requires_design_confirmation(brief):
+        question = blocking_design_question(brief.open_questions)
+        if not question:
             return ConfirmationPolicy.NONE, None
-        question = next(
-            (
-                item
-                for item in brief.open_questions
-                if any(
-                    marker in item
-                    for marker in (
-                        "必须确认",
-                        "无法安全默认",
-                        "无法继续",
-                        "无法生成",
-                        "必须先确认",
-                    )
-                )
-            ),
-            brief.open_questions[0] if brief.open_questions else "必须先确认需求",
-        )
         return ConfirmationPolicy.REQUIRED, question
 
     @staticmethod
@@ -323,6 +370,13 @@ class DurableAgentPlanner:
             objective,
             source_objective=source_objective,
         )
+        if normalized.part_type == 'profile_2d':
+            supplements = [row['text'] for row in requirement_sources or () if row['source_kind']=='confirmed']
+            if supplements:
+                normalized.constraints = [*normalized.constraints, *supplements]
+            question = _drawing_dimensions(normalized, '\n'.join([source_objective or objective, *supplements]))
+            if question:
+                return question
         if profile is not None:
             normalized.manufacturing_profile = profile
             apply_manufacturing_profile_to_brief(ensure_design_brief(normalized), profile)

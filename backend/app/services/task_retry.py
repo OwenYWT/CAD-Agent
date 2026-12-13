@@ -48,7 +48,8 @@ def retry_input(snapshot: dict, events=()) -> dict:
     )
 
 
-async def retry_task(principal, workflow_run_id: UUID, idempotency_key: str):
+async def retry_task(principal, workflow_run_id: UUID, idempotency_key: str, *,
+                     question_id: str | None = None, answer: str = ''):
     await workflow_project_id(principal, workflow_run_id, permission=Permission.MODIFY_DESIGN)
     snapshot = await get_task_snapshot(principal, workflow_run_id)
     async with tenant_transaction(principal.tenant_id, principal.principal_id) as conn:
@@ -59,6 +60,27 @@ async def retry_task(principal, workflow_run_id: UUID, idempotency_key: str):
             ORDER BY sequence
         """), {'tenant': principal.tenant_id, 'workflow': workflow_run_id})
         args = retry_input(snapshot, events)
+        if args['expected_state_version'] is None:
+            args['expected_state_version'] = await conn.scalar(text("""
+                SELECT COALESCE((SELECT (payload->>'expected_state_version')::bigint
+                    FROM workflow_dispatches WHERE workflow_id=:workflow),
+                    (SELECT base_state_version FROM cad_operations WHERE id=:workflow))
+            """), {'workflow': workflow_run_id})
+    pending = snapshot.get('recovery_question')
+    if question_id != (pending or {}).get('question_id'):
+        from app.services.run_state import IdempotencyConflict
+        raise IdempotencyConflict('请核对原任务的补充问题')
+    if pending:
+        if not answer.strip():
+            raise ValueError('请输入原任务所缺的设计信息')
+        args.setdefault('clarifications', []).append({
+            'question':pending['question'], 'answer':answer.strip(),
+            'source_workflow_run_id':str(workflow_run_id), 'question_id':question_id,
+            **({'part_references':pending['part_references']} if pending.get('part_references') else {})})
+        # One immutable continuation per terminal question, even across reconnects.
+        idempotency_key = f'answer:{workflow_run_id}:{question_id}'
+    elif answer.strip():
+        raise ValueError('此任务没有待回答的问题')
     # submit_durable_workflow rechecks permission, immutable input and the exact
     # base generation. An old task must never silently retarget a newer Head.
     return await submit_durable_workflow(principal, idempotency_key=idempotency_key, **args)

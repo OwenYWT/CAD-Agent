@@ -232,7 +232,158 @@ def _validate_stl(path: Path, *, role: str, expected_components: int | None = No
     return result
 
 
-def _validate_dxf(path: Path, *, role: str) -> dict[str, Any]:
+def _drawing_views(entities, expected, result):
+    """Measure each required view from its own model-space geometry and rendered dimensions."""
+    from ezdxf import bbox
+    names = [k[:-2] for k in expected if k.endswith('_x') and (
+        k in {'front_x','side_x','top_x','site_x'} or k.startswith('floor_'))]
+    issues = result["issues"]
+    boxes, seen, measurements = {}, set(), []
+    for name in names:
+        layer = name.upper()
+        geometry = [e for e in entities if e.dxf.layer.upper() == layer]
+        box = bbox.extents(geometry, fast=False)
+        if not box.has_data or min(box.size.x,box.size.y) <= 0:
+            issues.append(f"view_missing:{layer}")
+            continue
+        if any(min(b.extmax.x,box.extmax.x) > max(b.extmin.x,box.extmin.x) and
+               min(b.extmax.y,box.extmax.y) > max(b.extmin.y,box.extmin.y) for b in boxes.values()):
+            issues.append(f"views_overlap:{layer}")
+        boxes[name] = box
+        size = (float(box.size.x),float(box.size.y))
+        result.setdefault("view_dimensions_mm", {})[layer] = size
+        if any(abs(size[i] - expected[name+'_'+axis]) > 0.01 for i,axis in enumerate('xy')):
+            issues.append(f"view_dimension_mismatch:{layer}:{size}")
+        signature = tuple(sorted((e.dxftype(), *(round(v,4) for v in
+            (b.extmin.x-box.extmin.x,b.extmin.y-box.extmin.y,b.extmax.x-box.extmin.x,b.extmax.y-box.extmin.y)))
+            for e in geometry if (b:=bbox.extents([e])).has_data))
+        if name.startswith('floor_') and signature in seen:
+            issues.append(f"duplicate_floor_geometry:{layer}")
+        seen.add(signature)
+        # Only measure spans whose extension lines land on actual geometry.
+        coordinates = [set(), set()]
+        for entity in geometry:
+            if entity.dxftype() == 'LINE':
+                points = [entity.dxf.start, entity.dxf.end]
+            elif entity.dxftype() == 'LWPOLYLINE':
+                points = entity.vertices_in_wcs()
+            else:
+                continue
+            for point in points:
+                for i in (0,1):
+                    coordinates[i].add(round(point[i], 3))
+        annotated = set()
+        for dim in entities:
+            if dim.dxftype()!='DIMENSION' or dim.dxf.layer.upper() != layer+'_DIMENSIONS':
+                continue
+            if dim.dimtype not in (0,1) or not dim.get_geometry_block() or dim.dxf.text not in ('','<>'):
+                continue
+            a, b = dim.dxf.defpoint2, dim.dxf.defpoint3
+            if not all(box.extmin.x-.01<=p.x<=box.extmax.x+.01 and box.extmin.y-.01<=p.y<=box.extmax.y+.01
+                       for p in (a,b)):
+                continue
+            measured = abs(dim.get_measurement())
+            for i in (0,1):
+                if abs(abs(a[i]-b[i])-measured) > .01 or not all(
+                        round(pt[i],3) in coordinates[i] for pt in (a,b)):
+                    continue
+                if abs(measured-size[i]) < .01:
+                    annotated.add(i)
+                elif measured > 0:
+                    measurements.append(measured)
+        if len(annotated) != 2:
+            issues.append(f"view_dimensions_missing:{layer}")
+    if 'front' in boxes:
+        for name,axis in (('top',0),('side',1)):
+            if name in boxes and abs(boxes['front'].center[axis]-boxes[name].center[axis]) > .01:
+                issues.append(f"projection_misaligned:{name}")
+        for key,value in expected.items():
+            if (key.removesuffix('_mm').endswith(('divider_thickness','partition_thickness','left_length','right_length','cell_width'))
+                    or key.startswith('compartment_')) and not any(abs(value-v)<.01 for v in measurements):
+                issues.append(f"partition_dimension_missing:{key}={value:g}mm")
+
+
+def _check_openings(entities, walls, box, expected, issues):
+    """A thick wall endpoint may be offset from the hinge by half its stroke width."""
+    from ezdxf import bbox
+    thickness = expected.get('wall_thickness_mm') or expected.get('wall_thickness')
+    segments = [e for e in walls if e.dxftype()=='LWPOLYLINE']
+    widths = [e.dxf.get('const_width',0) for e in segments]
+    if thickness and not any(abs(w-thickness) < .01 for w in widths):
+        closed = [bbox.extents([e]) for e in segments if e.closed]
+        if not any(abs(min(b.size.x,b.size.y)-thickness) < .01 for b in closed if b.has_data):
+            issues.append(f"wall_thickness_unverified:{thickness:g}mm")
+    ends = [point for e in segments if not e.closed and len(e) for point in (e[0],e[-1])]
+    ends += [pt for e in walls if e.dxftype() == 'LINE' for pt in (e.dxf.start,e.dxf.end)]
+    for entity in entities:
+        layer = entity.dxf.layer.upper()
+        if layer not in ('HOLES','DOORS','WINDOWS','门','窗','门窗'):
+            continue
+        bound = bbox.extents([entity])
+        if not bound.has_data:
+            continue
+        overflow = max(0, box.extmin.x-bound.extmin.x, bound.extmax.x-box.extmax.x,
+                       box.extmin.y-bound.extmin.y, bound.extmax.y-box.extmax.y)
+        if entity.dxftype() != 'ARC':
+            if overflow > .01:
+                issues.append(f"outside_wall:{layer} {entity.dxftype()} {entity.dxf.handle} overflow={overflow:g}mm")
+            continue
+        arc = entity.dxf
+        sweep = (arc.end_angle-arc.start_angle) % 360
+        def near_jamb(pt):
+            return any(math.hypot(x-pt.x,y-pt.y) <= (thickness or 0)*.5+.01 for x,y,*_ in ends)
+        misaligned = not near_jamb(arc.center) or (
+            not any(near_jamb(pt) for pt in (entity.start_point,entity.end_point)))
+        if sweep > 180 or sweep <= 0 or misaligned or overflow > .01:
+            issues.append(f"door_swing:{layer} ARC {arc.handle} center=({arc.center.x:g},{arc.center.y:g}) "
+                          f"radius={arc.radius:g}mm sweep={sweep:g}deg overflow={overflow:g}mm "
+                          f"wall=({box.extmin.x:g},{box.extmin.y:g})..({box.extmax.x:g},{box.extmax.y:g}) "
+                          f"jamb_mismatch={bool(misaligned)}")
+
+
+def _check_floor_annotations(entities, box, expected, required, issues):
+    """Verify actual symbols and dimension spans. Text alone is not dimensional evidence."""
+    import re
+    labels = [(e.plain_text().strip(), e.dxf.insert) for e in entities if e.dxftype() in ('TEXT','MTEXT')]
+    if 'room_labels' in required and not any(
+            box.inside((pos.x,pos.y,0)) and re.search(r'[^\W\d_]{2,}', label) and '平面图' not in label
+            for label,pos in labels):
+        issues.append('room_labels_missing')
+    openings = [e for e in entities if e.dxf.layer.upper() in ('HOLES','DOORS','WINDOWS','门','窗','门窗')]
+    if 'door' in required and not any(e.dxftype() == 'ARC' and
+            abs(e.dxf.radius-expected.get('door_width_mm',expected.get('door_width',e.dxf.radius))) < .01 for e in openings):
+        issues.append('door_swing_missing_or_wrong_width')
+    if 'window' in required:
+        depth = expected.get('wall_thickness_mm') or expected.get('wall_thickness')
+        def window_line(e):
+            if e.dxftype() != 'LINE':
+                return False
+            a,b = e.dxf.start,e.dxf.end
+            width = expected.get('window_width_mm',expected.get('window_width'))
+            if width and abs(a.distance(b)-width) > .01:
+                return False
+            return any(abs(a[i]-b[i]) < .01 and (
+                min(abs(a[i]-box.extmin[i]),abs(a[i]-box.extmax[i])) <= (depth or .01)) for i in (0,1))
+        if not any(window_line(e) for e in openings):
+            issues.append('window_missing_or_wrong_width')
+    if 'dimensions' not in required:
+        return
+    for i in (0,1):
+        def spans(a,b):
+            low,high = sorted((a[i],b[i]))
+            return abs(low-box.extmin[i]) < .01 and abs(high-box.extmax[i]) < .01
+        rendered = any(e.dxftype() == 'DIMENSION' and e.dimtype in (0,1) and e.get_geometry_block()
+                       and e.dxf.text in ('','<>') and spans(e.dxf.defpoint2,e.dxf.defpoint3)
+                       and abs(abs(e.get_measurement())-box.size[i]) < .01 for e in entities)
+        drafted = any(e.dxftype() == 'LINE' and e.dxf.layer.upper() in ('DIMENSIONS','标注')
+                      and spans(e.dxf.start,e.dxf.end) for e in entities) and any(
+            re.fullmatch(r'\d+(?:\.\d+)?', t) and abs(float(t)*expected.get('dimension_unit_mm',1)-box.size[i]) < .01
+            for t,_ in labels)
+        if not rendered and not drafted:
+            issues.append(f"overall_dimension_missing:{'xy'[i]}={box.size[i]:g}mm")
+
+
+def _validate_dxf(path: Path, *, role: str, expected: dict[str,float], required=()) -> dict[str, Any]:
     import ezdxf
     from ezdxf import bbox
 
@@ -242,33 +393,52 @@ def _validate_dxf(path: Path, *, role: str) -> dict[str, Any]:
         result["issues"].append(f"dxf_units_not_millimetres:{document.units}")
         return result
     entities = tuple(document.modelspace())
-    extents = bbox.extents(entities, fast=False)
-    if not extents.has_data:
+    sheet = bbox.extents(entities, fast=False)
+    if not sheet.has_data:
         result["issues"].append("empty_profile")
         return result
-    size = extents.size
-    dimensions = (float(size.x), float(size.y))
-    result.update(
-        {
-            "valid": bool(entities and min(dimensions) > 0),
-            "face_count": len(entities),
-            "bounds_mm": _bounds(
-                (
-                    extents.extmin.x,
-                    extents.extmax.x,
-                    extents.extmin.y,
-                    extents.extmax.y,
-                    0,
-                    0,
-                )
-            ),
-            "dimensions_mm": dimensions,
-        }
-    )
-    if not entities:
+    result["drawing_dimensions_mm"] = (float(sheet.size.x),float(sheet.size.y))
+    geometry = [e for e in entities if e.dxftype() not in ('TEXT','MTEXT','DIMENSION','LEADER','MULTILEADER')
+                and e.dxf.layer.upper() not in ('DIMENSIONS','ANNOTATIONS','标注')]
+    walls = [e for e in geometry if e.dxf.layer.upper() in ('OUTLINE','WALL','WALLS','墙体')]
+    building = bool(walls and (required or any(k in expected for k in ('wall_thickness','wall_thickness_mm','envelope_depth_mm',
+        'overall_depth','overall_depth_mm')) or any(e.dxf.layer.upper() in ('WALLS','WALL','墙体') for e in walls)))
+    box = bbox.extents(walls if building else geometry, fast=False)
+    if not box.has_data:
         result["issues"].append("empty_profile")
+        return result
+    if not building and not any(k in ('front_x','site_x') or k.startswith('floor_') and k.endswith('_x')
+                                for k in expected) and ('wall_thickness_mm' in expected or
+            'wall_thickness' in expected and 'x' in expected):
+        result['issues'].append("wall_geometry_missing")
+    if required:
+        _check_floor_annotations(entities,box,expected,required,result['issues'])
+    if building:
+        _check_openings(geometry,walls,box,expected,result['issues'])
+    _drawing_views(geometry+list(document.modelspace().query('DIMENSION')),expected,result)
+    denominator = expected.get('scale_denominator',1)
+    if denominator != 1:
+        def covers(v):
+            vp = v.dxf
+            return (vp.get('id',1)>1 and vp.get('view_height',0)>0 and vp.get('status',1)>0 and
+                    abs(vp.height*denominator-vp.view_height)<.01 and all(
+                        abs(p[i]-vp.view_center_point[i]) <= span*denominator/2+.01
+                        for p in (box.extmin,box.extmax) for i,span in enumerate((vp.width,vp.height))))
+        if not any(covers(v) for layout in document.layouts if not layout.is_modelspace for v in layout.query('VIEWPORT')):
+            result['issues'].append(f"plot_scale_missing:1:{denominator:g}")
+    dims = list(document.modelspace().query('DIMENSION'))
+    if ('dimension_unit_mm' in expected and not dims) or any(
+            abs(d.override().get('dimlfac',1)*expected.get('dimension_unit_mm',1)-1)>.0001 for d in dims):
+        result['issues'].append('dimension_unit_mismatch')
+    dimensions = (float(box.size.x),float(box.size.y))
+    if not result.get('view_dimensions_mm'):
+        for axis,actual in zip('xy',dimensions):
+            if axis in expected and abs(actual-expected[axis]) > .01:
+                result['issues'].append(f"axis_mismatch:{axis}={actual:g}mm expected={expected[axis]:g}mm")
     if min(dimensions) <= 0:
         result["issues"].append("degenerate_bounds")
+    result.update(valid=not result['issues'], face_count=len(geometry), dimensions_mm=dimensions,
+                  bounds_mm=_bounds((box.extmin.x,box.extmax.x,box.extmin.y,box.extmax.y,0,0)))
     return result
 
 
@@ -333,10 +503,19 @@ def validate_geometry_files(
             if ((measurement_context or {}).get('modeling_backend') == 'freecad'
                     and is_body_lid_stl(artifact_format, expected_solid_count, acceptance)):
                 report = _validate_stl(path, role=role, expected_components=expected_solid_count)
+            elif artifact_format == 'dxf':
+                report = _validate_dxf(path, role=role, expected=expected,
+                                       required=(measurement_context or {}).get('drawing_checks', ()))
             else:
                 report = supported[artifact_format](path, role=role)
-            error = _dimension_error(tuple(report['dimensions_mm']), expected,
-                world_axes=(acceptance or {}).get('schema_version') == 'engineering-acceptance.v2')
+            if artifact_format == 'dxf' and report.get('view_dimensions_mm'):
+                error = None  # Each view has its own target, not the enclosing drawing sheet.
+            elif artifact_format == 'dxf' and ('x' in expected or 'y' in expected):
+                error = _dimension_error(tuple(report['dimensions_mm']),
+                    {axis: expected.get(axis,0) for axis in 'xy'}, world_axes=True)
+            else:
+                error = _dimension_error(tuple(report['dimensions_mm']), expected,
+                    world_axes=(acceptance or {}).get('schema_version') == 'engineering-acceptance.v2')
             report["max_dimension_error"] = error
             if error is not None and error > dimension_tolerance:
                 report["valid"] = False
@@ -398,7 +577,7 @@ def validate_geometry_files(
         "artifacts": reports,
         "issues": issues,
     }
-    if acceptance is not None or expected_solid_count is not None:
+    if acceptance is not None or expected_solid_count is not None or (measurement_context or {}).get('drawing_checks'):
         try:
             from geometry_request import geometry_request_digest
         except ModuleNotFoundError:

@@ -584,6 +584,8 @@ class DurableChangeSetSummary(BaseModel):
 
 
 class DurableTaskSnapshot(BaseModel):
+    recovery_question: dict[str, Any] | None = None
+    diagnostic_kind: Literal["constraint", "planning", "geometry"] | None = None
     id: UUID
     project_id: UUID
     requested_by_principal_id: UUID
@@ -612,6 +614,7 @@ class TaskConfirmationRequest(BaseModel):
     accepted: bool
     note: str = Field(default="", max_length=4000)
     question_id: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
+    plan_hash: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
 
 
 class TaskCancellationRequest(BaseModel):

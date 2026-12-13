@@ -235,12 +235,20 @@ async def main(names=('fdm','diameter','assembly','passage','cube','cube_split',
                                     jobs = (await conn.execute(text("SELECT status, lease_until FROM model_jobs WHERE workflow_run_id=:id"),
                                                                {'id':UUID(waiting_id)})).all()
                                     assert jobs and all(status == 'succeeded' and lease is None for status, lease in jobs)
+                                    assert not await conn.scalar(text('SELECT 1 FROM cad_operations WHERE id=:id'),
+                                                                 {'id':UUID(waiting_id)})
                                 for key, note, status in [('0'*64, answer, 409), (question['question_id'], ' ', 422)]:
                                     response = await api.post(task_url+'/confirmation', json={'accepted':True, 'note':note, 'question_id':key})
                                     assert response.status_code == status, response.text
                         await page.reload()
-                        await page.get_by_role('textbox',name='回答设计问题').first.fill(answer)
-                        await page.get_by_role('button',name='回答并继续').first.click()
+                        if name == 'motor_bracket':
+                            await expect(page.get_by_role('button', name='另开任务').first).to_be_visible(timeout=30000)
+                            await expect(waiting).to_have_attribute('data-task-id', waiting_id)
+                            await page.get_by_role('textbox', name='询问 Agent', exact=True).first.fill(answer)
+                            await page.get_by_role('button', name='提交补充', exact=True).first.click()
+                        else:
+                            await page.get_by_role('textbox',name='回答设计问题').first.fill(answer)
+                            await page.get_by_role('button',name='回答并继续').first.click()
                     else:
                         await page.get_by_role('button',name='补充设计依据',exact=True).click()
                         intake = page.get_by_role('region',name='执行前需求确认',exact=True)

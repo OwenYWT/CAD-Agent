@@ -208,3 +208,99 @@ def test_diameter_edit_preserves_measured_group_and_requires_a_unique_verified_s
     assert measured_feature_change(text, sources, {**state, 'revision_id':'stale'}) is None
     measurements.append(measurements[0])
     assert measured_feature_change(text, sources, state) is None
+
+
+def test_negative_requirements_and_dimension_ownership():
+    for phrase in ('中心开一个盲孔，直径5，深4，不要通孔', '禁止开通孔，中心一个Ø5盲孔，深4'):
+        checks = design(f'单位 mm。板80×46×10，{phrase}。').design_brief.acceptance.checks
+        assert not any(c.kind == 'hole_through' for c in checks)
+        bore, = (c.pattern for c in checks if c.pattern and c.pattern.count)
+        assert (bore.count, bore.diameter, bore.depth, bore.centered, bore.through) == (1, 5, 4, True, False)
+    for coords in ('(5,0)', '（5，0）'):
+        checks = design(f'单位 mm。圆盘直径70，厚12，不要在{coords}开通孔。').design_brief.acceptance.checks
+        bore, = (c.pattern for c in checks if c.pattern and c.pattern.feature == 'bore')
+        assert bore.count == 0 and bore.centers == ((5, 0),) and bore.diameter is None
+    for size in ('Ø9', '直径 9 '):
+        checks = design(f'单位 mm。板81×43×8，开2个{size}盲孔，深4。').design_brief.acceptance.checks
+        group, = (c.pattern for c in checks if c.pattern)
+        assert (group.count, group.diameter, group.depth) == (2, 9, 4)
+
+
+def test_exclusion_at_a_location_distinguishes_other_hole_types_from_missing_evidence():
+    from app.contracts.feature_patterns import pattern_matches
+    checks = design('单位 mm。板60×40×10，中心不要开通孔。').design_brief.acceptance.checks
+    excluded, = (c.pattern.model_dump() for c in checks if c.pattern)
+    row = dict(center=[0,0], origin=[0,0], axis=[0,0,1], diameter=5)
+    for through, expected in ((True, False), (False, True), (None, None)):
+        assert pattern_matches(excluded, [dict(row, through=through)], 1e-6) is expected
+
+
+def test_repeated_features_keep_parent_positions_and_scope():
+    from app.contracts.feature_patterns import pattern_matches
+    checks = design('单位 mm。一个64×52×4的底板，四角各有一个高9的凸台。'
+                    '每个凸台顶面中心开一个直径4的盲孔，深3。').design_brief.acceptance.checks
+    raised, bore = (c.pattern for c in checks if c.pattern)
+    assert raised.count == bore.count == 4 and bore.on_projection
+    assert [c.comparison.value for c in checks if c.kind == 'overall_dimension'] == [64, 52]
+    rows = [dict(center=[x,y],origin=[0,0],axis=[0,0,1],diameter=4,depth=3,through=False,
+                 entrance='+z',on_projection=True) for x in (-20,20) for y in (-15,15)]
+    assert pattern_matches(bore.model_dump(), rows, 1e-6)
+    rows[-1]['on_projection'] = False
+    assert not pattern_matches(bore.model_dump(), rows, 1e-6)
+
+
+def test_coordinate_edits_partition_and_recheck_the_sealed_array():
+    from app.validation.requirement_binding import measured_feature_change
+    from app.contracts.acceptance_v2 import decode_acceptance
+    from app.contracts.feature_patterns import pattern_matches
+    points = [[-17,0], [0,17], [17,0], [0,-17]]
+    original = dict(feature='bore', diameter=4, pitch_diameter=34, through=True, count=4,
+                    equally_spaced=True, centers=points)
+    rows = [dict(check_id='ring', kind='feature_pattern', pattern=original, values=[1], scope={})]
+    state = dict(revision_id='a', verified_acceptance=dict(revision_id='a', measurements=rows))
+    def bind(text):
+        sources = [dict(source_input_id='objective', text=text, source_kind='user', execution_scope='cad_geometry')]
+        return measured_feature_change(text, sources, state)
+    for text, selected in [
+        ('仅把（-17，0）的孔径从4 mm改为5 mm，其余不变。', [0]),
+        ('将孔径从4 mm改为5 mm，仅针对(-17,0)。', [0]),
+        ('只改安装孔直径从4 mm改为5 mm，（-17，0）的孔不要动。', [1,2,3]),
+        ('除(-17,0)外，其他孔径从4 mm改为5 mm，其余不变。', [1,2,3]),
+        ('仅将四个孔径从4 mm改为5 mm，其余不变。', [0,1,2,3]),
+    ]:
+        checks = decode_acceptance(bind(text)).checks
+        facts = [dict(center=p,axis=[0,0,1],through=True,depth=9,diameter=5 if i in selected else 4)
+                 for i,p in enumerate(points)]
+        assert all(pattern_matches(c.pattern.model_dump(),facts,1e-6) for c in checks)
+        facts[0]['diameter'] += .2
+        assert not all(pattern_matches(c.pattern.model_dump(),facts,1e-6) for c in checks)
+    assert bind('仅将其中一个孔径从4 mm改为5 mm，其余不变。') is None
+    assert bind('仅将(31,0)的孔径从4 mm改为5 mm，其余不变。') is None
+    for subject in ('这个孔', '选中的孔', '该孔', '某个安装孔'):
+        assert bind(f'仅把{subject}的直径从4 mm改为5 mm，其余不变。') is None
+    assert original['diameter'] == 4 and original['equally_spaced']
+
+
+def test_radial_measurement_distinguishes_unobservable_reversed_and_uneven_arrays():
+    from app.contracts.feature_patterns import pattern_matches
+    plan = design('单位 mm。背板直径74，厚6。叶片从+Y方向起，俯视逆时针弯曲34°。均布4片叶片，高11。')
+    checks = plan.design_brief.acceptance.checks
+    blade, = (c.pattern for c in checks if c.pattern and c.pattern.feature == 'projection')
+    assert blade.depth == 11 and blade.start_degrees == 90 and blade.sweep_degrees == 34
+    assert not any(c.kind == 'overall_dimension' and c.comparison.value == 6 for c in checks)
+    ends = [dict(root_radius=14, tip_radius=31, start_degrees=i*90, sweep_degrees=34) for i in range(4)]
+    row = dict(count=4, depth=11, centers=[[0,0]]*4, sizes=[[7,6]]*4, radial=ends)
+    assert pattern_matches(blade.model_dump(), [row], 1e-6)
+    ends[0]['start_degrees'] += 1
+    assert pattern_matches(blade.model_dump(), [row], 1e-6) is False
+    ends[0].update(start_degrees=0,sweep_degrees=-34)
+    assert pattern_matches(blade.model_dump(), [row], 1e-6) is False
+    ends[0] = None
+    assert pattern_matches(blade.model_dump(), [row], 1e-6) is None
+
+
+def test_manual_review_preserves_frozen_measurements():
+    text = '总长 71 mm，握持区贴合手部自由曲面。'
+    contract = design(text, review_quotes=['握持区贴合手部自由曲面','没有来源']).design_brief.acceptance
+    assert contract.verification_limits == ('握持区贴合手部自由曲面',)
+    assert any(c.kind == 'overall_dimension' and c.comparison.value == 71 for c in contract.checks)

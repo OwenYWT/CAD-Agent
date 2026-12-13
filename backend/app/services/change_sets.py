@@ -44,8 +44,10 @@ def build_agent_change_set_evidence(
     required_failures = [row for row in evidence_rows
                          if gate_blocks(row["gate"], row["mode"], row["outcome"])]
     incomplete = [row for row in evidence_rows if row["outcome"] != "passed"]
+    preview = bool(required_failures) and all(row['gate'] == 'geometry' and row['outcome'] == 'indeterminate'
+                                               for row in required_failures)
     validation = {
-        "status": "failed" if required_failures else "warning" if incomplete else "passed" if required else "unknown",
+        "status": "indeterminate" if preview else "failed" if required_failures else "warning" if incomplete else "passed" if required else "unknown",
         "issue_count": len(incomplete),
         "blocking_issue_count": len(required_failures),
         "gates": [
@@ -61,7 +63,7 @@ def build_agent_change_set_evidence(
     }
     risks: list[dict[str, Any]] = []
     for row in evidence_rows:
-        if row["mode"] != "advisory" or row["outcome"] == "passed":
+        if (row["mode"] != "advisory" and not (preview and row['gate'] == 'geometry')) or row["outcome"] == "passed":
             continue
         report = dict(row["evidence"] or {})
         risks.append(

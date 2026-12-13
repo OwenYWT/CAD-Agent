@@ -229,3 +229,33 @@ async def test_constraint_patch_requires_all_observed_and_pending_constraint_pag
     assert result.generator_kind == 'freecad_constraint_patch'
     assert len(rejected) == 1 and rejected[0]['differences'][0]['field'] == 'inspection'
     assert rejected[0]['inspection_calls'][0]['result']['planned_constraints']['next_offset'] == 1
+
+
+@pytest.mark.asyncio
+async def test_distinct_empty_catalog_queries_preserve_execution_budget_and_pagination():
+    queries = [
+        {"category":"command", "symbol":"TechDraw"}, {"category":"workbench"},
+        {"category":"command", "symbol":"Page"}, {"category":"workbench", "offset":16},
+    ]
+    provider = ProviderTurns(*[[call("freecad_discover", {"limit":16, **q}, f"query-{i}")]
+                               for i,q in enumerate(queries)], [call("freecad_execute", _valid_plan(), "execute")])
+    result = await generate(provider)
+    assert result.provenance["execution_tool_call"]["id"] == "execute"
+    replies = [json.loads(item["content"])["capability_result"] for item in provider.requests[-1]["messages"] if item["role"]=="tool"]
+    assert replies[0]["entries"] == replies[2]["entries"] == []
+    assert replies[1]["next_offset"] == replies[3]["offset"] == 16
+    assert replies[1]["total"] == 20
+    assert "TechDrawWorkbench" in {entry["name"] for entry in replies[3]["entries"]}
+
+
+@pytest.mark.asyncio
+async def test_catalog_repeated_page_stops_with_specific_reason():
+    from app.freecad.contracts import FreeCADPlanningError
+
+    provider = ProviderTurns(*[[call("freecad_discover", {"category":"command", "symbol":"Page"}, str(i))]
+                               for i in range(3)])
+    with pytest.raises(FreeCADPlanningError) as caught:
+        await generate(provider)
+    assert caught.value.code == "capability_lookup_stalled"
+    assert len(provider.requests) == 3
+    assert json.loads(provider.requests[-1]["messages"][-1]["content"])["capability_result"]["repeated"]

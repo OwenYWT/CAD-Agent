@@ -507,14 +507,16 @@ function durableValidation(
   const blocked = active.some(gate => (gate.mode === "required" && gate.outcome !== "passed")
     || (gate.gate === "visual" && gate.outcome === "failed"));
   const incomplete = active.filter(gate => gate.outcome !== "passed");
-  const resolved = blocked || status === "fail" ? "fail" : incomplete.length ? "warning" : status;
+  const preview = raw === "indeterminate" && active.some(g => g.gate === "geometry" && g.outcome === "indeterminate")
+    && !active.some(g => g.outcome === "failed" && (g.mode === "required" || g.gate === "visual"));
+  const resolved = preview ? "unknown" : blocked || status === "fail" ? "fail" : incomplete.length ? "warning" : status;
   const modificationChecks = (Array.isArray(summary.modification_checks) ? summary.modification_checks : []).flatMap(value => {
     const row = record(value);
     if (!row || typeof row.quantity !== 'string' || typeof row.kind !== 'string' || typeof row.status !== 'string') return [];
     return [{kind:row.kind, quantity:row.quantity, status:row.status, before:finiteNumber(row.before),
       after:finiteNumber(row.after), expected:finiteNumber(row.expected), unit:typeof row.unit === 'string' ? row.unit : ''}];
   });
-  return { status: resolved, modificationChecks, summary: status === 'fail' && modificationChecks.some(c => c.status !== 'passed') ? summaryText : active.length
+  return { status: resolved, modificationChecks, summary: preview ? "部分几何要求无法验证，仅供预览，不能接受或提交。" : status === 'fail' && modificationChecks.some(c => c.status !== 'passed') ? summaryText : active.length
     ? `${blocked ? "设计一致性或必需检查未通过" : incomplete.length ? "仍有风险或未能判定项" : "已执行的检查通过"}，问题 ${Math.max(issueCount || 0, incomplete.length)} 项`
     : summaryText, gates };
 }

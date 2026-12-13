@@ -442,7 +442,7 @@ doc.layers.add("DIMENSIONS", color=3)
 msp.add_line((x1, y1), (x2, y2), dxfattribs={{"layer": "OUTLINE"}})
 msp.add_circle((cx, cy), radius=r, dxfattribs={{"layer": "HOLES"}})
 msp.add_arc((cx, cy), radius=r, start_angle=0, end_angle=90, dxfattribs={{"layer": "OUTLINE"}})
-msp.add_lwpolyline([(x1,y1), (x2,y2,bulge), ...], close=True, dxfattribs={{"layer": "OUTLINE"}})
+msp.add_lwpolyline([(x1,y1,0), (x2,y2,bulge)], format="xyb", close=True, dxfattribs={{"layer": "OUTLINE"}})
 # bulge > 0 = 逆时针弧, bulge = tan(included_angle / 4)
 # 圆角矩形: 用 lwpolyline + bulge 值在每个角点
 
@@ -458,7 +458,10 @@ doc.saveas("/sandbox/output/result.dxf")
 4. 标注: "DIMENSIONS" 图层 (color=3)
 5. 输出路径必须是: /sandbox/output/result.dxf (用 doc.saveas("/sandbox/output/result.dxf"))
 6. 不要使用 show_object() — 2D 模式不需要
-7. 不要导入 cadquery — 2D 模式只用 ezdxf 和 math
-8. 只输出 Python 代码
+7. 2D 模式只用 ezdxf 和 math。墙用 OUTLINE 层，中心线使用 const_width，墙外边界对应面宽和进深。门弧按逆时针小角度绘制，检查铰点、门洞和扫角。家具、文字不得计入墙体。
+8. 模型空间始终 1:1。指定出图比例时建立对应图纸空间视口，比例为纸面高度/视口模型高度。标注使用 add_linear_dim(...).render()，米制标注 dimlfac=0.001，毫米标注 dimlfac=1。
+9. 建筑平面图：墙用 WALL 或 OUTLINE 层，线宽为实际墙厚；开门弧用 DOORS 层 ARC，窗线用 WINDOWS 层 LINE，房名在室内。实际尺寸标注使用 add_linear_dim(...).render()，米制用 dimlfac=0.001，出图比例用覆盖主体的布局视口。
+10. 若尺寸含 <视图>_x 和 <视图>_y，在同一模型空间分开排版。各视图图层用大写视图名 FRONT、TOP、SIDE 或 SITE、FLOOR_1 等，尺寸图层后缀 _DIMENSIONS。每幅图有实际横纵标注，主视与俯视共用水平中心，主视与侧视共用垂直中心。按同一组尺寸生成正交投影，保留分区及其厚度标注。
+10. 只输出 Python 代码
 
 {examples}"""

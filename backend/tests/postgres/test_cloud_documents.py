@@ -444,3 +444,68 @@ async def test_editor_invite_grants_project_edit_only_and_replay_cannot_restore_
         await document_snapshot(member,branch.branch_id)
     with pytest.raises(PermissionError):
         await accept_review_invite(guest,branch.branch_id,owner.tenant_id,invitation['token'])
+
+
+async def deferred_generation(owner, project, branch):
+    async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+        run = await create_workflow(conn, tenant_id=owner.tenant_id, project_id=project,
+            requested_by_principal_id=owner.principal_id, kind="mcad.agent.v2.generate",
+            idempotency_key=str(uuid4()), defer_generation=True, request_payload={
+                "operation": "generate", "branch_id": str(branch.branch_id),
+                "expected_base_revision_id": str(branch.revision_id),
+                "expected_state_version": 0, "objective": "设计两层建筑平面图"})
+        assert not await conn.scalar(text("SELECT 1 FROM cad_operations WHERE id=:id"), {"id": run.workflow_id})
+        return run.workflow_id
+
+
+async def test_planning_releases_document_and_ready_replay_enqueues_exactly_once(monkeypatch):
+    from app.services import cloud_documents
+
+    owner, project, branch = await seed()
+    args = (owner.tenant_id, owner.principal_id)
+    waiting = await deferred_generation(owner, project, branch)
+    other = await enqueue(owner, project, branch)
+    assert await acquire_operation(*args, other.workflow_id) == {"status": "acquired"}
+    async with tenant_transaction(*args) as conn:
+        await conn.execute(text("UPDATE workflow_runs SET status='failed' WHERE id=:id"), {"id":other.workflow_id})
+
+    enqueue_once = cloud_documents.enqueue_operation
+
+    async def lost_transaction(*args, **kwargs):
+        await enqueue_once(*args, **kwargs)
+        raise RuntimeError("lost connection before commit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cloud_documents, "enqueue_operation", lost_transaction)
+        with pytest.raises(RuntimeError, match="before commit"):
+            await acquire_operation(*args, waiting, ready_version=0)
+    async with tenant_transaction(*args) as conn:
+        assert not await conn.scalar(text("SELECT 1 FROM cad_operations WHERE id=:id"), {"id":waiting})
+    receipts = await asyncio.gather(*(acquire_operation(*args, waiting, ready_version=0) for _ in range(2)))
+    assert receipts == [{"status":"acquired"}] * 2
+    async with tenant_transaction(*args) as conn:
+        assert await conn.scalar(text("""SELECT count(*) FROM cad_operations o JOIN workflow_runs w USING(id)
+            WHERE id=:id AND o.status='running' AND o.request_hash=w.request_payload_hash"""), {"id":waiting}) == 1
+
+
+async def test_deferred_generation_rechecks_cancel_version_and_permission_before_insertion():
+    from app.services.cloud_documents import finish_operation
+    from app.services.run_state import request_workflow_cancellation
+
+    owner, project, branch = await seed()
+    args = (owner.tenant_id, owner.principal_id)
+    cancelled, stale, revoked = [await deferred_generation(owner, project, branch) for _ in range(3)]
+    async with tenant_transaction(*args) as conn:
+        await request_workflow_cancellation(conn, cancelled)
+        await conn.execute(text("UPDATE cloud_documents SET state_version=state_version+1 WHERE id=:id"),
+                           {"id":branch.branch_id})
+    assert (await acquire_operation(*args, cancelled, ready_version=0))["error_code"] == "document_operation_terminal"
+    for version in (0,1):
+        assert (await acquire_operation(*args, stale, ready_version=version))["error_code"] == "document_state_stale"
+    for task in (cancelled,stale):
+        assert await finish_operation(*args, task, allow_unqueued=True) == {"status":"unqueued"}
+    async with tenant_transaction(*args) as conn:
+        await conn.execute(text("DELETE FROM tenant_memberships WHERE tenant_id=:t AND principal_id=:p"),
+                           {"t":owner.tenant_id, "p":owner.principal_id})
+    assert (await acquire_operation(*args, revoked, ready_version=0))["error_code"] == "permission_denied"
+    assert await finish_operation(*args, revoked, allow_unqueued=True) == {"status":"unqueued"}

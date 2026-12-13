@@ -16,47 +16,134 @@ def _positions(observed, expected, tolerance):
     return True
 
 
+def _spacing(angles, radius, tolerance):
+    ordered = sorted(angles)
+    pitch = math.tau/len(ordered)
+    return all(abs(b-a-pitch)*radius <= tolerance for a,b in
+               zip(ordered, ordered[1:]+[ordered[0]+math.tau]))
+
+
+def _corners(points, origin, tolerance):
+    x, y = origin
+    return len({(a > x, b > y) for a, b in points
+                if abs(a-x) > tolerance and abs(b-y) > tolerance}) == 4
+
+
+def _projection_layout(pattern, row, tolerance):
+    layout = pattern.get('layout')
+    points = row['centers']
+    if layout == 'corners':
+        if not _corners(points, row['origin'], tolerance):
+            return False
+        if pattern.get('spacing') is not None:
+            if not pattern.get('spacing_axis'):
+                return None
+            values = [p['xy'.index(pattern['spacing_axis'])] for p in points]
+            return abs(max(values)-min(values)-pattern['spacing']) <= tolerance
+        return True
+    if layout == 'radial':
+        ends = row.get('radial')
+        if not ends or not all(ends):
+            return None
+        angles = [math.radians(e['start_degrees']) for e in ends]
+        sweep, start = pattern.get('sweep_degrees'), pattern.get('start_degrees')
+        if sweep is not None and any(
+                abs(math.radians(e['sweep_degrees']-sweep))*e['tip_radius'] > tolerance for e in ends):
+            return False
+        radius = min(e['root_radius'] for e in ends)
+        if start is not None and not any(
+                abs(math.remainder(a-math.radians(start), math.tau))*radius <= tolerance for a in angles):
+            return False
+        return not pattern.get('equally_spaced') or _spacing(angles, radius, tolerance)
+    if layout in ('x', 'y'):
+        axis = 'xy'.index(layout)
+        if pattern.get('full_span') and any(
+                abs(size[1-axis]-row['extent'][1-axis]) > tolerance for size in row['sizes']):
+            return False
+        if any(size[axis] > size[1-axis]+tolerance for size in row['sizes']):
+            return False
+        positions = sorted(p[axis] for p in points)
+        if pattern.get('limits') and not all(abs(a-b) <= tolerance for a,b in
+                                             zip((positions[0], positions[-1]), pattern['limits'])):
+            return False
+        if (pattern.get('equally_spaced') or pattern.get('spacing') is not None) and len(points) > 1:
+            pitch = pattern.get('spacing') or (positions[-1]-positions[0])/(len(points)-1)
+            return pitch > tolerance and all(abs(b-a-pitch) <= tolerance for a,b in zip(positions, positions[1:]))
+    elif (pattern.get('equally_spaced') or pattern.get('spacing') is not None) and len(points) > 1:
+        # Without a named axis only a single linear series is measurable here.
+        first, *rest, last = sorted(points)
+        span = math.dist(first, last)
+        if span <= tolerance or any(abs(math.dist(p, first)+math.dist(p, last)-span) > tolerance for p in rest):
+            return None
+        pitch = pattern.get('spacing') or span/(len(points)-1)
+        return all(abs(math.dist(first, p)-i*pitch) <= tolerance for i,p in enumerate([*rest,last], 1))
+    return True
+
+
 def pattern_matches(pattern, observations, tolerance):
-    """All requested properties must hold on the same features."""
+    """True / false require evidence. None denotes an unresolved measurement."""
     feature = pattern['feature']
     centers = pattern.get('centers') or []
     count = pattern.get('count')
+
     def matches(field, actual):
         value = pattern.get(field)
         return value is None or abs(actual - value) <= tolerance
 
+    def centered(row):
+        return not pattern.get('centered') or math.dist(row['center'], row['origin']) <= tolerance
+
+    if feature == 'outer_cylinder':
+        return any(matches('diameter', r['diameter']) for r in observations)
     if feature == 'blend':
         found = sum(r['count'] for r in observations if matches('radius', r['radius'])
                     and (not pattern.get('surface') or pattern['surface'] == r['surface']))
         return found == count if count is not None else found > 0
     if feature == 'pocket':
         return any(math.dist(row['size'], pattern['size']) <= tolerance and matches('depth', row['depth'])
-                   for row in observations)
+                   and centered(row) for row in observations)
     if feature == 'projection':
-        return any(row['count'] == count and matches('depth', row['depth'])
+        results = [_projection_layout(pattern, row, tolerance) for row in observations
+                   if row['count'] == count and matches('depth', row['depth'])
+                   and matches('base_thickness', row.get('base_thickness'))
                    and _positions(row['centers'], centers, tolerance)
                    and all(matches('diameter', w) and matches('diameter', h) and matches('width', min(w,h))
-                           for w,h in row['sizes']) for row in observations)
+                           for w,h in row['sizes'])]
+        return True if any(results) else None if None in results else False
     if feature != 'bore':
         raise ValueError('unknown feature observation')
+    if pattern.get('total_bores') is not None and len(observations) != pattern['total_bores']:
+        return False
     rows = observations
-    if centers:
-        rows = [r for r in rows if abs(r['axis'][2]-1) <= tolerance
-                and any(math.dist(r['center'], point) <= tolerance for point in centers)]
+    if centers or pattern.get('centered'):
+        rows = [r for r in rows if abs(r['axis'][2]-1) <= tolerance and centered(r)
+                and (not centers or any(math.dist(r['center'], point) <= tolerance for point in centers))]
     if pattern.get('pitch_diameter') is not None:
         rows = [r for r in rows if abs(r['axis'][2]-1) <= tolerance
                 and matches('pitch_diameter', 2*math.hypot(*r['center']))]
-    if not centers and pattern.get('pitch_diameter') is None:
+    if not centers and not pattern.get('centered') and pattern.get('pitch_diameter') is None:
         rows = [r for r in rows if matches('diameter', r['diameter'])
-                and (pattern.get('through') is None or r['through'] is pattern['through'])]
-    if not rows or (count is not None and len(rows) != count):
+                and (pattern.get('through') is None or r['through'] in (None, pattern['through']))]
+    if pattern.get('layout') == 'corners':
+        rows = [r for r in rows if math.dist(r['center'], r['origin']) > tolerance]
+    if count == 0:
+        rows = [r for r in rows if matches('diameter', r['diameter'])]
+        if any(r['through'] is pattern['through'] for r in rows):
+            return False
+        return None if any(r['through'] is None for r in rows) else True
+    if not rows or count is not None and len(rows) < count:
         return False
-    if not _positions([r['center'] for r in rows], centers, tolerance):
+    if pattern.get('through') is not None and any(r['through'] is None for r in rows):
+        return None
+    if count is not None and len(rows) != count or not _positions([r['center'] for r in rows], centers, tolerance):
+        return False
+    if pattern.get('layout') == 'corners' and not _corners([r['center'] for r in rows], rows[0]['origin'], tolerance):
         return False
     if pattern.get('equally_spaced') and len(rows) > 1:
-        angles = sorted(math.atan2(y, x) for x, y in (r['center'] for r in rows))
-        if any(abs(b-a-math.tau/len(rows))*pattern['pitch_diameter']/2 > tolerance
-               for a,b in zip(angles, angles[1:]+[angles[0]+math.tau])):
+        angles = [math.atan2(*reversed(r['center'])) for r in rows]
+        if not _spacing(angles, pattern['pitch_diameter']/2, tolerance):
             return False
     return all(matches('diameter', r['diameter']) and matches('depth', r['depth'])
+               and (not pattern.get('on_projection') or r['on_projection'])
+               and (not pattern.get('entrance') or pattern['entrance'] == r['entrance'])
                and (pattern.get('through') is None or r['through'] is pattern['through']) for r in rows)

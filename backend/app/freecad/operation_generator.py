@@ -730,13 +730,13 @@ class FreeCADOperationGenerator:
                     raw = {'inspect': legacy_inspection}
                 if isinstance(raw,dict) and set(raw)=={'capability_query'}:
                     query=CapabilityQuery.model_validate(raw['capability_query'])
-                    if query in capability_queries:
-                        raise ValueError('capability lookup repeated without new information')
                     evidence=query_capabilities(query)
-                    identity=json.dumps(evidence,sort_keys=True,ensure_ascii=False)
-                    if evidence.get('entries')==[] or identity in capability_results:
-                        raise ValueError('capability lookup returned no new documented information')
-                    capability_results.add(identity)
+                    if query in capability_queries:
+                        if capability_queries.count(query) >= 2:
+                            raise FreeCADPlanningError('capability_lookup_stalled',
+                                'capability lookup repeated without new information')
+                        evidence = {**evidence, 'repeated': True,
+                                    'hint': 'Change the search or page, or use the results already returned.'}
                     capability_queries.append(query)
                     capability_evidence.append({'request':query.model_dump(mode='json'),'result':evidence,
                                                 'provider':self.provenance_reader()})

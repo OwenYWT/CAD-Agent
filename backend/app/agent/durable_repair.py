@@ -51,6 +51,11 @@ def _failure_signature(
 ) -> str:
     """Collapse volatile runtime details before applying the oscillation guard."""
     normalized = error_message.casefold()
+    if error_code == 'geometry_validation_failed' and 'door_swing:' in normalized:
+        # Changing annotation bounds or DXF handles is not a repair of the same hinge and swing.
+        swings = re.findall(r'door_swing:[^;\]]*?center=\([^)]+\) radius=\S+ sweep=\S+ overflow=\S+',normalized)
+        if swings:
+            normalized = ' '.join(sorted({s[s.index('center='):] for s in swings}))
     normalized = re.sub(
         r"\b[0-9a-f]{8}-[0-9a-f-]{27,}\b",
         "<id>",

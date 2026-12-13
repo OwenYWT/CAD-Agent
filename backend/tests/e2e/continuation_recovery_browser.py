@@ -60,7 +60,7 @@ def main():
         confirmed=False
         while original['status'] in ('pending','planning','running','waiting_confirmation') and time.monotonic()<deadline:
             if original['status']=='waiting_confirmation' and not confirmed:
-                response=client.post('/api/tasks/'+fixture['task']+'/confirmation',json={'accepted':True,'note':'Isolated legacy-input rejection reproduction'});response.raise_for_status();confirmed=True
+                response=client.post('/api/tasks/'+fixture['task']+'/confirmation',json={'accepted':True,'plan_hash':original['confirmation']['plan_hash'],'note':'Isolated legacy-input rejection reproduction'});response.raise_for_status();confirmed=True
             time.sleep(1);original=read('/api/tasks/'+fixture['task']+'/snapshot')
         assert original['status']=='failed',original['status']
         assert 'valid plan' in original['error_message'],original['error_message']

@@ -44,10 +44,12 @@ async def agent_validate_geometry(payload: dict[str, Any], *, backend: Execution
     }
     dimension_tolerance = float(payload.get("dimension_tolerance", 0.05))
     expected_solid_count = payload.get("expected_solid_count")
-    guarded = acceptance is not None or expected_solid_count is not None
+    checks = payload.get('drawing_checks')
+    guarded = acceptance is not None or expected_solid_count is not None or bool(checks)
     measurement_context = None
     native_measurement_output = None
-    if acceptance is not None and acceptance.schema_version == 'engineering-acceptance.v2':
+    bound_acceptance = acceptance is not None and acceptance.schema_version == 'engineering-acceptance.v2'
+    if checks or bound_acceptance:
         async with tenant_transaction(request.tenant_id, request.principal_id) as connection:
             bound_manifest = await connection.scalar(text('''SELECT manifest FROM agent_staging_manifests
                 WHERE tenant_id=:tenant AND candidate_build_id=:candidate AND workflow_run_id=:run AND id=:id'''),
@@ -62,7 +64,10 @@ async def agent_validate_geometry(payload: dict[str, Any], *, backend: Execution
             'artifact_sha256s':[item['sha256'] for item in bound_outputs]}
         if expected_solid_count == 2 and bound_manifest.get('modeling_backend') in {'freecad', 'cadquery'}:
             measurement_context['modeling_backend'] = bound_manifest['modeling_backend']
-        references=[c.scope.object_ref.model_dump(mode='json') for c in acceptance.checks if c.scope.object_ref is not None]
+        if checks:
+            measurement_context['drawing_checks'] = checks
+        references = ([c.scope.object_ref.model_dump(mode='json') for c in acceptance.checks
+                       if c.scope.object_ref is not None] if bound_acceptance else [])
         if references:
             async with tenant_transaction(request.tenant_id,request.principal_id) as connection:
                 selection=await connection.scalar(text("SELECT arguments->'_selection_context' FROM cad_operations WHERE id=:id"),

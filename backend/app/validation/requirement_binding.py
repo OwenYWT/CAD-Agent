@@ -78,6 +78,16 @@ _HOLE_ZH = r'(?:圆形|圆)?孔'
 _HOLE_EN = r'(?:(?:circular|round)[ \t]+)?holes?\b'
 _PASSAGE_ZH = r'(?:贯穿|穿透|(?:两端|双端|两头)(?:均|都)?开口)(?:的)?'
 _PASSAGE_EN = r'(?:through|thru)[ -]?'
+_NEGATED = re.compile(r'不(?:要|能|得|许|做|加|开|设|允许|需要)|无需|禁止|取消|避免|\b(?:without|no|not|avoid)\b', re.I)
+
+
+_BREAK = re.compile(r'[，,](?![^()（）]*[)）])|[。；;\n]|\.(?!\d)|但|而是|\bbut\b', re.I)
+
+
+def _negated(text, start):
+    return bool(_NEGATED.search(_BREAK.split(text[:start])[-1]))
+
+
 _THROUGH_HOLE = re.compile(rf'通孔|{_PASSAGE_ZH}{_HOLE_ZH}|\b{_PASSAGE_EN}{_HOLE_EN}', re.I)
 # A predicative sentence is a complete assertion, not an adjective hit. Never
 # lower a substring of an unknown path, target, negation, or conditional clause.
@@ -85,8 +95,9 @@ _HOLE_PASSAGE_CLAUSE = re.compile(
     rf'{_HOLE_ZH}[ \t]*(?:(?:必须|务必|需要|应当|应该|须|需|要|应)[ \t]*)?'
     r'(?:(?:为|是)[ \t]*通孔|(?:打通|打穿|贯通|贯穿|穿透|穿过)'
     r'(?P<plate>[ \t]*(?:整块板|板厚))?)')
+_HOLE_CLASS_ZH = r'(?:螺钉|安装|固定|线缆|接头)'
 _COUNT = re.compile(rf'(?P<relation>{_RELATION})?[ \t]*(?<![a-zA-Z0-9_.零〇一二两三四五六七八九十百千万亿点])(?P<count>{COUNT_VALUE})'
-    r'[ \t]*(?:(?:个|处|M\d+(?:\.\d+)?|圆形|圆|螺钉|安装|固定|线缆|接头|independent|separate|connected|centered|(?:through|thru)[- ]?|circular|round|独立|连通|居中|贯穿|穿透|(?:两端|双端|两头)(?:均|都)?开口|通|的)[ \t]*)*'
+    rf'[ \t]*(?:(?:个|处|M\d+(?:\.\d+)?|圆形|圆|{_HOLE_CLASS_ZH}|independent|separate|connected|centered|(?:through|thru)[- ]?|circular|round|独立|连通|居中|贯穿|穿透|(?:两端|双端|两头)(?:均|都)?开口|通|的)[ \t]*)*'
     r'(?P<kind>实体|孔|solids?\b|holes?\b)', re.I)
 _LABELLED_COUNT = re.compile(rf'(?P<kind>孔|实体)(?:的)?(?:数量|数目|数)[ \t]*(?:为|[:：=])?[ \t]*'
     rf'(?P<relation>{_RELATION})?[ \t]*(?P<count>{COUNT_VALUE})[ \t]*(?:个|处)?', re.I)
@@ -672,7 +683,7 @@ def extract_requirements(objective: str, *, source_input_id: str = 'objective', 
         if re.match(r'\s*(?:在|位于|为|[:：=])?\s*[(（]\s*[±+-]?\d', after):
             continue  # "hole center (x,y)" supplies a coordinate, not a centering requirement.
         context = before[-20:] + after[:30]
-        if not context.strip() and match.group().strip().lower() in {'居中', 'centered', 'centred'}:
+        if not context.strip(' .!?') and match.group().strip().lower() in {'居中', 'centered', 'centred'}:
             clauses = re.split(r'[，,]', re.split(r'[。；;\n]', objective[:match.start()])[-1])
             if len(clauses) > 1:
                 context = clauses[-2]
@@ -705,6 +716,8 @@ def extract_requirements(objective: str, *, source_input_id: str = 'objective', 
     through_spans.extend(m.span() for m in _THROUGH_HOLE.finditer(objective)
         if not any(a <= m.start() and m.end() <= b for a, b in through_spans))
     for span in through_spans:
+        if _negated(objective, span[0]):
+            continue
         append(*span, 'hole_through', 'hole_through', {'op': 'eq', 'value': 1., 'unit': 'count'})
     request = design_request
     if request:
@@ -973,7 +986,10 @@ def _local_dimension(text, start, end):
     after = re.split(r'[，,。；;\n]', text[end:], maxsplit=1)[0]
     if re.search(r'(?:整体|总|外形|overall|total)\s*$', before, re.I):
         return False
-    if len(parts) > 1 and re.fullmatch(r'\s*(?:高|厚|长|宽)?\s*', before) and re.search(r'凸台|立柱|叶片|翅片|筋', parts[-2]):
+    if len(parts) > 1 and re.fullmatch(r'\s*(?:每[个条片根])?(?:高|厚|长|宽)?\s*', before) and re.search(r'凸台|立柱|叶片|翅片|筋', parts[-2]):
+        return True
+    if (re.search(r'厚|高', before+text[start:end]) and re.search(r'凸台|叶片|翅片|筋|立柱|轮毂', text)
+            and re.search(r'底板|背板', ''.join(parts[-2:]) + after)):
         return True
     if re.search(r'厚|高', before+text[start:end]) and re.search(r'总高|整体高', text):
         if re.search(r'底板|底座|背板', before + after):
@@ -1030,35 +1046,90 @@ def design_constraints(objective, sources):
     records = {}
     texts = {s['source_input_id']: s['text'] for s in sources}
     for row in extracted['requirements']:
-        if row['kind'] == 'overall_dimension' and _local_dimension(texts[row['source_input_id']], *row['source_span']):
+        text = texts[row['source_input_id']]
+        if row['kind'].startswith('hole_') and (_negated(text, row['source_span'][0]) or _NEGATED.match(row['source_quote'].strip())):
+            continue
+        if row['kind'] == 'overall_dimension' and _local_dimension(text, *row['source_span']):
             continue
         if not row.get('hole_group') and (row['source_input_id'], row['source_span'][1]) in unbound:
             prefix = re.split(r'[。；;，,\n]', texts[row['source_input_id']][:row['source_span'][0]])[-1]
             if row['kind'] != 'overall_dimension' or not re.search(r'外形|总$|整体|overall|total', prefix, re.I):
                 continue
         records[row['requirement_id']] = row
-    # Ungrouped hole checks address *every* shaft. Two distinct diameters
-    # cannot both be true of every shaft. Replace only assertions that can
-    # be certified on distinct, identified groups from this same source.
+    # A whole-inventory predicate only applies to a homogeneous population.
+    # A scoped group must carry the same quantities before it replaces one.
     for source in sources:
         local = [r for r in records.values() if r['source_input_id'] == source['source_input_id']
-                 and r['kind'].startswith('hole_') and not r.get('hole_group') and not r['scope']
-                 and r['comparison']['op'] == 'eq']
-        diameters = {r['comparison']['value'] for r in local if r['kind'] == 'hole_diameter'}
-        if len(diameters) < 2:
+                 and r['kind'].startswith('hole_') and not r.get('hole_group')
+                 and r['comparison']['op'] == 'eq' and not r.get('tolerance_source_refs')]
+        if not local:
             continue
-        groups = [g for _, g in feature_requirements(source, {}, sources) if g['feature'] == 'bore']
-        if {g['diameter'] for g in groups if g['count']} != diameters:
+        groups = []
+        for quote, group in feature_requirements(source, {}, sources):
+            if group['feature'] != 'bore':
+                continue
+            groups.append(group)
+            if group['count'] and group['count'] > 1 and (group.get('layout') == 'corners' or group['centers']):
+                for r in local:
+                    if (r['kind'] == 'hole_count' and not r['scope'] and r['comparison']['value'] == 1
+                            and r['source_quote'].strip() in quote and re.search(r'每|各|each', quote, re.I)):
+                        records.pop(r['requirement_id'], None)
+        groups = [g for g in groups if g['count'] != 0]
+        if len(groups) < 2 or not all(g['count'] for g in groups):
             continue
-        fields = {'hole_diameter': 'diameter', 'hole_count': 'count', 'hole_through': 'through'}
+        fields = {'hole_diameter': 'diameter', 'hole_count': 'count', 'hole_through': 'through', 'hole_depth': 'depth'}
         for r in local:
             field = fields.get(r['kind'])
-            if field and any(g[field] == r['comparison']['value'] for g in groups):
-                del records[r['requirement_id']]
+            if (not r['scope'] and field and (any(g[field] == r['comparison']['value'] for g in groups)
+                    or (r.get('derivation') or {}).get('rule') == 'through_plate_thickness.v1')
+                    or r['kind'] == 'hole_position' and r['scope'].get('frame') == 'bounds_center'
+                    and any(g.get('centered') for g in groups)):
+                records.pop(r['requirement_id'], None)
     contract = dict(schema_version='engineering-acceptance.v2', objective=objective,
                     source_context=extracted.get('source_context'))
     bind_verification_intent(contract, sources)
     return records, contract
+
+
+def explicit_extents(source, sources):
+    """Supplement whole-part targets only for unambiguous planar stock and round envelopes."""
+    text = source['text']
+    units = _design_units(sources)
+    if units['declarations'] and not units['declared_unit']:
+        return
+    unit = units['declared_unit'] or 'mm'
+    boxes = list(_BOX_DIMENSIONS.finditer(text))
+    if len(boxes) == 1:
+        box = boxes[0]
+        prefix = re.split(r'[，,。；;\n]', text[:box.start()])[-1]
+        stock = r'底板|背板|矩形板|平板|板材?|外形'
+        if ((re.search(rf'(?:{stock})\s*(?:尺寸)?\s*(?:为|[:：])?\s*$', prefix)
+                or re.match(rf'的?\s*(?:{stock})', text[box.end():]))
+                and not _negated(text, box.start()) and not re.search(_RELATION, prefix, re.I)):
+            for axis in 'xy' if re.search(r'底板|背板|凸台|柱|筋|翅片|叶片', text) else 'xyz':
+                size, kind = _quantity(box[axis], box['unit'] or unit, units['scale'])
+                if kind == 'mm' and size > 0:
+                    yield axis, size, box[0]
+    outer = list(re.finditer(rf'(?:外径|(?:法兰|圆盘|圆板|背板|圆环)的?直径|outer diameter)\s*(?:为|[:：=])?\s*'
+                             rf'({_NUMBER})\s*({_METRIC_UNIT})?', text, re.I))
+    if len(outer) != 1:
+        return
+    diameter = outer[0]
+    if (_negated(text, diameter.start()) or _local_dimension(text, *diameter.span())
+            or re.match(r'\s*(?:±|[~-]|至|到|以上|以下)', text[diameter.end():])
+            or re.search(rf'(?:{_RELATION})\s*$', text[:diameter.start()], re.I)
+            or re.search(r'沿\s*[+-]?[XY]\s*(?:轴|建模)|装配|组件', text, re.I)):
+        return
+    value, kind = _quantity(diameter[1], diameter[2] or unit, units['scale'])
+    if kind == 'mm' and value > 0:
+        for axis in 'xy':
+            yield axis, value, diameter[0]
+    thickness = re.match(rf'[\s，、,]+厚(?:度)?\s*(?:为|[:：=])?\s*({_NUMBER})\s*({_METRIC_UNIT})?', text[diameter.end():])
+    if thickness and not re.search(r'凸台|轮毂|总高|立柱|叶片|筋|翅片|突出|凸出', text):
+        end = diameter.end()+thickness.end()
+        value, kind = _quantity(thickness[1], thickness[2] or unit, units['scale'])
+        if kind == 'mm' and value > 0 and not re.match(r'\s*(?:±|[~-]|至|到|以上|以下)', text[end:]):
+            yield 'z', value, text[diameter.start():end]
 
 
 def _centers(text, scale):
@@ -1097,82 +1168,171 @@ def feature_requirements(source, records, sources):
         return value if kind == 'mm' and 0 < value < math.inf else None
 
     def count(fragment, nouns):
-        # A dimension followed by a feature name is not a count.
-        m = re.search(rf'(?<![.高厚径深\d])({_NUMBER})\s*(?:[个处根条片道]|(?={nouns}))', fragment)
-        if not m:
+        # Bind the closest quantity to its own noun. A count in an earlier
+        # clause (or the diameter preceding the noun) has a different owner.
+        noun = re.search(nouns, fragment, re.I)
+        if not noun:
             return None
+        prefix = re.split(r'[，,。；;]', fragment[:noun.start()])[-1]
+        matches = list(re.finditer(rf'(?<![.高厚径深\dØøΦφ])({COUNT_VALUE})\s*[个处根条片道枚]', prefix, re.I))
+        m = matches[-1] if matches else re.search(rf'(?<![.\d])({COUNT_VALUE})\s*$', prefix, re.I)
+        if not m or re.search(r'(?:高|厚|径|深|[ØøΦφ]|diameter|depth)\s*$', prefix[:m.start()], re.I):
+            return None
+        raw = m[1].lower()
         try:
-            value = number(m[1])
+            value = _COUNT_WORDS[raw] if raw in _COUNT_WORDS else number(raw)
         except ValueError:
             return None
-        return int(value) if value > 0 and value == int(value) else None
+        return int(value) if value > 0 else None
 
-    locations = []
-    bore_word = r'通孔|盲孔|轴孔|贯[穿通](?:的)?孔|through[ -]hole|blind hole'
-    projection = r'凸台|柱子|立柱|筋|翅片|叶片|根[^，,。；]{0,6}圆柱'
-    for sentence in re.findall(r'[^。；;\n]+', text):
-        if re.search(_RELATION, sentence, re.I) or re.search(r'无需|不要|不做|不加|禁止|取消|without\b', sentence, re.I):
+    locations, parent_count, parent_layout = [], None, None
+    bore_word = r'通孔|盲孔|轴孔|贯[穿通](?:的)?孔|through[ -]holes?|blind holes?'
+    projection = r'凸台|柱子|立柱|筋|翅片|叶片|(?<=根)一体圆柱|(?<=根)圆柱|\b(?:ribs?|fins?|boss(?:es)?|blades?)\b'
+    support = next((b for b in _BOX_DIMENSIONS.finditer(text) if
+                    re.search(r'(底板|背板)\s*$', text[:b.start()]) or
+                    re.match(r'的?\s*(底板|背板)', text[b.end():])), None)
+    base = _quantity(support['z'], support['unit'] or unit, units['scale'])[0] if support else None
+    corners = r'(?:四|4)\s*(?:个)?角|four corners'
+    if re.search(r'圆(?:盘|法兰|背板|板|环)|\b(?:disc|disk)\b', text, re.I):
+        for axis, value, quote in explicit_extents(source, sources):
+            if axis == 'x' and not _BOX_DIMENSIONS.search(quote):
+                yield quote, dict(feature='outer_cylinder', diameter=value)
+    for sentence in re.split(r'[。；;\n]|\.(?=\s|$)', text):
+        if re.search(_RELATION, sentence, re.I):
             continue
-        raised = re.search(projection, sentence)
-        if raised:
+        raised = re.search(projection, sentence, re.I)
+        if raised and not _negated(sentence, raised.start()):
             group = re.split(r'[，,](?=[^，,]*?(?:通孔|盲孔))', sentence)[0]
+            start = max(group.rfind('，', 0, raised.start()), group.rfind(',', 0, raised.start())) + 1
+            group = group[start:]
             n = count(group, projection)
+            layout = 'corners' if re.search(corners, group, re.I) else None
+            if layout and (n is None or n == 1 and re.search(r'各|每|each', group, re.I)):
+                n = 4
             if n:
                 points = _centers(group, scale)
                 locations = points if len(points) == n else []
+                parent_count, parent_layout = n, layout
+                equal = bool(re.search(r'均布|等间距|均匀|evenly spaced', group, re.I))
+                limits = None
+                sweep = first = None
+                direction = re.search(r'(?:沿|along)\s*([xy])\b\s*(?:轴|方向)?\s*(均布|排列|分布|等距)?', group, re.I | re.ASCII)
+                if direction:
+                    axis = direction[1].lower()
+                    layout = axis if direction[2] else ('y' if axis == 'x' else 'x')
+                    values = re.findall(rf'{layout}\s*=\s*([+-]?\d+(?:\.\d+)?)', group, re.I)
+                    if len(values) == 2:
+                        limits = sorted(float(v)*scale for v in values)
+                turn = re.search(r'(逆时针|顺时针|counterclockwise|clockwise)[^\d。；]*?(\d+(?:\.\d+)?)\s*(?:°|度|degrees?)', text, re.I)
+                if turn and re.search('叶片|blade', group, re.I) and len(re.findall(r'逆时针|顺时针|(?:counter)?clockwise', text, re.I)) == 1:
+                    layout = 'radial'
+                    sign = -1 if turn[1].lower() in ('顺时针', 'clockwise') else 1
+                    sweep = sign*float(turn[2])
+                    if re.search(r'从\s*[-−]Z\s*看', text, re.I):
+                        sweep *= -1
+                    initial = re.search(r'[从由]\s*([+-][xy])\s*(?:方向)?起', text, re.I)
+                    if initial:
+                        first = ('+X', '+Y', '-X', '-Y').index(initial[1].upper())*90
+                    offset = text.index(group)
+                    group = text[min(offset, turn.start()):max(offset+len(group), turn.end())]
+                spacing_axis = re.search(r'([xy])\s*(?:向|方向|轴)?\s*中心(?:线)?(?:间)?距', group, re.I)
                 yield group, dict(feature='projection', count=n, centers=locations,
-                                  depth=length(group, r'(?<!总)高(?:度)?'),
-                                  diameter=length(group, '直径') if '柱' in group else None,
-                                  width=length(group, '厚(?:度)?') if '平行' in group else None)
-        cavity = re.search(r'内腔|凹槽|凹腔', sentence)
-        if cavity and re.search(r'矩形|长方形', sentence):
+                                  depth=length(group, r'(?<!总)高(?:度)?|height'),
+                                  diameter=length(group, '直径|diameter') if '柱' in group or '凸台' in group else None,
+                                  width=length(group, '厚(?:度)?|thickness') if layout in ('x','y') or '平行' in group else None,
+                                  layout=layout, limits=limits, base_thickness=base, equally_spaced=equal,
+                                  spacing=length(group, '中心(?:线)?间距|中心距|pitch'),
+                                  spacing_axis=spacing_axis[1].lower() if spacing_axis else None,
+                                  full_span=True if re.search(r'贯穿(?:整个|全)|全[宽长]|full (?:width|length)', group, re.I) else None,
+                                  sweep_degrees=sweep, start_degrees=first)
+        cavity = re.search(r'内腔|凹槽|凹腔|pocket', sentence, re.I)
+        if cavity and not _negated(sentence, cavity.start()) and re.search(r'矩形|长方形|rectangular', sentence, re.I):
             desc = sentence[cavity.start():]
             rect = re.search(rf'(\d+(?:\.\d+)?)\s*[×x*]\s*(\d+(?:\.\d+)?)\s*({_METRIC_UNIT})?', desc, re.I)
             if rect:
                 factor = _quantity(1, rect[3])[0] if rect[3] else scale
                 yield sentence, dict(feature='pocket', size=[float(rect[i])*factor for i in (1,2)],
-                                     depth=length(desc, '深(?:度)?'))
+                                     centered=True if re.search('居中|中心|cent(?:er|re)ed', sentence, re.I) else None,
+                                     depth=length(desc, '深(?:度)?|depth'))
         for clause in re.split(r'(?<=圆角)[，,]', sentence) if re.search('圆角|fillet', sentence, re.I) else ():
             radius = length(clause, r'\bR|R(?=\s*\d)')
-            if radius:
+            if radius and not _negated(clause, clause.find('R')):
                 surface = ('cylinder' if re.search(r'直线边|竖棱|直边', clause)
                            else 'torus' if '圆边' in clause else None)
                 yield clause, dict(feature='blend', radius=radius, surface=surface,
                                    count=count(clause, r'棱|边') if surface and not raised else None)
-        # Split independent bore descriptions without splitting coordinate pairs.
+        # Preserve coordinate pairs and depth clauses, including before a
+        # negated request. Do not reuse the stock or pitch circle diameter.
         start = 0
         holes = list(re.finditer(bore_word, sentence, re.I))
         for i, hole in enumerate(holes):
             stop = len(sentence)
             if i+1 < len(holes):
-                comma = re.search(r'[，,]', sentence[hole.end():holes[i+1].start()])
+                between = sentence[hole.end():holes[i+1].start()]
+                # Trailing dimensions belong to the first bore. A new feature
+                # clause starts at the separator before its owner or quantity.
+                separators = list(re.finditer(r'[，,](?![^()（）]*[)）]|\s*(?:孔?深|depth))|\b(?:and|or|but)\b|另开|而是', between, re.I))
+                comma = next((s for s in separators if _NEGATED.match(between[s.end():].lstrip())),
+                             separators[0] if separators else None)
                 if not comma:
                     break
                 stop = hole.end()+comma.start()
             group = sentence[start:stop]
             start = stop+1
+            if _negated(sentence, hole.start()):
+                prefix = _BREAK.split(sentence[:hole.start()])[-1]
+                excluded = sentence[hole.start()-len(prefix):stop]
+                points = _centers(excluded, scale)
+                if points or not re.search(r'左|右|侧|顶|底|角|[个处]', excluded):
+                    yield excluded, dict(feature='bore', count=0, diameter=length(excluded, r'直径|孔径|[ØøΦφ]|diameter'),
+                                         centers=points, centered=True if not points and _CENTERED.search(excluded) else None,
+                                         through=not bool(re.search('盲孔|blind', hole[0], re.I)))
+                continue
             pitch = re.search(rf'(?:直径\s*{_NUMBER}\s*(?:{_UNIT})?\s*的?\s*(?:分度圆|节圆)|(?:分度圆|节圆|PCD)\s*(?:直径)?\s*{_NUMBER}\s*(?:{_UNIT})?)', group, re.I)
             points = _centers(group, scale)
             blind = bool(re.search('盲孔|blind hole', group, re.I))
-            if not pitch and not points and not blind and 'hole_through' in kinds:
-                continue
             ring = length(pitch[0], r'直径|PCD|分度圆|节圆') if pitch else None
             segment = group[pitch.end():] if pitch else group
-            diameter = length(segment, r'直径|孔径|[ØøΦφ]')
-            if re.search('每(?:根|个|处)', group):
-                points = locations
-            elif not points and re.search('中心|居中|centered', group, re.I) and not pitch:
-                points = [(0., 0.)]
+            if not pitch and not points:
+                local_start = re.search(rf'[^，,]*(?:{bore_word}).*', segment, re.I)
+                if local_start:
+                    segment = local_start[0]
+            diameter = length(segment, r'直径|孔径|[ØøΦφ]|diameter')
             n = count(segment, bore_word)
+            each = re.search('每(?:根|个|处)|each ', group, re.I)
+            layout = 'corners' if re.search(corners, segment, re.I) else None
+            if each and parent_count and n in (None, 1):
+                points, n, layout = locations, parent_count, parent_layout
+            elif layout and n in (None, 1):
+                n = 4
+            centered = not (points or pitch or each) and bool(re.search(r'中心|居中|cent(?:er|re)ed', segment, re.I))
+            if centered and n is None:
+                n = 1
+            if (not pitch and not points and not blind and not layout and not each and 'hole_through' in kinds
+                    and (not centered or 'hole_position' in kinds)):
+                continue
             if ring is not None and n and len(points) == 1 and '均布' in group:
                 angle = math.atan2(points[0][1], points[0][0])
                 points = [(ring/2*math.cos(angle+math.tau*i/n), ring/2*math.sin(angle+math.tau*i/n))
                           for i in range(n)] if n <= 512 else []
-            if diameter or points or n:
+            entrance = None
+            if blind:
+                if re.search(r'上表面|顶面|柱顶|向下|from (?:the )?top', segment, re.I):
+                    entrance = '+z'
+                elif re.search(r'下表面|底面|向上|from (?:the )?bottom', segment, re.I):
+                    entrance = '-z'
+            if diameter or points or n or blind:
                 yield group, dict(feature='bore', diameter=diameter, through=not blind,
-                                  depth=length(segment, '深(?:度)?') if blind else None,
-                                  count=n or len(points) or None, centers=points,
+                                  depth=length(segment, '深(?:度)?|depth') if blind else None,
+                                  count=n or len(points) or None, centers=points, centered=centered or None,
+                                  entrance=entrance, layout=layout, on_projection=True if each and parent_count else None,
                                   pitch_diameter=ring, equally_spaced=bool(pitch and '均布' in group))
+
+
+def bind_bore_inventory(checks):
+    bores = [c for c in checks if (c.get('pattern') or {}).get('feature') == 'bore' and c['pattern'].get('count') != 0]
+    if bores and all(c['pattern'].get('count') for c in bores) and not any(c['kind'] == 'hole_count' for c in checks):
+        bores[0]['pattern'] = dict(bores[0]['pattern'], total_bores=sum(c['pattern']['count'] for c in bores))
 
 
 def measured_feature_change(objective, sources, state):
@@ -1206,20 +1366,86 @@ def measured_feature_change(objective, sources, state):
     old, new = (_quantity(m[i], m[i+1] or unit) for i in (2, 4))
     if old[1] != 'mm' or new[1] != 'mm' or old == new or new[0] <= 0:
         return
-    matches = [r for r in rows if (r.get('pattern') or {}).get(field) == old[0]]
-    if len(matches) != 1 or any(r['kind'] not in {'overall_dimension', 'solid_count', 'feature_pattern'} for r in rows):
+    # Match the target against the frozen group in the revision's own frame.
+    # A previous dimension alone cannot identify a member of an array.
+    subject = objective[:m.start()] + objective[m.end():]
+    # A following location may select the edit or identify what to keep.
+    # Leave conflicting or multi-action requests to the planner.
+    exclude = re.search(r'除[^。；]*?外|except\b|excluding\b', subject, re.I)
+    locations = [clause for clause in _BREAK.split(subject) if _centers(clause, 1)]
+    reserved = [c for c in locations if _NEGATED.search(c) or re.search(r'保留|保持|不变|不改|preserve|keep', c, re.I)]
+    if reserved:
+        if len(reserved) != len(locations):
+            return
+        exclude = True
+    if _negated(objective, m.start()):
         return
+    points = _centers(subject, _quantity(1, unit)[0])
+    matches = [r for r in rows if (r.get('pattern') or {}).get(field) == old[0]]
+    if re.search(r'孔|\b(?:hole|bore)s?\b', subject, re.I):
+        matches = [r for r in matches if r['pattern']['feature'] == 'bore']
+    if points:
+        matches = [r for r in matches if all(any(math.dist(p, q) < 1e-6
+                   for q in r['pattern'].get('centers', ())) for p in points)]
+    if len(matches) != 1 or any(r['kind'] not in {'overall_dimension', 'solid_count', 'feature_pattern', 'bounding_box'} for r in rows):
+        return
+    target = matches[0]['pattern']
+    centers = target.get('centers') or []
+    n = target.get('count')
+    quantity = re.search(rf'({COUNT_VALUE})\s*(?:个|处|根|条|\s+holes?\b)', subject, re.I)
+    if quantity and (not points or quantity.start() < m.start()) and not exclude:
+        raw = quantity[1].lower()
+        if (_COUNT_WORDS[raw] if raw in _COUNT_WORDS else number(raw)) != (len(points) or n):
+            return
+    # A noun phrase can reference one member even when only one group
+    # has this diameter. Leave unbound references to the planner.
+    if not points and n != 1 and not quantity and not re.search(
+            rf'全[部体]|所有|整组|\ball\b|(?:将|把)\s*{_HOLE_CLASS_ZH}孔(?:的)?\s*(?:[，,。]|$)', subject, re.I):
+        return
+    if not points and n != 1 and re.search(
+            r'首|第|末|左|右|前|后|最|单个|其中|坐标|[XY]\s*=|\b(?:first|last|left|right|single|one)\b', subject, re.I):
+        return
+    retained = []
+    if points:
+        if target['feature'] != 'bore' or len(centers) != n:
+            return
+        retained = [p for p in centers if not any(math.dist(p, q) < 1e-6 for q in points)]
+        if len(retained)+len(points) != n:
+            return
+        if exclude:
+            if not retained:
+                return
+            points, retained = retained, points
+    elif exclude:
+        return
+
     checks = []
     for row in rows:
         pattern = row.get('pattern')
         if row is matches[0]:
             pattern = {**pattern, field: new[0]}
+            if retained:
+                # Both subsets retain every coordinate. Neither subset alone
+                # is a full, uniformly spaced circle.
+                pattern.update(count=len(points), centers=points, equally_spaced=False)
         checks.append(dict(check_id=row['check_id'], kind=row['kind'], scope=row['scope'],
                            **({'pattern': pattern} if pattern else {}),
-                           comparison=dict(op='eq', value=row['values'][0],
-                                           unit='mm' if row['kind'] == 'overall_dimension' else 'count'),
+                           comparison=dict(op='eq', value=0 if row['kind'] == 'bounding_box' else row['values'][0],
+                                           unit='mm' if row['kind'] in {'overall_dimension','bounding_box'} else 'count'),
                            binding_ref=sources[0]['source_input_id'], source_kind=sources[0]['source_kind'],
                            description=f"{row['kind']} ({row['check_id']})", source_quote=objective))
+        if row is matches[0] and retained:
+            checks.append({**checks[-1], 'check_id': row['check_id']+'-preserved',
+                           'description':'保留未选中的孔位及尺寸',
+                           'pattern':{**target, 'centers':retained, 'count':len(retained), 'equally_spaced':False}})
+    bind_bore_inventory(checks)
+    if target['feature'] == 'bore' and (bounds := baseline.get('bounds_mm')) and not any(
+            c['kind'] == 'bounding_box' for c in checks):
+        region = {f'{side}_mm': [bounds[f'{axis}_{side}'] for axis in 'xyz'] for side in ('min','max')}
+        checks.append(dict(check_id='preserved-bounds', kind='bounding_box', scope={'component_region':region},
+                           comparison=dict(op='eq', value=0, unit='mm'), description='保留原实体的空间范围',
+                           binding_ref=sources[0]['source_input_id'], source_kind=sources[0]['source_kind'],
+                           source_quote=objective))
     contract = dict(schema_version='engineering-acceptance.v2', objective=objective, checks=checks)
     bind_verification_intent(contract, sources)
     return contract

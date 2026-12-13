@@ -194,8 +194,8 @@ class HoleGroupRef(AcceptanceModel):
 
 class FeaturePattern(AcceptanceModel):
     """A server-bound group of analytic features on the final solid, in mm."""
-    feature: Literal['bore', 'projection', 'blend', 'pocket']
-    count: int | None = Field(default=None, ge=1)
+    feature: Literal['bore', 'projection', 'blend', 'pocket', 'outer_cylinder']
+    count: int | None = Field(default=None, ge=0)
     diameter: Quantity | None = None
     depth: Quantity | None = None
     through: bool | None = None
@@ -206,12 +206,32 @@ class FeaturePattern(AcceptanceModel):
     size: tuple[Quantity, Quantity] | None = None
     radius: Quantity | None = None
     surface: Literal['torus', 'cylinder'] | None = None
+    centered: bool | None = None
+    entrance: Literal['+z', '-z'] | None = None
+    total_bores: int | None = Field(default=None, ge=1)
+    layout: Literal['corners', 'x', 'y', 'radial'] | None = None
+    limits: tuple[float, float] | None = None
+    spacing: Quantity | None = None
+    spacing_axis: Literal['x', 'y'] | None = None
+    full_span: bool | None = None
+    on_projection: bool | None = None
+    base_thickness: Quantity | None = None
+    sweep_degrees: float | None = None
+    start_degrees: float | None = None
+
+    @model_validator(mode='after')
+    def counted_group(self):
+        if self.count == 0 and (self.feature != 'bore' or self.through is None):
+            raise ValueError('a zero count requires an excluded bore type')
+        return self
 
     @model_serializer(mode='wrap')
     def geometry_fields(self, handler):
         result = handler(self)
-        if self.surface is None:
-            result.pop('surface', None)
+        for name in ('surface', 'centered', 'entrance', 'total_bores', 'layout', 'limits', 'spacing',
+                     'spacing_axis', 'full_span', 'on_projection', 'base_thickness', 'sweep_degrees', 'start_degrees'):
+            if result.get(name) is None:
+                result.pop(name, None)
         return result
 
 

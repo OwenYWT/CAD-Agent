@@ -10,26 +10,53 @@ def _contains(outer, inner, tolerance):
                zip(outer['center'], inner['center'], outer['size'], inner['size']))
 
 
-def surface_inventory(shape, tolerance):
+def _radial_ends(wire, origin, tolerance):
+    """Polar angles of the inner and outer end edges of a radial profile."""
+    chords = []
+    for edge in wire.Edges():
+        points = [(v.X-origin[0], v.Y-origin[1]) for v in edge.Vertices()]
+        if len(points) != 2 or abs(math.hypot(*points[0])-math.hypot(*points[1])) > tolerance:
+            continue
+        (x, y), (u, v) = points
+        if math.hypot(x+u, y+v) > tolerance:
+            chords.append((math.hypot(x, y), math.degrees(math.atan2(y+v, x+u))))
+    if len(chords) != 2:
+        return None
+    (r, a), (s, b) = sorted(chords)
+    if s-r > tolerance:
+        return dict(root_radius=r, tip_radius=s, start_degrees=a, sweep_degrees=math.remainder(b-a, 360))
+
+
+def surface_inventory(shape, tolerance, *, radial=False):
+    bounds = shape.BoundingBox()
+    origin = [(bounds.xmin+bounds.xmax)/2, (bounds.ymin+bounds.ymax)/2]
     levels = defaultdict(list)
     footprints = {}
     radii = defaultdict(int)
+    cylinders = []
     for face in shape.Faces():
         kind = face.geomType()
         if kind == 'PLANE' and face.normalAt().z > 1 - 1e-8:
             # The outer boundary, unlike the area centroid, is independent of holes.
-            b = face.outerWire().BoundingBox()
+            wire = face.outerWire()
+            b = wire.BoundingBox()
             z = round(b.zmin, 7)
             # A full-width rib divides its support into disconnected planar strips.
             footprints[z] = footprints[z].add(b) if z in footprints else b
             levels[z].append(dict(
-                center=[(b.xmax+b.xmin)/2, (b.ymax+b.ymin)/2], size=[b.xlen, b.ylen]))
+                center=[(b.xmax+b.xmin)/2, (b.ymax+b.ymin)/2], size=[b.xlen, b.ylen],
+                **({'radial': _radial_ends(wire, origin, tolerance)} if radial else {})))
         elif kind in ('TORUS', 'CYLINDER'):
             s = BRepAdaptor_Surface(face.wrapped, True)
             if kind == 'TORUS':
                 radii['torus', s.Torus().MinorRadius()] += 1
             elif s.LastUParameter() - s.FirstUParameter() < math.tau - 1e-8:
                 radii['cylinder', s.Cylinder().Radius()] += 1
+            else:
+                cyl = s.Cylinder()
+                if (abs(cyl.Axis().Direction().Z()) > 1-1e-8 and
+                        math.dist(cyl.Location().Coord()[:2], origin) <= tolerance):
+                    cylinders.append(dict(diameter=2*cyl.Radius(), depth=face.BoundingBox().zlen))
     heights = sorted(levels)
     projections, pockets = [], []
     for i, z in enumerate(heights):
@@ -42,18 +69,22 @@ def surface_inventory(shape, tolerance):
                          if footprints[h].xmin <= top.xmin+tolerance and footprints[h].xmax >= top.xmax-tolerance
                          and footprints[h].ymin <= top.ymin+tolerance and footprints[h].ymax >= top.ymax-tolerance), None)
             if base is not None:
-                projections.append(dict(count=len(faces), depth=z-base, centers=[f['center'] for f in faces],
-                                        sizes=[f['size'] for f in faces]))
+                projections.append(dict(count=len(faces), depth=z-base, top=z, extent=[bounds.xlen, bounds.ylen],
+                                        centers=[f['center'] for f in faces],
+                                        sizes=[f['size'] for f in faces], origin=origin, base_thickness=base-bounds.zmin,
+                                        **({'radial': [f['radial'] for f in faces]} if radial else {})))
         for face in faces:
             rim = next((h for h in heights[i+1:] if any(_contains(top, face, tolerance)
                                                         for top in levels[h])), None)
             if rim is not None:
-                pockets.append(dict(depth=rim-z, **face))
-    return dict(projection=projections, pocket=pockets, blend=[dict(surface=k, radius=r, count=n) for (k, r), n in sorted(radii.items())])
+                pockets.append(dict(depth=rim-z, origin=origin, **face))
+    return dict(outer_cylinder=cylinders, projection=projections, pocket=pockets, blend=[dict(surface=k, radius=r, count=n) for (k, r), n in sorted(radii.items())])
 
 
-def bore_inventory(shape, passages, tolerance, exterior, through_passage):
+def bore_inventory(shape, passages, tolerance, exterior, through_passage, *, projections=None):
     """Use the same material and exterior-connection proof as the full inventory."""
+    bounds = shape.BoundingBox()
+    origin = [(bounds.xmin+bounds.xmax)/2, (bounds.ymin+bounds.ymax)/2]
     bores = []
     for hole in passages:
         if not hole['complete']:
@@ -66,6 +97,12 @@ def bore_inventory(shape, passages, tolerance, exterior, through_passage):
         closed_end = (sum(open_ends) == 1 and not proof['blocking_solids']
                       and max(blocked) >= math.pi * (hole['diameter']/2 - tolerance)**2)
         bores.append(dict(center=hole['origin'][:2], axis=hole['axis'], diameter=hole['diameter'], depth=hole['depth'],
-                          through=True if clear else False if closed_end else None,
+                          origin=origin, through=True if clear else False if closed_end else None,
+                          entrance=('+z' if open_ends[1] else '-z') if closed_end and abs(hole['axis'][2]-1) <= tolerance else None,
                           interval=proof['passage_interval_mm'], blocked_end_area=blocked))
+        if projections is not None:
+            bores[-1]['on_projection'] = bool(open_ends[1] and abs(hole['axis'][2]-1) <= tolerance and any(
+                abs(row['top']-hole['end']) <= tolerance and
+                any(math.dist(center, hole['origin'][:2]) <= tolerance for center in row['centers'])
+                for row in projections))
     return bores

@@ -63,13 +63,13 @@ interface AgentPanelProps {
   onReviewDraft?: (note: string) => void;
   context: EngineeringDomain; connection: ConnectionState; suggestedPrompt?: string;
   onSend: (text:string,basis?:RequirementBasis)=>boolean;
-  onCancel?:()=>void;onPreview?:()=>void;onCollapse?:()=>void;embedded?:boolean;
+  onNewTask?:()=>void;onCancel?:()=>void;onPreview?:()=>void;onCollapse?:()=>void;embedded?:boolean;
   selectionLabel?:string;onClearSelection?:()=>void;blockedReason?:string;
-  onRetry?:()=>Promise<void>;onRecover?:(target:string,featureId?:string)=>void;onReview?:()=>void;isAdmin?:boolean;canModify?:boolean;canConfirm?:boolean;
+  onRetry?:(reply?:{question_id:string;answer:string})=>Promise<void>;onRecover?:(target:string,featureId?:string)=>void;onReview?:()=>void;isAdmin?:boolean;canModify?:boolean;canConfirm?:boolean;
   document?:CloudDocument | null;
 }
 
-export default function AgentPanel({mainThread=false,modelArtifact,viewError,onReviewDraft,context,connection,suggestedPrompt='',onSend,onCancel,onPreview,onCollapse,embedded=false,selectionLabel,onClearSelection,blockedReason,onRetry,onRecover,onReview,isAdmin=false,canModify=true,canConfirm=canModify,document}:AgentPanelProps) {
+export default function AgentPanel({mainThread=false,modelArtifact,viewError,onReviewDraft,context,connection,suggestedPrompt='',onSend,onNewTask,onCancel,onPreview,onCollapse,embedded=false,selectionLabel,onClearSelection,blockedReason,onRetry,onRecover,onReview,isAdmin=false,canModify=true,canConfirm=canModify,document}:AgentPanelProps) {
   const panel=useSessionStore(state=>state.getActivePanel());
   const task=taskState(panel,document);
   const [input,setInput]=useState(suggestedPrompt);const [pendingRequest,setPendingRequest]=useState<string|null>(null);
@@ -117,9 +117,22 @@ export default function AgentPanel({mainThread=false,modelArtifact,viewError,onR
       setError(task.continuationOnly && !task.recoveryObjective ? '当前线程没有可恢复的具体需求，请补充建模目标。' : null);
     }
   };
+  const confirmation = task.status === 'waiting_confirmation' ? panel.durable?.confirmation : null;
+  const recovery = task.snapshot?.recovery_question;
+  const question = confirmation?.question_id || recovery?.question_id;
+  const answering = !!question;
+  const restoring = (task.status === 'waiting_confirmation' && !confirmation) ||
+    (!!task.taskId && !task.snapshot && ['failed','timed_out'].includes(task.status || ''));
+  const [draftFor,setDraftFor] = useState<string>();
+  const staleDraft = !!input.trim() && draftFor !== undefined && draftFor !== question;
+  const mayAnswer = recovery ? canModify && !!onRetry : canConfirm;
   const reviewRequest=(withBasis=false)=>{
-    if(!input.trim() || task.running || pendingRequest)return;
+    if(!input.trim() || task.running || pendingRequest || restoring || staleDraft)return;
     followLatest.current = true;
+    if (answering) {
+      if (mayAnswer) void submitServerConfirmation(true,input.trim());
+      return;
+    }
     if (task.phase === 'candidate' && onReviewDraft) { onReviewDraft(input.trim()); return; }
     if(blockedReason){setError(blockedReason);return;}
     // A continuation after failure is a retry action, never a new objective consisting of “继续”.
@@ -142,9 +155,14 @@ export default function AgentPanel({mainThread=false,modelArtifact,viewError,onR
     setInput('');setPendingRequest(null);setError(null);
   };
   const submitServerConfirmation=async(accepted:boolean, answer="")=>{
-    const confirmation=panel.durable?.confirmation;if(!confirmation || confirmationPending || task.status!=='waiting_confirmation')return;
+    if (confirmationPending || (!confirmation && !recovery)) return;
     setConfirmationPending(true);setError(null);
-    try{await confirmDurableTask(confirmation.workflow_run_id,accepted,accepted?answer:'用户拒绝当前执行计划',confirmation.question_id);}
+    try {
+      if (recovery && onRetry) await onRetry({question_id:recovery.question_id,answer});
+      else if (confirmation) await confirmDurableTask(confirmation.workflow_run_id,accepted,
+        accepted?answer:'用户拒绝当前执行计划',confirmation.question_id,confirmation.plan_hash);
+      if (answer) setInput(current=>current.trim()===answer?'':current);
+    }
     catch(cause){setError(cause instanceof EngineeringApiError && cause.code==='confirmation_not_waiting'?'任务状态已变化，正在等待最新状态。':cause instanceof Error?cause.message:'任务确认失败');}
     finally{setConfirmationPending(false);}
   };
@@ -174,6 +192,9 @@ export default function AgentPanel({mainThread=false,modelArtifact,viewError,onR
       {pendingRequest ? <div className="ww-request-message" aria-label="待确认的需求"><p data-i18n-skip>{pendingRequest}</p></div> : null}
       {pendingRequest && (!task.hasSaved || reviseRequirements) ? <RequirementCard key={pendingRequest} objectiveInThread objective={pendingRequest} profile={profile} initialBasis={reviseRequirements ? contextValue?.requirement_basis || panel.requirementBasis || undefined : undefined} onBack={()=>{setPendingRequest(null);setReviseRequirements(false);}} onConfirm={basis=>execute(basis)} disabled={task.running || !canModify}/>:null}
       {pendingRequest && task.hasSaved && !reviseRequirements ? <div className="ww-agent-confirmation" data-task-phase="needs_input"><p>确认本次修改</p><p>目标：{selectionLabel || '当前已保存版本'}。修改明确尺寸或依据时，请先重新确认需求；原版本记录保留。</p><div className="mt-3 flex flex-wrap gap-2"><button className="workspace-button" onClick={()=>setPendingRequest(null)} type="button">返回修改</button><button className="workspace-button" onClick={()=>setReviseRequirements(true)} type="button">修改需求尺寸或依据</button><button className="workspace-button workspace-button--primary" onClick={()=>execute()} type="button">确认并执行</button></div></div>:null}
+      {recovery && onRetry && !pendingRequest && <DesignAnswer key={recovery.question_id}
+        question={recovery.question} references={recovery.part_references} disabled={confirmationPending || !canModify}
+        onAnswer={answer=>void submitServerConfirmation(true,answer)}/>}
       {task.status==='waiting_confirmation' && panel.durable?.confirmation?.question_id ?
         <DesignAnswer key={panel.durable.confirmation.question_id} question={panel.durable.confirmation.reason}
           references={panel.durable.confirmation.part_references}
@@ -187,13 +208,18 @@ export default function AgentPanel({mainThread=false,modelArtifact,viewError,onR
       {selectionLabel ? <div className="ww-chat-selection" data-testid="agent-selection">已选中：<span data-i18n-skip>{selectionLabel}</span>
         {onClearSelection ? <button type="button" onClick={onClearSelection}>清除本次 AI 选择</button> : null}</div> : null}
       {blockedReason && !onReviewDraft ? <p role="status" className="ww-chat-notice">{blockedReason}</p> : null}
-      <ChatComposer inputRef={composer} label="询问 Agent" submitLabel="发送需求" value={input} onChange={setInput} onSubmit={()=>reviewRequest()}
-        placeholder={pendingRequest ? "请先确认上方的建模条件" : onReviewDraft ? "描述你希望怎样修改这个候选模型…" : "继续描述你的设计…"}
-        disabled={!!pendingRequest || (!canModify && !onReviewDraft)}
-        sendDisabled={task.running || (!!blockedReason && !onReviewDraft)}
+      {question && !pendingRequest && <div className="ww-chat-notice">
+        正在回答：{recovery?.question || confirmation?.reason}
+        {onNewTask && canModify && <button type="button" className="workspace-button"
+          onClick={onNewTask}>另开任务</button>}</div>}
+      {staleDraft && <p role="status">原问题已变化，请核对并编辑补充内容。</p>}
+      <ChatComposer inputRef={composer} label="询问 Agent" submitLabel={answering?"提交补充":"发送需求"} value={input} onChange={value=>{setDraftFor(question);setInput(value);}} onSubmit={()=>reviewRequest()}
+        placeholder={answering ? "补充当前设计问题…" : pendingRequest ? "请先确认上方的建模条件" : onReviewDraft ? "描述你希望怎样修改这个候选模型…" : "继续描述你的设计…"}
+        disabled={answering ? !mayAnswer || confirmationPending : !!pendingRequest || (!canModify && !onReviewDraft)}
+        sendDisabled={restoring || staleDraft || (answering ? !mayAnswer || confirmationPending : task.running || (!!blockedReason && !onReviewDraft))}
         onStop={task.running && mainThread ? onCancel : undefined}
         stopDisabled={!canModify || !task.taskId || task.status === 'cancelling'}
-        tools={canModify && !pendingRequest ? <>
+        tools={canModify && !pendingRequest && !answering ? <>
           {input.trim() && !task.running && !onReviewDraft && <button className="ww-chat-tool" type="button" title="补充设计依据" aria-label="补充设计依据"
             onClick={()=>reviewRequest(true)}><Icon name="compose" size={18}/></button>}
           {suggestions.length > 0 && <details className="ww-chat-suggestions" ref={examples}

@@ -59,9 +59,12 @@ async def revision_geometry_baseline(connection, document_id: UUID, revision_id:
     if measured.contract_sha256 != parsed.digest() or acceptance_outcome(parsed, measured.evidence) != 'passed':
         raise ValueError('Geometry baseline is not bound to its sealed acceptance contract')
     by_id = {c.check_id: c for c in parsed.checks}
+    steps = [a for a in report.get('artifacts', []) if a['format'] == 'step' and a.get('solid_count') == 1]
+    bounds = steps[0].get('bounds_mm') if len(steps) == 1 else None
     return {'revision_id': str(revision_id), 'evidence_id': str(row['id']),
         'evidence_sha256': row['evidence_hash'], 'acceptance_digest': parsed.digest(),
         'artifact_sha256s': [a['sha256'] for a in report.get('artifacts', [])],
+        'bounds_mm': bounds,
         'measurements': [{'kind': by_id[r.check_id].kind, 'scope': by_id[r.check_id].scope.model_dump(mode='json'),
                           'check_id': r.check_id, 'values': list(r.measured),
                           **({'pattern': by_id[r.check_id].pattern.model_dump(mode='json', exclude_none=True)}

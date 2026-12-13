@@ -13,7 +13,7 @@ from sqlalchemy import text
 from app.domain.runs import WorkflowCreated
 from app.execution.canonical import canonical_sha256
 from app.repositories.runs import append_workflow_event
-from app.services.cloud_documents import DocumentConflict, enqueue_operation
+from app.services.cloud_documents import DocumentConflict, enqueue_operation, document_for_operation, may_modify_document
 from app.services.run_state import create_workflow
 from app.services.provider_budgets import admit as admit_provider_budget
 
@@ -31,7 +31,7 @@ async def native_import_is_queued(connection: AsyncConnection, workflow_id: UUID
 async def create_document_workflow(
     connection: AsyncConnection, *, tenant_id: UUID, project_id: UUID,
     requested_by_principal_id: UUID, kind: str, idempotency_key: str,
-    request_payload: dict[str, Any], import_uploaded: bool = False,
+    request_payload: dict[str, Any], import_uploaded: bool = False, defer_generation: bool = False,
 ) -> WorkflowCreated:
     created = await create_workflow(
         connection, tenant_id=tenant_id, project_id=project_id,
@@ -48,6 +48,8 @@ async def create_document_workflow(
         if not import_uploaded:
             raise ValueError("导入文件尚未上传，请使用原始文件继续导入")
     await admit_provider_budget(connection, tenant_id=tenant_id, workflow_id=created.workflow_id)
+    if defer_generation:
+        return created
     await enqueue_operation(
         connection, workflow_id=created.workflow_id, tenant_id=tenant_id,
         principal_id=requested_by_principal_id, payload=request_payload,
@@ -76,3 +78,17 @@ async def create_document_workflow(
             )},
         )
     return created
+
+
+async def check_planning_access(connection, request) -> None:
+    if not await may_modify_document(connection, request.tenant_id, request.principal_id, request.project_id):
+        raise PermissionError('当前工作区的设计权限已失效')
+
+
+async def generation_snapshot_version(connection: AsyncConnection, created: WorkflowCreated, payload: dict) -> int | None:
+    if created.replayed:
+        saved = await connection.scalar(text(
+            'SELECT payload FROM workflow_dispatches WHERE workflow_id=:id'), {'id': created.workflow_id})
+        return saved['expected_state_version'] if saved and saved.get('deferred_document_queue') else None
+    doc = await document_for_operation(connection, payload)
+    return doc['state_version']

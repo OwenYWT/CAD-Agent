@@ -25,7 +25,7 @@ from app.models.workflow_requests import (
 from app.models.native_modification import (FreeCADParameterUpdateV1, FreeCADNativeEditV1, FreeCADStructuredModificationV1)
 from app.services.workflow_dispatch import persist_dispatch, start_dispatch, acknowledge_dispatch
 from app.config import settings
-from app.services.workflow_admission import create_document_workflow, native_import_is_queued
+from app.services.workflow_admission import create_document_workflow, native_import_is_queued, generation_snapshot_version
 from app.services.run_state import (
     IllegalTransition,
     create_workflow,
@@ -229,6 +229,11 @@ async def start_mcad_agent_v2_workflow(
             await put_object(source.object_key(tenant_id, branch_id), native_import_bytes,
                 content_type="application/x-freecad" if source.format == "fcstd" else "model/step", if_absent=True)
     async with tenant_transaction(tenant_id, principal_id) as connection:
+        # Only new, independent designs can plan from a read-only document snapshot.
+        context = request_payload.get('operation_context') or {}
+        deferred = operation == 'generate' and not any(context.get(k) for k in (
+            'native_import', 'selection_context', 'feature_lease_token', 'source_candidate_revision_id',
+            'rebased_from_revision_id')) and context.get('rule') != 'explicit_native_import'
         created = await create_document_workflow(
             connection,
             tenant_id=tenant_id,
@@ -238,7 +243,13 @@ async def start_mcad_agent_v2_workflow(
             idempotency_key=idempotency_key,
             request_payload=request_payload,
             import_uploaded=native_import_bytes is not None,
+            defer_generation=deferred,
         )
+        if deferred:
+            frozen_version = await generation_snapshot_version(connection, created, request_payload)
+            deferred = frozen_version is not None
+            if deferred:
+                expected_state_version = frozen_version
         durable_request = McadAgentWorkflowV2Request(
             document_queue=True,
             expected_state_version=expected_state_version,
@@ -263,7 +274,8 @@ async def start_mcad_agent_v2_workflow(
         dispatch = await persist_dispatch(connection, tenant_id=tenant_id, principal_id=principal_id,
             workflow_id=created.workflow_id, workflow_type="McadAgentWorkflowV2",
             temporal_id=temporal_agent_v2_workflow_id(created.workflow_id), task_queue=settings.temporal_agent_v2_task_queue,
-            payload=durable_request.temporal_payload())
+            payload={**durable_request.temporal_payload(),
+                     **({'deferred_document_queue': True} if deferred else {})})
     handle = await _dispatch_after_commit(dispatch)
     return created.workflow_id, handle
 
@@ -454,6 +466,7 @@ async def confirm_mcad_workflow(
     note: str = "",
     workflow_kind: str | None = None,
     question_id: str | None = None,
+    plan_hash: str | None = None,
 ) -> None:
     client = await get_temporal_client()
     workflow_id = (
@@ -464,7 +477,8 @@ async def confirm_mcad_workflow(
     handle = client.get_workflow_handle(workflow_id)
     await handle.signal(
         "confirmation",
-        {"accepted": accepted, "note": note[:4000], **({'question_id':question_id} if question_id else {})},
+        {"accepted": accepted, "note": note[:4000], **({'question_id':question_id} if question_id else {}),
+         **({'plan_hash':plan_hash} if plan_hash else {})},
     )
 
 

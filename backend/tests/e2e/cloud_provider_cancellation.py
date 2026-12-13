@@ -36,7 +36,7 @@ def main():
     while time.monotonic() < deadline:
         task = call(client, "GET", f"/api/tasks/{task_id}/snapshot")
         if task["status"] == "waiting_confirmation":
-            call(client, "POST", f"/api/tasks/{task_id}/confirmation", json={"accepted": True})
+            call(client, "POST", f"/api/tasks/{task_id}/confirmation", json={"accepted": True, "plan_hash": task["confirmation"]["plan_hash"]})
         if task["status"] == "running" and task["agent"]["current_step_kind"] == "agent_freecad_operations":
             break
         assert task["status"] not in {"failed", "succeeded", "cancelled", "timed_out"}, task["status"]

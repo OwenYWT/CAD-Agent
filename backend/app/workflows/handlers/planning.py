@@ -8,6 +8,7 @@ from temporalio.exceptions import ApplicationError
 from app.agent.durable_plan import AgentPlan, normalize_agent_plan_backend, enforce_design_validation
 from app.agent.durable_planner import DurableAgentPlanner
 from app.db import tenant_transaction
+from app.domain.requirement_basis import blocking_design_question, generation_formats, missing_drawing_reference, drawing_checks
 from app.execution.canonical import canonical_sha256
 from app.repositories.runs import append_workflow_event
 from app.freecad.state_contract import ParameterStateError, compile_parameter_operation_plan
@@ -42,10 +43,31 @@ def requirements_sources(request, clarifications=()) -> list[dict]:
                    for i, turn in enumerate(clarifications, 1))
     # Only saved user consent authorizes concept geometry. This metadata is
     # supplied by the server, never inferred from a model's proposed contract.
+    formats = request.output_formats
+    if getattr(request, 'operation', None) == 'generate' and request.modeling_backend == 'auto':
+        formats = generation_formats(formats, request.objective, clarifications)
+    profile = not set(formats) & {'step', 'stl'}
     for source in sources:
         source['execution_scope'] = 'concept_geometry' if basis and basis.concept_acknowledged else 'cad_geometry'
-        source['acceptance_domain'] = 'solid' if set(request.output_formats) & {'step', 'stl'} else 'profile'
+        source['acceptance_domain'] = 'profile' if profile else 'solid'
     return sources
+
+
+def site_area_question(objective, clarifications):
+    if not clarifications:
+        return None
+    if not re.search(r'地块|用地|场地', objective):
+        return None
+    target = re.search(r'(\d+(?:\.\d+)?)\s*(?:㎡|平方米|m²)', objective, re.I)
+    answer = clarifications[-1]['answer']
+    if not target or re.search(r'面积|非矩形|不规则|以.+为准', answer):
+        return None
+    sides = {k:float(v) for k,v in re.findall(r'(南北|东西|长|宽)[方向长度宽为：:\s]*(\d+(?:\.\d+)?)\s*(?:米|m\b)', answer, re.I)}
+    length, width = sides.get('南北',sides.get('长')), sides.get('东西',sides.get('宽'))
+    if length and width and abs(length*width-float(target[1])) > .01:
+        return DesignQuestion(question=f'按矩形计算，{length:g} × {width:g} = {length*width:g} 平方米，与原面积 {target[1]} 平方米不同。'
+                              '请确认边界形状和采用的尺寸或面积。')
+    return None
 
 
 def _dimension_echo(objective: str, value: str) -> bool:
@@ -91,6 +113,12 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
     question_key = f'{step_key}-question-{len(clarifications)}'
     event_type = "agent.requirements.completed"
     async with tenant_transaction(tenant_id, principal_id) as connection:
+        if payload.get('deferred_document_queue'):
+            from app.services.workflow_admission import check_planning_access
+            try:
+                await check_planning_access(connection, request)
+            except PermissionError as exc:
+                raise ApplicationError(str(exc), type='permission_denied', non_retryable=True) from exc
         previous_question = await _stored_agent_step_result(connection, workflow_id=workflow_id,
             event_type='agent.requirements.question', step_key=question_key)
         if previous_question is not None:
@@ -115,6 +143,9 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
         base_state: dict[str, Any] | None = None
         objective = requirements_objective(request, clarifications)
         sources = requirements_sources(request, clarifications) if payload.get('acceptance_bindings_v2') and payload.get('engineering_acceptance_v1') else None
+        formats = request.output_formats
+        if request.operation == 'generate' and request.modeling_backend == 'auto':
+            formats = generation_formats(formats, request.objective, clarifications)
         profile = request.manufacturing_profile
         references = {record['designation']: record for turn in clarifications for record in turn.get('part_references', [])}
         if clarifications:
@@ -133,11 +164,16 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
                 description=f"从历史 FCStd 恢复版本 {request.revision_restore.source_revision_id}",
                 modification_type="revision_restore",
             )
+        elif request.operation == "generate" and missing_drawing_reference(request.objective,
+                request.operation_context.requirement_basis if request.operation_context else None, clarifications):
+            requirements = DesignQuestion(question='当前任务没有可读取的图纸尺寸。请手填关键尺寸和单位，先导入支持的设计文件，或明确仅做概念方案。')
+        elif request.operation == 'generate' and (area_question := site_area_question(request.objective, clarifications)):
+            requirements = area_question
         elif request.operation == "generate":
             requirements = await durable_planner.requirements_generation(
                 objective,
                 source_objective=request.objective,
-                output_formats=request.output_formats,
+                output_formats=formats,
                 **({'manufacturing_profile': profile} if profile is not None else {}),
                 **({'part_references': list(references.values())} if references else {}),
                 **({"require_acceptance": True} if payload.get("engineering_acceptance_v1") else {}),
@@ -240,10 +276,18 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
             result.update(requirements_digest=canonical_sha256({'objective': objective}),
                 acceptance_version=acceptance.schema_version,
                 comparison_policy_id=acceptance.comparison_policy_id)
+        if formats != request.output_formats:
+            result['confirmed_output_formats'] = list(formats)
+        if sources and isinstance(requirements, CADPlan) and requirements.part_type == 'profile_2d':
+            checks = drawing_checks('\n'.join(source['text'] for source in sources))
+            if checks and not any(re.fullmatch(r'(?:front|site|floor_\d+)_x', k) for k in requirements.dimensions):
+                result['drawing_checks'] = checks
         if profile != request.manufacturing_profile:
             result['confirmed_manufacturing_profile'] = profile
         question = requirements.question if isinstance(requirements, DesignQuestion) else (
             acceptance.unresolved[0] if sources and acceptance and acceptance.unresolved else None)
+        if not question and sources and isinstance(requirements, CADPlan) and brief:
+            question = blocking_design_question(brief.open_questions, needs_answer=True)
         if question:
             result = {'step_key': question_key, 'question': question,
                       'question_id': canonical_sha256([str(workflow_id), question_key, question])}
