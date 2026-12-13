@@ -27,6 +27,8 @@ COPY backend/app/freecad/capabilities.json /opt/cad-agent/freecad-capabilities.j
 COPY backend/app/freecad/reference_geometry.py /opt/cad-agent/freecad_reference_geometry.py
 COPY --chown=1000:1000 backend/app/freecad/state_projector.py /opt/cad-agent/freecad_state_projector.py
 COPY backend/sandbox/geometry_validation.py /opt/cad-agent/geometry_validation.py
+COPY backend/sandbox/surface_inventory.py /opt/cad-agent/surface_inventory.py
+COPY backend/app/contracts/feature_patterns.py /opt/cad-agent/feature_patterns.py
 COPY backend/sandbox/feature_verification.py /opt/cad-agent/feature_verification.py
 COPY backend/sandbox/measurement_source.py /opt/cad-agent/measurement_source.py
 COPY backend/app/contracts/geometry_request.py /opt/cad-agent/geometry_request.py

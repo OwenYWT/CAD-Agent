@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     app_environment: str = "development"
     dashscope_api_key: str | None = None
     moonshot_api_key: str | None = None
+    deepseek_api_key: str | None = Field(default=None, repr=False)
     llm_provider: str = "moonshot"
     llm_base_url: str = "https://api.moonshot.cn/v1"
     llm_model: str = "kimi-k2.7-code"
@@ -168,12 +169,18 @@ class Settings(BaseSettings):
 
     @property
     def llm_api_key(self) -> str | None:
+        if self.normalized_llm_provider == "deepseek":
+            if self.llm_base_url.rstrip('/') not in {'https://api.deepseek.com', 'https://api.deepseek.com/v1'}:
+                raise ValueError('Set LLM_BASE_URL=https://api.deepseek.com for DeepSeek')
+            return self.deepseek_api_key
         if self.normalized_llm_provider == "moonshot":
             return self.moonshot_api_key
         return self.dashscope_api_key
 
     @property
     def llm_credentials_error(self) -> str:
+        if self.normalized_llm_provider == "deepseek":
+            return "DEEPSEEK_API_KEY is required when LLM_PROVIDER=deepseek"
         if self.normalized_llm_provider == "azure":
             return "AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_API_KEY are required for Azure OpenAI operations"
         if self.normalized_llm_provider == "moonshot":

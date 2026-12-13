@@ -12,11 +12,9 @@ from tests.test_freecad_operation_generator import _provenance, _valid_plan
 
 
 def checkpoint_request():
-    return {"execution_mode": "checkpoint",
-        "execute": {"op_id": "make", "args": {
-            "source": "document.addObject('Spreadsheet::Sheet', 'Dimensions')"}},
-        "export": {"op_id": "export", "args": {
-            "formats": ["fcstd"], "objects": ["Dimensions"]}}}
+    return {"execution_mode": "checkpoint", "op_id": "make",
+            "source": "document.addObject('Spreadsheet::Sheet', 'Dimensions')",
+            "formats": ["fcstd"], "objects": ["Dimensions"]}
 
 
 @pytest.mark.asyncio

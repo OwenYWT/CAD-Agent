@@ -347,3 +347,34 @@ def acceptance_outcome(contract: AcceptanceContract, evidence: tuple[Measurement
     if "indeterminate" in required:
         return "indeterminate"
     return "passed"
+
+
+def measurement_feedback(contract, report=None):
+    """Small model-facing view. Keep binding proofs and full precision in durable evidence."""
+    evidence = {row['check_id']: row for row in (report or {}).get('evidence', ())}
+
+    def compact(value):
+        if isinstance(value, float):
+            return round(value, 7)
+        if isinstance(value, dict):
+            return {k: compact(v) for k, v in value.items() if v is not None and v != []}
+        if isinstance(value, (tuple, list)):
+            items = [compact(v) for v in value[:24]]
+            if len(value) > 24:
+                items.append({'omitted': len(value) - 24})
+            return items
+        return value
+
+    checks = []
+    for check in contract['checks']:
+        row = evidence.get(check['check_id'])
+        target = check.get('pattern') or {k: check.get(k) for k in ('kind', 'scope', 'comparison', 'hole_group')}
+        item = {'target': compact(target)}
+        if row:
+            item['outcome'] = row['outcome']
+            if row['outcome'] != 'passed' or not check.get('pattern'):
+                item['actual'] = compact(row.get('details', {}).get('observations', row.get('measured')))
+                if row.get('issues'):
+                    item['issues'] = row['issues']
+        checks.append(item)
+    return checks

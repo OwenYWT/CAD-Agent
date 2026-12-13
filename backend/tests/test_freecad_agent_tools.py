@@ -41,9 +41,8 @@ async def generate(provider, state=None):
 
 @pytest.mark.asyncio
 async def test_discover_describe_and_dispatch_actual_api_operation_contract():
-    program = {
-        "execute": {"op_id": "api", "args": {"source": "document.addObject('Part::Box', 'Box')"}},
-        "export": {"op_id": "export", "args": {"objects": ["Box"], "formats": ["fcstd", "step", "stl"]}}}
+    program = {"op_id": "api", "source": "document.addObject('Part::Box', 'Box')",
+               "objects": ["Box"], "formats": ["fcstd", "step", "stl"]}
     provider = ProviderTurns(
         [call("freecad_discover", {"module": "Part", "symbol": "makeHelix"}, "discover")],
         [call("freecad_describe_operation", {"action": "api.execute"}, "describe")],

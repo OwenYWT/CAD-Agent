@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.freecad.api_catalog import CapabilityQuery, query_capabilities
 from app.freecad.contracts import (
     DocumentExportArgs, FreeCADAPIArgs, FreeCADOperation, FreeCADOperationPlan,
-    FrozenContract, ObjectName, OperationId, capability_schemas,
+    ObjectName, OperationId, capability_schemas,
 )
 from app.freecad.inspection import InspectionRequest, inspect_state
 from app.contracts.constraint_patch import ConstraintPatch
@@ -38,26 +38,13 @@ PROFILE_PATCH_TOOL = 'freecad_patch_profile'
 CUT_PATCH_TOOL = 'freecad_patch_cut'
 
 
-class NativeProgram(FrozenContract):
-    op_id: OperationId
-    args: FreeCADAPIArgs
-
-
-class NativeExportArgs(DocumentExportArgs):
+class NativeExecutionRequest(FreeCADAPIArgs, DocumentExportArgs):
+    """One program and the specific final objects to export."""
     objects: tuple[ObjectName, ...] = Field(min_length=1)
-
-
-class NativeExport(FrozenContract):
-    op_id: OperationId
-    args: NativeExportArgs
-
-
-class NativeExecutionRequest(FrozenContract):
-    """One native program and its explicit export, never a mixed operation list."""
     document_name: ObjectName = "Model"
     execution_mode: Literal["final", "checkpoint"] = "final"
-    execute: NativeProgram
-    export: NativeExport
+    op_id: OperationId = "build"
+    export_id: OperationId = "export"
 
 
 def execution_plan(name: str, arguments: dict) -> FreeCADOperationPlan:
@@ -69,8 +56,8 @@ def execution_plan(name: str, arguments: dict) -> FreeCADOperationPlan:
         ):
             raise ValueError(
                 'freecad_execute accepts typed operations only. sketch.create creates its Body '
-                'when absent. For a native program use freecad_execute_api with execute and '
-                'export fields; do not mix Python and typed operations in one transaction.'
+                'when absent. For a native program use freecad_execute_api with source and '
+                'objects fields; do not mix Python and typed operations in one transaction.'
             )
         return FreeCADOperationPlan.model_validate(arguments)
     if name == API_EXECUTE_TOOL:
@@ -78,8 +65,10 @@ def execution_plan(name: str, arguments: dict) -> FreeCADOperationPlan:
         return FreeCADOperationPlan.model_validate({
             'document_name': request.document_name, 'execution_mode': request.execution_mode,
             'operations': [
-                {**request.execute.model_dump(mode='json'), 'action': 'api.execute'},
-                {**request.export.model_dump(mode='json'), 'action': 'document.export'},
+                {'op_id': request.op_id, 'action': 'api.execute',
+                 'args': request.model_dump(mode='json', include=set(FreeCADAPIArgs.model_fields))},
+                {'op_id': request.export_id, 'action': 'document.export',
+                 'args': request.model_dump(mode='json', include=set(DocumentExportArgs.model_fields))},
             ],
         })
     raise ValueError(f'unknown FreeCAD execution tool: {name}')
@@ -169,8 +158,8 @@ def tool_schemas(*, has_document: bool, constraint_repair: bool = False,
          "sketch.create creates the named PartDesign::Body if absent. "
          "api.execute is not accepted here; use freecad_execute_api for native programs. " + deferred),
         (API_EXECUTE_TOOL, NativeExecutionRequest,
-         "Use when typed operations cannot express the required native capability. "
-         "Submit one Python program in execute.args.source and explicitly select export.args.objects. "
+         "Build or edit freely with the installed FreeCAD Python APIs. "
+         "Submit Python in source and select final objects by internal Name. "
          "This compiles to exactly api.execute followed by document.export; typed operations cannot be mixed in. "
          "Selected-feature edits require scoped typed operations. " + deferred),
     ])

@@ -124,3 +124,16 @@ test('cube shape is a measured predicate, distinct from its edge length', () => 
   report.acceptance.evidence[0].outcome = 'indeterminate';
   assert.equal(engineeringMeasurements(report)[0].outcome, '未验证');
 });
+
+test('feature groups display a geometric target and a verdict, not a unit count', () => {
+  const [row] = engineeringMeasurements({
+    acceptance_contract: {schema_version: 'engineering-acceptance.v2', checks: [
+      {check_id: 'local', kind: 'feature_pattern', comparison: {op:'eq', value:1, unit:'count'},
+       pattern:{feature:'bore', count:4, diameter:5, through:false, depth:7}}]},
+    acceptance: {evidence:[{check_id:'local', outcome:'failed', measured:[0]}]}
+  });
+  assert.equal(row.expected, '盲孔，4 个，直径 5 mm，深 7 mm');
+  assert.equal(row.measured, '未满足');
+  assert.equal(row.outcome, '未通过');
+  assert.equal(row.tolerance, undefined);
+});

@@ -26,9 +26,7 @@ async def test_durable_intake_carries_saved_profile_without_adding_geometry_requ
         calls.append(kwargs)
         return SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop', message=SimpleNamespace(
             content=json.dumps({'description': objective, 'part_type': 'plate', 'features': [],
-                'dimensions': {'length': 40, 'width': 30, 'height': 12},
-                'manufacturing_profile': {'process': 'sla', 'material': 'provider-invented'},
-                'design_brief': {'acceptance': original_contract}})))])
+                'dimensions': {'length': 40, 'width': 30, 'height': 12}})))])
 
     @asynccontextmanager
     async def transaction(*args, **kwargs):
@@ -59,6 +57,8 @@ async def test_durable_intake_carries_saved_profile_without_adding_geometry_requ
         'engineering_acceptance_v1': True, 'acceptance_bindings_v2': True},
         durable_planner=DurableAgentPlanner(planner=planner))
     assert len(calls) == 1
+    properties = calls[0]['tools'][0]['function']['parameters']['properties']
+    assert 'manufacturing_profile' not in properties and 'design_brief' not in properties
     messages = calls[0]['messages']
     assert any(profile.prompt_context() in message['content'] for message in messages)
     assert messages[-1]['content'] == objective

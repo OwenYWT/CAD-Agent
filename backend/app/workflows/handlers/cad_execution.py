@@ -635,6 +635,10 @@ async def agent_execute_freecad(payload: dict[str, Any], *, backend: ExecutionBa
                     validate_snapshot=constraint_validation.validate_snapshot)
                 code = error.code if error else "freecad_execution_failed"
                 message = error.message if error else "FreeCAD execution failed"
+                details = dict(error.details) if error else {}
+                if code == "api_execution_failed" and payload.get("work_budget_policy"):
+                    # Freeze the server limit with this failure for deterministic replay.
+                    details["program_repair_limit"] = settings.native_repair_max_attempts
                 await _mark_execution_failure(
                     payload,
                     attempt_id=attempt_id,
@@ -654,7 +658,7 @@ async def agent_execute_freecad(payload: dict[str, Any], *, backend: ExecutionBa
                         ),
                         "operation_id": error.operation_id if error else None,
                         "action": error.action if error else None,
-                        "details": dict(error.details) if error else {},
+                        "details": details,
                         "evidence": dict(error.evidence) if error else {},
                         "error_code": code,
                         "error_message": message,

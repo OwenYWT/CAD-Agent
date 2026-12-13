@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 
 from app.agent.design_brief import ensure_design_brief
+from app.agent.solid_design import SolidDesign, compile_design, design_prompt
 from app.agent.prompts import (
     PLANNER_SYSTEM_PROMPT, PLANNER_REQUIREMENTS_RULES, PLANNER_PRESENTATION_RULES,
 )
@@ -17,6 +18,7 @@ from app.parts_library import reference_parts
 from app.contracts.acceptance import acceptance_tool_schema
 from app.contracts.acceptance_v2 import AcceptanceContractV2
 from app.validation.requirement_binding import (
+    design_constraints, measured_feature_change,
     extract_source_requirements,
     is_shape_transition,
     bind_acceptance_proposal,
@@ -201,6 +203,8 @@ def _planning_format(model, tool_name, enabled, acceptance_version='engineering-
     if not enabled:
         return {'response_format':{'type':'json_object'}}
     schema=model.model_json_schema()
+    if model is SolidDesign:
+        return _planning_tools(schema, tool_name, acceptance_version)
     check_schema,definitions=acceptance_tool_schema()
     schema['$defs'].update(definitions)
     schema['$defs']['AcceptanceCheck']=check_schema
@@ -218,12 +222,20 @@ def _planning_format(model, tool_name, enabled, acceptance_version='engineering-
         schema['properties']['acceptance']={
             '$ref':'#/$defs/' + contract_name,
             'description':'Required complete measurement contract for this modification.'}
+    if acceptance_version == 'engineering-acceptance.v2':
+        (schema['$defs']['DesignBrief'] if model is CADPlan else schema)['properties'].pop('part_references', None)
+        schema['$defs']['AcceptanceCheckV2']['properties'].pop('required')
+        schema['$defs']['AcceptanceCheckV2']['properties'].pop('pattern')
+        schema['$defs']['AcceptanceCheckV2']['properties']['kind']['enum'].remove('feature_pattern')
+        schema['$defs'].pop('FeaturePattern')
+    return _planning_tools(schema, tool_name, acceptance_version)
+
+
+def _planning_tools(schema, tool_name, acceptance_version):
     tools = [{'type':'function', 'function':{'name':tool_name,
         'description':'Submit the complete CAD requirements for server validation. This does not execute or approve geometry.',
         'parameters':schema}}]
     if acceptance_version == 'engineering-acceptance.v2':
-        (schema['$defs']['DesignBrief'] if model is CADPlan else schema)['properties'].pop('part_references', None)
-        schema['$defs']['AcceptanceCheckV2']['properties'].pop('required')
         question_schema = DesignQuestion.model_json_schema()
         question_schema['properties'].pop('part_references')
         tools.append({'type':'function', 'function':{'name':'ask_design_question',
@@ -486,7 +498,13 @@ class Planner:
         system = ((PLANNER_REQUIREMENTS_RULES + PLANNER_PRESENTATION_RULES)
                   if require_acceptance else PLANNER_SYSTEM_PROMPT)
         objective = str(messages[-1]["content"])
-        if require_acceptance and acceptance_version == 'engineering-acceptance.v2':
+        solid = (require_acceptance and acceptance_version == 'engineering-acceptance.v2'
+                 and requirement_sources and requirement_sources[0].get('acceptance_domain') == 'solid'
+                 and requirement_sources[0].get('execution_scope') == 'cad_geometry')
+        if solid:
+            bound, context = design_constraints(objective, requirement_sources)
+            system = design_prompt(bound)
+        elif require_acceptance and acceptance_version == 'engineering-acceptance.v2':
             system += _v2_requirements_prompt(objective, 'submit_cad_plan', requirement_sources=requirement_sources)
         elif require_acceptance:
             system += """\nSubmit the complete requirements using submit_cad_plan. Include design_brief.acceptance={checks:[...], unresolved:[...]}; the server binds objective.
@@ -543,7 +561,7 @@ The submit_cad_plan tool parameters contain the authoritative field definitions 
                 t0 = time.time()
                 logger.info(f"Planner LLM call start (model={settings.llm_model}, attempt={attempt+1})")
                 choice = await self._requirements_reply([{"role": "system", "content": system}] + messages + corrections,
-                    CADPlan, 'submit_cad_plan', require_acceptance, acceptance_version, references)
+                    SolidDesign if solid else CADPlan, 'submit_cad_plan', require_acceptance, acceptance_version, references)
                 elapsed = time.time() - t0
                 finish_reason = getattr(choice, "finish_reason", None)
                 logger.info(f"Planner LLM call done in {elapsed:.1f}s (stop={finish_reason})")
@@ -566,9 +584,13 @@ The submit_cad_plan tool parameters contain the authoritative field definitions 
                         text = text[:-3]
                     text = text.strip()
                 parsed = json.loads(text)
+                if solid:
+                    parsed = compile_design(parsed, requirement_sources, bound, context)
                 _normalize_assembly_scope_frames(parsed)
-                records = {}
-                if require_acceptance and parsed.get("part_type") != "profile_2d":
+                if solid:
+                    records = bound
+                elif require_acceptance and parsed.get("part_type") != "profile_2d":
+                    records = {}
                     acceptance = (parsed.get("design_brief") or {}).get("acceptance")
                     if not isinstance(acceptance, dict):
                         raise ValueError("requirements must include an explicit acceptance contract at design_brief.acceptance; a top-level acceptance field is not this contract")
@@ -625,6 +647,12 @@ The submit_cad_plan tool parameters contain the authoritative field definitions 
                                 requirement_sources=None) -> ModificationPlan | DesignQuestion:
         system = (MODIFICATION_CONTEXT_PROMPT if require_acceptance else MODIFICATION_SYSTEM_PROMPT).format(current_code=current_code)
         if require_acceptance and acceptance_version == 'engineering-acceptance.v2':
+            objective = str(messages[-1]['content'])
+            bound = measured_feature_change(objective, requirement_sources, verified_state)
+            if bound:
+                plan = ModificationPlan(description=objective, modification_type='dimension_change', acceptance=bound)
+                validate_new_acceptance(plan.acceptance)
+                return plan
             system += _v2_requirements_prompt(str(messages[-1]['content']), 'submit_modification_plan',
                 verified_state=verified_state, requirement_sources=requirement_sources)
         elif require_acceptance:

@@ -159,23 +159,30 @@ async def _request(objective="创建带安装孔的支架") -> McadAgentWorkflow
 
 @pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.parametrize('verification_limits,expected_limits', [
+    (None, []),
     ([], []),
     (['制造性能、承载能力、材料性能未通过工程分析或实物试验验证，不在本次几何验收范围内。'], []),
     (['Required surface relationship has no implemented measurement.'],
      ['Required surface relationship has no implemented measurement.']),
-], ids=['no-limits', 'physical-scope-notice', 'unsupported-measurement'])
+], ids=['compact-design', 'no-limits', 'physical-scope-notice', 'unsupported-measurement'])
 async def test_recorded_model_proposal_persists_without_a_source_binding_gate(verification_limits, expected_limits):
     from openai.types.chat import ChatCompletion
 
     receipt = json.loads((ROOT / 'tests/fixtures/intake_circle_extrusion_receipt.json').read_text())
-    receipt['proposal']['design_brief']['acceptance']['verification_limits'] = verification_limits
+    if verification_limits is None:
+        proposal = {k: receipt['proposal'][k] for k in ('description', 'part_type', 'dimensions', 'features')}
+        planner = Planner()
+    else:
+        from tests.intake_semantics import RecordedContractPlanner
+        proposal = receipt['proposal']
+        proposal['design_brief']['acceptance']['verification_limits'] = verification_limits
+        planner = RecordedContractPlanner()
     request = await _request(receipt['objective'])
     create = AsyncMock(return_value=ChatCompletion(
         id=receipt['provider_response_id'], model=receipt['model'], created=1, object='chat.completion',
         choices=[{'index': 0, 'finish_reason': 'tool_calls', 'message': {
             'role': 'assistant', 'tool_calls': [{'id': 'recorded-plan', 'type': 'function',
-                'function': {'name': 'submit_cad_plan', 'arguments': json.dumps(receipt['proposal'])}}]}}]))
-    planner = Planner()
+                'function': {'name': 'submit_cad_plan', 'arguments': json.dumps(proposal)}}]}}]))
     planner._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     activities = McadWorkflowActivities(backend=object(), durable_planner=DurableAgentPlanner(planner=planner))
     payload = {**request.temporal_payload(), 'engineering_acceptance_v1': True, 'acceptance_bindings_v2': True}
@@ -183,6 +190,8 @@ async def test_recorded_model_proposal_persists_without_a_source_binding_gate(ve
     result = await activities.agent_requirements(payload)
     replay = await activities.agent_requirements(payload)
     assert create.await_count == 1
+    schema = create.call_args.kwargs['tools'][0]['function']['parameters']
+    assert ('targets' in schema['properties']) == (verification_limits is None)
     assert create.call_args.kwargs['messages'][-1]['content'] == receipt['objective']
     assert result['requirements']['dimensions'] == {'radius': 75., 'diameter': 150., 'height': 20.923}
     recorded_acceptance = result['requirements']['design_brief']['acceptance']

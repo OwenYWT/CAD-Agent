@@ -171,3 +171,44 @@ print('NATIVE_THROUGH_CASES_SAVED')
         through_evidence[name] = {'native_sha256': hashes[0], 'step_sha256': hashes[1], 'evidence': rows}
     print('CAD_ACCEPTANCE_COMPARISON_V2=' + json.dumps({'step_sha256': before, 'evidence': evidence,
         'through_evidence': through_evidence, 'v1_retained': True}))
+
+
+def verify_feature_pattern(shape, pattern):
+    check = dict(check_id='measured-local', kind='feature_pattern', scope={}, pattern=pattern,
+                 comparison={'op':'eq', 'value':1., 'unit':'count'})
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)/'probe.step'
+        cq.exporters.export(shape, str(path))
+        reloaded = cq.importers.importStep(str(path)).val()
+        assert reloaded.isValid() and len(reloaded.Solids()) == 1
+        result, = measure_checks(reloaded, [check], acceptance_version='engineering-acceptance.v2',
+                                 comparison_policy_id='occt-confusion-v1')
+        assert result['method'] == 'analytic_surface_inventory'
+        assert result['outcome'] in ('passed', 'failed'), result
+        return result['outcome'] == 'passed'
+
+
+plate = cq.Solid.makeBox(54, 42, 6, cq.Vector(-27, -21, 0))
+axes = [[-13, 0], [13, 0]]
+through = dict(feature='bore', count=2, diameter=4, centers=axes, through=True)
+recess = dict(feature='bore', count=1, diameter=8, depth=2, centers=[[0, 0]], through=False)
+for fault in ('none', 'missing', 'offset', 'undersized', 'membrane', 'depth', 'puncture'):
+    cover = plate.cut(cq.Solid.makeCylinder(2, 8, cq.Vector(-13, 0, -1)))
+    if fault != 'missing':
+        cover = cover.cut(cq.Solid.makeCylinder(1.9 if fault == 'undersized' else 2,
+            6.999 if fault == 'membrane' else 8, cq.Vector(13.1 if fault == 'offset' else 13, 0, -1)))
+    z = {'depth': 3.9, 'puncture': -1}.get(fault, 4)
+    cover = cover.cut(cq.Solid.makeCylinder(4, 7-z, cq.Vector(0, 0, z)))
+    assert verify_feature_pattern(cover, through) == (fault in ('none', 'depth', 'puncture')), fault
+    assert verify_feature_pattern(cover, recess) == (fault not in ('depth', 'puncture')), fault
+
+# A counterbored boss has an intermediate horizontal floor. Full-width ribs
+# split the level they stand on into disjoint faces.
+boss = plate.fuse(cq.Solid.makeCylinder(5, 13, cq.Vector(0, 0, 6)))
+boss = boss.cut(cq.Solid.makeCylinder(1.5, 9, cq.Vector(0, 0, 11)))
+assert verify_feature_pattern(boss, dict(feature='projection', count=1, depth=13, diameter=10))
+ribs = plate
+for x in [-15, 0, 15]:
+    ribs = ribs.fuse(cq.Solid.makeBox(2, 42, 11, cq.Vector(x-1, -21, 6)))
+assert verify_feature_pattern(ribs, dict(feature='projection', count=3, width=2, depth=11))
+assert not verify_feature_pattern(ribs, dict(feature='projection', count=4, width=2, depth=11))

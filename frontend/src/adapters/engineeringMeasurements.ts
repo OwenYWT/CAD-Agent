@@ -68,8 +68,25 @@ export function engineeringMeasurements(report: RecordValue) {
       }
     }
     if (v2 && kind === 'hole_through' && comparison.op === 'eq' && comparison.value === 1) expectedText = '贯通';
-    const predicate = ['assembly_predicate', 'cube_shape', 'sphere_shape', 'cylinder_shape', 'square_mouth', 'sealed_cavity'].includes(String(kind));
+    const predicate = ['feature_pattern', 'assembly_predicate', 'cube_shape', 'sphere_shape', 'cylinder_shape', 'square_mouth', 'sealed_cavity'].includes(String(kind));
     if (v2 && predicate && comparison.op === 'eq' && comparison.value === 1) expectedText = '满足';
+    if (v2 && kind === 'feature_pattern') {
+      const p = record(check?.pattern);
+      const names: Record<string, string> = { bore: '孔', projection: '凸起', pocket: '凹腔', blend: '圆角' };
+      const label = p.through === true ? '通孔' : p.through === false ? '盲孔' : names[String(p.feature)];
+      const target = [label || '特征'];
+      if (finite(p.count)) target.push(`${p.count} 个`);
+      if (finite(p.diameter)) target.push(`直径 ${p.diameter} mm`);
+      if (finite(p.depth)) target.push(`${p.feature === 'projection' ? '高' : '深'} ${p.depth} mm`);
+      if (finite(p.width)) target.push(`宽 ${p.width} mm`);
+      if (finite(p.radius)) target.push(`R${p.radius} mm`);
+      if (Array.isArray(p.size) && p.size.length === 2 && p.size.every(finite)) target.push(`${p.size.join(' × ')} mm`);
+      if (finite(p.pitch_diameter)) target.push(`分度圆直径 ${p.pitch_diameter} mm`);
+      if (p.equally_spaced) target.push('均布');
+      if (Array.isArray(p.centers) && p.centers.length) target.push('指定中心位置');
+      expectedText = target.join('，');
+      measuredLabel = '特征核对';
+    }
     const measuredText = kind === 'hole_through'
       ? measured.map(v => v === 1 ? '贯通' : v === 0 ? '未贯通' : '未知').join('、')
       : predicate ? measured.map(v => v === 1 ? '满足' : v === 0 ? '未满足' : '未知').join('、')

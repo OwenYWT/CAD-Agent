@@ -371,6 +371,10 @@ class ChatCompletionAdapter:
                         logger.exception('Provider dispatch remains unresolved; reservation retained')
                 await self._usage.finish_call(handle, duration_ms=round((time.perf_counter() - started) * 1000),
                                   provenance=provenance, error=error)
+            # Only a retryable error reaches here. Space out failed handshakes
+            # without extending the retry budget or replaying a sent request.
+            if trace.failure_phase in UNSENT_CONNECTION_FAILURES and not trace.request_headers_started:
+                await asyncio.sleep(2 ** min(attempt, 2))
 
 
 async def _complete_stream(stream, record_progress: Callable[[], None]) -> ChatCompletion:

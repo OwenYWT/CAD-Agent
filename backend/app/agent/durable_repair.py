@@ -76,8 +76,18 @@ def decide_repair(
     repair_count: int,
     seen_signatures: tuple[str, ...],
     operation_id: str | None = None,
+    program_repair_limit: int | None = None,
 ) -> RepairDecision:
-    specific_failure = classify(error_code, error_message)
+    program = error_code == "api_execution_failed" and program_repair_limit is not None
+    if program:
+        # Changing a tool ID, function name or line offset is not progress.
+        operation_id = None
+        error_message = error_message.partition("\nDesign objective: ")[0]
+        error_message = re.sub(r"program\.py:\d+ in [^:\n]+: ", "", error_message)
+    # A word in the design objective cannot change the gate that actually failed.
+    gate = {'geometry_validation_failed': 'GeometryError',
+            'visual_validation_failed': 'vision_mismatch'}.get(error_code) if category == 'validation' else None
+    specific_failure = classify(error_code, error_message, gate=gate)
     generic_gate = (
         "InvalidCode"
         if category == "user_code"
@@ -127,6 +137,8 @@ def decide_repair(
         else default_budget,
         2,
     )
+    if program and budget:
+        budget = program_repair_limit
     if not allowed_category or failure.fix_path is not expected_fix_path:
         return RepairDecision(
             repairable=False,

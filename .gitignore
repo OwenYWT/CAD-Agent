@@ -28,6 +28,7 @@ Thumbs.db
 .env.*.local
 
 # Data / generated files
+/local/
 data/
 *.db
 

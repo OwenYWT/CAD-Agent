@@ -3792,8 +3792,8 @@ def _native_tool_request(plan):
     """Serialize controlled native input through the public API tool envelope."""
     assert [op['action'] for op in plan['operations']] == ['api.execute', 'document.export']
     return {**{key: value for key, value in plan.items() if key not in {'operations', 'schema_version'}},
-        'execute': {key: value for key, value in plan['operations'][0].items() if key != 'action'},
-        'export': {key: value for key, value in plan['operations'][1].items() if key != 'action'}}
+        'op_id': plan['operations'][0]['op_id'], 'export_id': plan['operations'][1]['op_id'],
+        **plan['operations'][0]['args'], **plan['operations'][1]['args']}
 
 
 class _CurvedPanelToolFixture:
@@ -4072,7 +4072,7 @@ class _SlowCheckpointFixture(_CheckpointToolFixture):
         if call.function.name=='freecad_execute_api':
             args=json.loads(call.function.arguments)
             if args['execution_mode']=='final':
-                args['execute']['args']['source']='import time\ntime.sleep(5)\n'+args['execute']['args']['source']
+                args['source']='import time\ntime.sleep(5)\n'+args['source']
                 call.function.arguments=json.dumps(args)
         return response
 
@@ -4199,9 +4199,9 @@ async def test_native_engineering_acceptance_gates_commit(required_diameter,exec
     requirements_provider=None
     if execution_path=='requirements_tool':
         from types import SimpleNamespace
-        from app.agent.planner import Planner
+        from tests.intake_semantics import RecordedContractPlanner
         requirements_provider=_RequirementsToolFixture(objective)
-        durable_planner.planner=Planner()
+        durable_planner.planner=RecordedContractPlanner()
         durable_planner.planner._client=SimpleNamespace(chat=SimpleNamespace(completions=requirements_provider))
     async with build_agent_v2_workflow_worker(client,backend=get_execution_backend(),
             durable_planner=durable_planner,durable_visual=_V2PassingVisualStub(),

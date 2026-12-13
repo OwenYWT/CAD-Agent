@@ -160,6 +160,17 @@ def verify_geometry_evidence(report, *, request_sha256, acceptance, expected_sol
                         or row.details.get('comparison') != comparison):
                     raise ValueError('v2 geometry evidence omitted or changed its frozen comparison')
                 check = checks[row.check_id].model_dump(mode='json')
+                if check['kind'] == 'feature_pattern':
+                    from app.contracts.feature_patterns import pattern_matches
+                    facts = row.details.get('observations')
+                    if measurement_context is not None:
+                        from app.contracts.measurement_binding import binding_digest
+                        proof = row.details['measurement_binding']['proof']['selection']
+                        if proof.get('observations_sha256') != binding_digest(facts):
+                            raise ValueError('observed surfaces differ from the bound geometry evidence')
+                    if not isinstance(facts, list) or list(row.measured) != [
+                            int(pattern_matches(check['pattern'], facts, row.details['numerical_tolerance_mm']))]:
+                        raise ValueError('feature verification differs from measured STEP surfaces')
                 if check.get('hole_group'):
                     pool_id = digest(check.get('scope') or {})
                     inventory = row.details.get('hole_inventory')

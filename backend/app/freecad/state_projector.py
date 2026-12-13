@@ -196,7 +196,9 @@ def project_parameters(obj: Any) -> list[dict[str, Any]]:
         _FEATURE_PARAMETER_PROPERTIES.get(str(getattr(obj, "TypeId", "")), ())
     )
     if obj.TypeId == "App::VarSet":
-        allowed.update(name for name in obj.PropertiesList if obj.getGroupOfProperty(name) == "Variables")
+        # A VarSet's group is a user-visible category. The type, editor mode
+        # and expression checks below determine whether a value can be edited.
+        allowed.update(obj.PropertiesList)
     if str(getattr(obj, "TypeId", "")) == "PartDesign::Hole":
         kind = str(getattr(obj, "HoleCutType", "None"))
         if kind not in {"Counterbore", "Countersink"} or not getattr(obj, "HoleCutCustomValues", False):

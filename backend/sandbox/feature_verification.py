@@ -770,6 +770,7 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
     exterior_cache = {}
     population_cache = {}
     assembly_cache = {}
+    features = {}
     grouped_checks = [c for c in checks if c.get('hole_group')]
     if grouped_checks:
         try:
@@ -834,7 +835,30 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                     if scope.get(field) is not None:scope[field]=[v+o for v,o in zip(scope[field],origin)]
                 scope['centers_mm']=[[v+o for v,o in zip(point,origin)] for point in scope.get('centers_mm',[])]
                 row['details']['resolved_frame_origin_mm']=origin
-            if kind.startswith('assembly_'):
+            if kind == 'feature_pattern':
+                try:
+                    from surface_inventory import surface_inventory, bore_inventory
+                    from feature_patterns import pattern_matches
+                except ImportError:
+                    from sandbox.surface_inventory import surface_inventory, bore_inventory
+                    from app.contracts.feature_patterns import pattern_matches
+                pattern = check['pattern']
+                feature = pattern['feature']
+                if feature == 'bore' and 'bore' not in features:
+                    if passages is None:
+                        boundary_face_cache[shape_id] = []
+                        passages = _cylindrical_voids(shape, tolerance, boundary_faces=boundary_face_cache[shape_id])
+                    if passages and shape_id not in exterior_cache:
+                        exterior_cache[shape_id] = _exterior_void(shape, tolerance)
+                    features['bore'] = bore_inventory(shape, passages, tolerance,
+                        exterior_cache[shape_id][0] if passages else None, _through_passage)
+                elif feature not in features:
+                    features.update(surface_inventory(shape, tolerance))
+                facts = features[feature]
+                row['method'] = 'analytic_surface_inventory'
+                row['details']['observations'] = facts
+                row['measured'] = [int(pattern_matches(pattern, facts, tolerance))]
+            elif kind.startswith('assembly_'):
                 if shape_id not in assembly_cache:
                     try:
                         try:

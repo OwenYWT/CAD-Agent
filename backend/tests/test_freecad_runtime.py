@@ -244,19 +244,37 @@ async def test_real_freecad_generate_reopen_modify_replay_and_rollback() -> None
 @pytest.mark.asyncio
 @pytest.mark.skipif(os.getenv("RUN_REAL_FREECAD") != "1", reason="requires real FreeCAD sandbox")
 async def test_real_structured_parameter_edits_revert_and_replay() -> None:
+    from app.freecad.agent_tools import API_EXECUTE_TOOL, execution_plan
+
+    await _check_parameter_edits(_cylinder_plan(), "Pad.Length", "Pad")
+    source = """
+drivers = document.addObject("App::VarSet", "Drivers")
+drivers.addProperty("App::PropertyLength", "SizeZ", "Dimensions")
+drivers.SizeZ = 10
+block = document.addObject("Part::Box", "Block")
+block.setExpression("Height", "Drivers.SizeZ")
+document.recompute()
+"""
+    seed = execution_plan(API_EXECUTE_TOOL, {
+        "source": source, "objects": ["Block"], "formats": ["fcstd", "step", "stl"],
+    })
+    await _check_parameter_edits(seed.model_dump(mode="json"), "Drivers.SizeZ", "Block")
+
+
+async def _check_parameter_edits(seed: dict, parameter: str, feature: str) -> None:
     from app.freecad.state_contract import compile_parameter_operation_plan
 
     adapter = CapabilityExecutionAdapter(native_backend())
     work_dirs = []
     try:
-        current = await _execute(adapter, _cylinder_plan(), request_id="parameter-seed")
+        current = await _execute(adapter, seed, request_id="parameter-seed")
         assert current.execution.result.status is ExecutionStatus.SUCCEEDED
         work_dirs.append(current.execution.work_dir)
         ids = set()
         for index, value in enumerate((20, 25, 20)):
             state = json.loads(current.execution.files["state"].read_text())
             plan = compile_parameter_operation_plan(state,
-                {"parameter_updates": [{"parameter_id": "Pad.Length", "value": value}]},
+                {"parameter_updates": [{"parameter_id": parameter, "value": value}]},
                 output_formats=("step", "stl"))
             assert not ids.intersection(op.op_id for op in plan.operations)
             ids.update(op.op_id for op in plan.operations)
@@ -265,7 +283,9 @@ async def test_real_structured_parameter_edits_revert_and_replay() -> None:
             assert current.execution.result.status is ExecutionStatus.SUCCEEDED, current.execution.result.error
             work_dirs.append(current.execution.work_dir)
             actual = json.loads(current.execution.files["state"].read_text())
-            assert next(p for p in actual["parameters"] if p["id"] == "Pad.Length")["value"] == value
+            assert next(p for p in actual["parameters"] if p["id"] == parameter)["value"] == value
+            bounds = next(o for o in actual["objects"] if o["name"] == feature)["shape"]["bounds_mm"]
+            assert bounds["max"][2] - bounds["min"][2] == pytest.approx(value)
         replay = await _execute(adapter, plan.model_dump(mode="json"),
             request_id="parameter-replay", base=current.execution.files["fcstd"])
         assert replay.execution.result.status is ExecutionStatus.SUCCEEDED, replay.execution.result.error

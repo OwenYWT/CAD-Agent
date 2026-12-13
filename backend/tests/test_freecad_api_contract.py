@@ -43,6 +43,9 @@ def test_native_methods_and_document_types_have_measured_discovery_entries():
     assert any(x['name']=='Part.Shape.makeThickness' and x['doc'] for x in methods['entries'])
     types = query_capabilities(CapabilityQuery(category='object_type',symbol='PartDesign::AdditiveHelix'))
     assert types['entries']==[{'name':'PartDesign::AdditiveHelix','status':'registered_unverified'}]
+    scoped = query_capabilities(CapabilityQuery(category='object_type', module='PartDesign', symbol='PolarPattern'))
+    assert scoped['entries'] == [{'name': 'PartDesign::PolarPattern', 'status': 'registered_unverified'}]
+    assert not query_capabilities(CapabilityQuery(category='object_type', module='Part', symbol='PolarPattern'))['entries']
 
 
 @pytest.mark.parametrize('category,symbol', [('command','PartDesign_AdditiveHelix'), ('workbench','TechDrawWorkbench')])
