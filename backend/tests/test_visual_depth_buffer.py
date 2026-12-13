@@ -20,6 +20,16 @@ def test_opaque_front_face_hides_back_faces_independent_of_triangle_order():
     assert not np.array_equal(first[128,128], first[0,0])
 
 
+def test_visible_parallel_levels_are_distinguishable_in_plan_view():
+    base = trimesh.creation.box(extents=[60, 40, 4])
+    boss = trimesh.creation.cylinder(radius=8, height=6)
+    boss.apply_translation([0, 0, 5])
+    mesh = trimesh.util.concatenate([base, boss])
+    image = np.asarray(renderer._rasterize(mesh, width=256, height=256, elevation=90, azimuth=0))
+    assert image[128, 128].mean() > image[128, 180].mean() + 10
+    assert image[0, 0].tolist() == [248, 250, 252]
+
+
 def test_four_views_export_real_png_evidence(tmp_path):
     source = tmp_path / "box.stl"
     trimesh.creation.box(extents=[60,40,8]).export(source)

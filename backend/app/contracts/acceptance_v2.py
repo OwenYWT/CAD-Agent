@@ -20,7 +20,7 @@ from app.contracts.machined_feature_values import principal_axis
 Quantity = Annotated[float, Field(strict=True, ge=0)]
 Unit = Literal['mm', 'mm3', 'count']
 _COUNT_KINDS = frozenset({'square_mouth', 'sealed_cavity', 'base_mount_hole_count', 'rectangular_opening_count', 'solid_count', 'hole_count', 'hole_through',
-                          'void_connected', 'assembly_count', 'assembly_predicate',
+                          'void_connected', 'assembly_count', 'assembly_predicate', 'feature_pattern',
                           'cube_shape', 'sphere_shape', 'cylinder_shape'})
 
 
@@ -192,9 +192,32 @@ class HoleGroupRef(AcceptanceModel):
         description='Server-owned counted hole phrase identity. Groups jointly partition ALL measured holes in the same scope; this is not a geometry selector.')
 
 
+class FeaturePattern(AcceptanceModel):
+    """A server-bound group of analytic features on the final solid, in mm."""
+    feature: Literal['bore', 'projection', 'blend', 'pocket']
+    count: int | None = Field(default=None, ge=1)
+    diameter: Quantity | None = None
+    depth: Quantity | None = None
+    through: bool | None = None
+    width: Quantity | None = None
+    pitch_diameter: Quantity | None = None
+    equally_spaced: bool = False
+    centers: tuple[tuple[float, float], ...] = ()
+    size: tuple[Quantity, Quantity] | None = None
+    radius: Quantity | None = None
+    surface: Literal['torus', 'cylinder'] | None = None
+
+    @model_serializer(mode='wrap')
+    def geometry_fields(self, handler):
+        result = handler(self)
+        if self.surface is None:
+            result.pop('surface', None)
+        return result
+
+
 class AcceptanceCheckV2(AcceptanceModel):
     check_id: str = Field(pattern=r'^[a-z0-9][a-z0-9_-]*$')
-    kind: Literal['solid_count', 'overall_dimension', 'hole_count', 'hole_diameter',
+    kind: Literal['solid_count', 'overall_dimension', 'feature_pattern', 'hole_count', 'hole_diameter',
                   'hole_depth', 'hole_through', 'hole_position', 'wall_thickness', 'volume', 'void_connected',
                   'surface_clearance', 'planar_gap', 'bounding_box',
                   'assembly_dimension', 'assembly_count', 'assembly_predicate',
@@ -238,6 +261,7 @@ class AcceptanceCheckV2(AcceptanceModel):
     comparison: Comparison
     scope: MeasurementScopeV2 = Field(default_factory=MeasurementScopeV2)
     hole_group: HoleGroupRef | None = None
+    pattern: FeaturePattern | None = None
 
     @classmethod
     def __get_pydantic_json_schema__(cls, core_schema, handler):
@@ -297,6 +321,8 @@ class AcceptanceCheckV2(AcceptanceModel):
         result = handler(self)
         if self.hole_group is None:
             result.pop('hole_group', None)
+        if self.pattern is None:
+            result.pop('pattern', None)
         return result
 
     @model_validator(mode='after')
@@ -304,6 +330,11 @@ class AcceptanceCheckV2(AcceptanceModel):
         if self.required != (self.source_kind != 'assumption'):
             raise ValueError('requiredness must match verified provenance')
         kind, scope, comparison = self.kind, self.scope, self.comparison
+        if (kind == 'feature_pattern') != (self.pattern is not None):
+            raise ValueError('feature_pattern requires a frozen feature definition')
+        if self.pattern is not None and (scope != MeasurementScopeV2() or
+                not isinstance(comparison, EqualComparison) or comparison.value != 1):
+            raise ValueError('feature patterns compare complete groups on the final solid')
         if self.hole_group is not None and kind not in {
             'hole_count', 'hole_diameter', 'hole_depth', 'hole_through'
         }:

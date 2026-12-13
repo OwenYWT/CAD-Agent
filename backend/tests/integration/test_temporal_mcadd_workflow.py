@@ -3792,8 +3792,8 @@ def _native_tool_request(plan):
     """Serialize controlled native input through the public API tool envelope."""
     assert [op['action'] for op in plan['operations']] == ['api.execute', 'document.export']
     return {**{key: value for key, value in plan.items() if key not in {'operations', 'schema_version'}},
-        'execute': {key: value for key, value in plan['operations'][0].items() if key != 'action'},
-        'export': {key: value for key, value in plan['operations'][1].items() if key != 'action'}}
+        'op_id': plan['operations'][0]['op_id'], 'export_id': plan['operations'][1]['op_id'],
+        **plan['operations'][0]['args'], **plan['operations'][1]['args']}
 
 
 class _CurvedPanelToolFixture:
@@ -4072,7 +4072,7 @@ class _SlowCheckpointFixture(_CheckpointToolFixture):
         if call.function.name=='freecad_execute_api':
             args=json.loads(call.function.arguments)
             if args['execution_mode']=='final':
-                args['execute']['args']['source']='import time\ntime.sleep(5)\n'+args['execute']['args']['source']
+                args['source']='import time\ntime.sleep(5)\n'+args['source']
                 call.function.arguments=json.dumps(args)
         return response
 

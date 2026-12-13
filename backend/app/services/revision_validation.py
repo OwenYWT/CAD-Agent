@@ -63,5 +63,7 @@ async def revision_geometry_baseline(connection, document_id: UUID, revision_id:
         'evidence_sha256': row['evidence_hash'], 'acceptance_digest': parsed.digest(),
         'artifact_sha256s': [a['sha256'] for a in report.get('artifacts', [])],
         'measurements': [{'kind': by_id[r.check_id].kind, 'scope': by_id[r.check_id].scope.model_dump(mode='json'),
-                          'check_id': r.check_id, 'values': list(r.measured)}
+                          'check_id': r.check_id, 'values': list(r.measured),
+                          **({'pattern': by_id[r.check_id].pattern.model_dump(mode='json', exclude_none=True)}
+                             if by_id[r.check_id].kind == 'feature_pattern' else {})}
                          for r in measured.evidence if r.outcome == 'passed' and by_id[r.check_id].required]}

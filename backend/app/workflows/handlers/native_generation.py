@@ -9,6 +9,7 @@ from app.agent.durable_plan import AgentPlanStep
 from app.agent.durable_repair import decide_repair, RepairDecision
 from app.config import settings
 from app.db import tenant_transaction
+from app.object_store import get_object
 from app.execution.canonical import canonical_sha256
 from app.freecad.contracts import FreeCADOperationPlan
 from app.freecad.state_contract import compile_parameter_operation_plan
@@ -290,11 +291,21 @@ async def agent_repair_operations(payload: dict[str, Any], *, freecad_operations
         payload.get("repair_step_key")
         or f"repair-{original_step_key}-{repair_index:02d}"
     )
+    # The same check can still fail after a real improvement in position or
+    # depth. Track the measured failure, excluding artifact hashes and run IDs.
+    failure_scope = failure.get('operation_id')
+    if failure["error_code"] == "geometry_validation_failed":
+        measured = [(r['check_id'], r.get('measured'), r.get('details', {}).get('observations'))
+                    for r in (failure.get('measurement_evidence') or {}).get('evidence', ())
+                    if r.get('outcome') == 'failed']
+        if measured:
+            failure_scope = canonical_sha256(measured)
     decision = decide_repair(
         category=str(failure["category"]),
         error_code=str(failure["error_code"]),
         error_message=str(failure["error_message"]),
-        operation_id=failure.get("operation_id"),
+        program_repair_limit=(failure.get("details") or {}).get("program_repair_limit"),
+        operation_id=failure_scope,
         runtime_error_type=(
             str(failure["runtime_error_type"])
             if failure.get("runtime_error_type")
@@ -413,6 +424,20 @@ async def agent_repair_operations(payload: dict[str, Any], *, freecad_operations
                 type="agent_freecad_repair_source_hash_mismatch",
                 non_retryable=True,
             )
+        renders = ()
+        if failure.get('visual_evidence_id') and settings.effective_vision_model == settings.llm_model:
+            # Only attach renders from the persisted failed judgment for this exact source.
+            evidence = (await connection.execute(text("""
+                SELECT e.evidence FROM agent_validation_evidence e
+                JOIN agent_staging_manifests m ON m.id=e.staging_manifest_id AND m.tenant_id=e.tenant_id
+                WHERE e.id=:evidence AND m.id=:manifest AND e.tenant_id=:tenant
+                  AND e.workflow_run_id=:workflow AND e.candidate_build_id=:candidate
+                  AND e.gate='visual' AND e.outcome='failed'
+                  AND m.manifest->>'source_id'=:source AND m.manifest->>'source_hash'=:hash
+            """), dict(evidence=_uuid(failure, 'visual_evidence_id'), manifest=_uuid(failure, 'visual_manifest_id'),
+                       tenant=request.tenant_id, workflow=request.workflow_run_id, candidate=candidate_build_id,
+                       source=str(source_id), hash=source['source_hash']))).scalar_one()
+            renders = evidence['renders']
         step_id = await _start_agent_logical_step(
             connection,
             tenant_id=request.tenant_id,
@@ -436,7 +461,14 @@ async def agent_repair_operations(payload: dict[str, Any], *, freecad_operations
                 failure, base_state, prior_contract)
             if prior_profile and prior_profile['sketch'] != profile_context['sketch']:
                 raise profile_replan.rejected('another replanned sketch has outstanding verification obligations')
+        images = {}
+        for render in renders:
+            data = await get_object(render['object_key'])
+            if len(data) != render['size_bytes'] or hashlib.sha256(data).hexdigest() != render['sha256']:
+                raise ValueError('visual repair render integrity mismatch')
+            images[render['view']] = data
         repaired = await _await_provider_operation(freecad_operations.repair(
+            **({'images': images} if images else {}),
             **({'max_tool_calls': payload['work_budget_policy']['max_normal_tool_calls']}
                if payload.get('work_budget_policy') else {}),
             source_code=str(source["source_code"]),

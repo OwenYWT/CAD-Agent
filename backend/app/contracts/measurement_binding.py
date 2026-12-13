@@ -90,6 +90,8 @@ def bind_measurement_scope(check, *, acceptance_digest, context, artifact_sha256
                        'hole_inventory_sha256','population_evaluation_sha256', 'material_primitive','cavity_walls',
                        'rectangular_assembly','annular_segment','solid_segment','machined_feature'}},
                   'selection_uses_comparison_target': False}}
+    if 'observations' in evidence['details']:
+        result['proof']['selection']['observations_sha256'] = binding_digest(evidence['details']['observations'])
     reference=(check.get('scope') or {}).get('object_ref')
     if reference is not None:
         result['authority_ref']={'kind':'frozen_selection','object_ref':reference,

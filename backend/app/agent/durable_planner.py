@@ -19,6 +19,7 @@ from app.agent.durable_plan import (
 from app.agent.multi_step import BuildPhase, BuildPlan, BuildStep, PlanDecomposer
 from app.agent.orchestrator import requires_design_confirmation
 from app.agent.planner import Planner
+from app.agent.solid_design import has_2d_output_intent
 from app.models.schemas import CADPlan, DesignBrief, DesignQuestion, ModificationPlan, ManufacturingProfile
 from app.validation.requirement_binding import extract_requirements
 
@@ -29,11 +30,6 @@ _CUBE_INTENT_MARKERS = (
     "\u6b63\u65b9\u4f53",
     "\u7acb\u65b9\u4f53",
 )
-
-
-def _has_explicit_2d_output_intent(objective: str) -> bool:
-    lowered = objective.lower()
-    return any(marker in lowered for marker in ("dxf", "svg", "2d", "profile"))
 
 
 def _has_explicit_cube_intent(objective: str) -> bool:
@@ -174,7 +170,7 @@ def _normalize_generation_requirements(
         return plan
     if not set(output_formats) & {"step", "stl"}:
         return plan
-    if _has_explicit_2d_output_intent(objective):
+    if has_2d_output_intent(objective):
         return plan
     dimensions = plan.dimensions
     if not {"length", "width", "height"}.issubset(dimensions):

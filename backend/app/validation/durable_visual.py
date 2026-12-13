@@ -10,7 +10,7 @@ from typing import Any, Callable, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.config import make_llm_client, settings
-from app.contracts.acceptance import AcceptanceContract, acceptance_outcome
+from app.contracts.acceptance import AcceptanceContract, acceptance_outcome, measurement_feedback
 from app.contracts.acceptance_v2 import decode_acceptance
 from app.validation.durable_geometry import DurableGeometryReport
 from app.llm import (
@@ -176,6 +176,9 @@ class DurableVisualValidator:
     ) -> tuple[VisualJudgment, dict[str, Any]]:
         if len(render_paths) != 4 or any(not path.is_file() for path in render_paths):
             raise ValueError("visual judgment requires four materialized renders")
+        if design_brief.get('verified_geometry') and (contract := design_brief.get('acceptance')):
+            design_brief = {k: v for k, v in design_brief.items() if v and k != 'acceptance'}
+            design_brief['verified_geometry'] = measurement_feedback(contract, design_brief['verified_geometry'])
         content: list[dict[str, Any]] = [
             {
                 "type": "text",

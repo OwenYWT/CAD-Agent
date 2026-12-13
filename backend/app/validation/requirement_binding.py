@@ -7,12 +7,13 @@ No model-supplied source kind, tolerance or coordinate frame is authoritative.
 from __future__ import annotations
 
 from decimal import Decimal
+from itertools import product
 import re
 import math
 
 from app.execution.canonical import canonical_sha256
 from app.validation.quantities import NUMBER as _NUMBER, CHINESE_INTEGER, number
-from app.validation.verification_intent import non_geometric_clauses
+from app.validation.verification_intent import bind_verification_intent, non_geometric_clauses
 from app.contracts.acceptance_v2 import RequirementBindingError, SourceContextV1, SourceRequirementUnavailable
 from app.validation.source_obligations import (
     RELATION as _RELATION, LOWER as _LOWER, STRICT as _STRICT,
@@ -22,14 +23,14 @@ from app.validation.source_obligations import (
 )
 
 
-_METRIC_UNIT = r'(?:mm(?:³|3|\^3)?|cm(?:³|3|\^3)?|m(?:³|3|\^3)?|立方毫米|立方厘米|立方米|毫米|厘米|米)'
+_METRIC_UNIT = r'(?:(?:millimeters?|centimeters?|meters?|[mc]?m(?:³|3|\^3)?)(?![a-zA-Z])|立方毫米|立方厘米|立方米|毫米|厘米|米)'
 _DESIGN_UNIT = r'(?:(?:source(?:\s+design)?|design|drawing)\s+)?units?\b'
 _UNIT = rf'(?:{_METRIC_UNIT}|{_DESIGN_UNIT})'
 _UNIT_DEFINITION = re.compile(
     rf'(?:^|(?<=[。.;\n:：]))[ \t]*(?P<count>-?{_NUMBER})[ \t]+{_DESIGN_UNIT}'
     rf'[ \t]*(?:=|equals)[ \t]*(?:exactly[ \t]+)?(?P<value>-?{_NUMBER})[ \t]*'
     rf'(?P<unit>{_METRIC_UNIT})[ \t]*(?=[。.;\n]|$)', re.I)
-_DECLARED_UNIT = re.compile(rf'(?:单位|units?)\s*[:：=]\s*(?P<unit>{_UNIT})(?![a-zA-Z])', re.I)
+_DECLARED_UNIT = re.compile(rf'(?:单位|\bunits?)(?:\s*[:：=]\s*|\s+)(?P<unit>{_UNIT})(?![a-zA-Z])', re.I)
 _COORDINATE_BOX = re.compile(
     r'(?P<label>[\w\u4e00-\u9fff]+?)坐标范围(?:为|[:：])?\s*' +
     r'\s*[、,，;；]?\s*'.join(
@@ -152,7 +153,7 @@ _SIZED_HOLE_COUNT = re.compile(rf'(?P<relation>{_RELATION})?\s*\b(?P<count>one|t
     rf'(?:centered\s+|central\s+)?{_NUMBER}\s*{_UNIT}\s+(?:diameter\s+)?(?:{_PASSAGE_EN})?{_HOLE_EN}', re.I)
 _CHINESE_SIZED_HOLE_COUNT = re.compile(
     rf'(?P<relation>{_RELATION})?\s*(?<![a-zA-Z0-9_.零〇一二两三四五六七八九十百千万亿点])(?P<count>{COUNT_VALUE})\s*[个处]\s*'
-    rf'(?:孔径|直径)\s*(?:为|[:：=])?\s*(?:{_RELATION})?\s*{_NUMBER}\s*{_UNIT}\s*(?:以上|以下)?\s*的?\s*(?:{_PASSAGE_ZH}|通)?{_HOLE_ZH}', re.I)
+    rf'(?:孔径|直径)\s*(?:为|[:：=])?\s*(?:{_RELATION})?\s*{_NUMBER}\s*(?:{_UNIT})?\s*(?:以上|以下)?\s*的?\s*(?:{_PASSAGE_ZH}|通|盲)?{_HOLE_ZH}', re.I)
 _SUFFIX_DIMENSION = re.compile(rf'(?P<relation>{_RELATION})?\s*(?P<value>{_NUMBER})\s*(?P<unit>{_UNIT})?\s*'
     rf'(?P<property>long\b|wide\b|thick\b|high\b|[长宽厚高](?!度|\s*{_NUMBER}))', re.I)
 _WORLD_AXIS = re.compile(r'(?:世界|world)\s*(?P<axis>[xyz])\s*(?:轴|axis)?', re.I)
@@ -206,7 +207,7 @@ def _quantity(value, unit, unit_scale=None):
     if re.fullmatch(_DESIGN_UNIT, unit, re.I):
         return float(number(value) * unit_scale), 'mm'
     normalized = unit.lower().replace('^', '').replace('³', '3')
-    normalized = {'millimeters': 'mm', 'centimeters': 'cm', 'meters': 'm'}.get(normalized, normalized)
+    normalized = {'millimeter': 'mm', 'centimeter': 'cm', 'meter': 'm'}.get(normalized.rstrip('s'), normalized)
     cubic = '3' in normalized or normalized.startswith('立方')
     base = normalized.replace('3', '').replace('立方', '')
     factor = {'mm': 1, '毫米': 1, 'cm': 10, '厘米': 10, 'm': 1000, '米': 1000}[base]
@@ -605,7 +606,11 @@ def extract_requirements(objective: str, *, source_input_id: str = 'objective', 
     for match in re.finditer(r'方口(?=(?:空心)?(?:花器|花瓶))', objective):
         if not any(r['kind'] == 'square_mouth_width' for r in requirements):
             append(*match.span(), 'square_mouth', 'square_mouth', {'op': 'eq', 'value': 1., 'unit': 'count'})
+    for match in re.finditer(r'(?<!非)(?<!不是)(?<!无需)(?<!不要)单实体', objective):
+        append(*match.span(), 'solid_count', 'solid_count', {'op': 'eq', 'value': 1., 'unit': 'count'})
     for match in [*_LABELLED_COUNT.finditer(objective), *_COUNT.finditer(objective)]:
+        if re.search(r'(?:直径|半径|孔径|[ØøΦφ]|diameter|radius)\s*$', objective[:match.start('count')], re.I):
+            continue
         if any(a <= match.start('count') < b for a, b in covered):
             continue  # A preceding labelled dimension is not the next line's hole count.
         raw = match['count'].lower()
@@ -642,6 +647,8 @@ def extract_requirements(objective: str, *, source_input_id: str = 'objective', 
         lo = max(objective.rfind(c, 0, start) for c in ',，;；。\n') + 1
         hi = min([p for c in ',，;；。\n' if (p := objective.find(c, end)) >= 0] or [len(objective)])
         clause = objective[lo:hi]
+        if re.match(r'\s*的?\s*(?:分度圆|节圆|bolt circle|pitch circle)', objective[end:], re.I):
+            continue
         primitive = _primitive_subject(objective, *match.span(), primitive_context)
         inherited_subject = None
         if not primitive and not re.search(r'孔|hole|bore', clause, re.I):
@@ -660,7 +667,15 @@ def extract_requirements(objective: str, *, source_input_id: str = 'objective', 
         if primitive and (comparison := dimension_comparison(match)) is not None:
             append(*match.span(), primitive + '_radius', primitive + '_radius', comparison)
     for match in _CENTERED.finditer(objective):
-        context = objective[max(0, match.start()-20):match.end()+30]
+        before = re.split(r'[，,。；;\n]', objective[:match.start()])[-1]
+        after = re.split(r'[，,。；;\n]', objective[match.end():], maxsplit=1)[0]
+        if re.match(r'\s*(?:在|位于|为|[:：=])?\s*[(（]\s*[±+-]?\d', after):
+            continue  # "hole center (x,y)" supplies a coordinate, not a centering requirement.
+        context = before[-20:] + after[:30]
+        if not context.strip() and match.group().strip().lower() in {'居中', 'centered', 'centred'}:
+            clauses = re.split(r'[，,]', re.split(r'[。；;\n]', objective[:match.start()])[-1])
+            if len(clauses) > 1:
+                context = clauses[-2]
         # An explicit local landmark cannot inherit a plate's global centre.
         local_owner = re.search(r'(?:安装耳|支脚|凸台|安装柱|密封槽|底座|\b(?:ear|lug|foot|boss|post|groove)\b)[^，,。；;\n]{0,12}$',
                                 objective[:match.start()], re.I)
@@ -947,6 +962,269 @@ def extract_source_requirements(objective, *, verified_state=None, requirement_s
     return result
 
 
+_LOCAL_FEATURE = re.compile(
+    r'凸台|立柱|安装柱|筋|叶片|翅片|[通盲轴螺]?孔|凹槽|内腔|分度圆|节圆|'
+    r'\b(?:boss|rib|fin|blade|hole|bore|pocket|slot|pitch circle|bolt circle)s?\b', re.I)
+
+
+def _local_dimension(text, start, end):
+    parts = re.split(r'[，,]', re.split(r'[。；;\n]', text[:start])[-1])
+    before = parts[-1]
+    after = re.split(r'[，,。；;\n]', text[end:], maxsplit=1)[0]
+    if re.search(r'(?:整体|总|外形|overall|total)\s*$', before, re.I):
+        return False
+    if len(parts) > 1 and re.fullmatch(r'\s*(?:高|厚|长|宽)?\s*', before) and re.search(r'凸台|立柱|叶片|翅片|筋', parts[-2]):
+        return True
+    if re.search(r'厚|高', before+text[start:end]) and re.search(r'总高|整体高', text):
+        if re.search(r'底板|底座|背板', before + after):
+            return True
+    return bool(_LOCAL_FEATURE.search(before) or
+                _LOCAL_FEATURE.match(re.sub(r'^\s*的?\s*', '', after)))
+
+
+def quoted_target_matches(text, quote, value, sources, *, dimension):
+    """Only an explicit nominal of the same quantity can extend the server checks."""
+    spans = [m.span() for m in re.finditer(re.escape(quote), text)]
+    if dimension == 'solids':
+        for m in [*_COUNT.finditer(text), *_LABELLED_COUNT.finditer(text)]:
+            if m['relation'] or m['kind'].lower().startswith(('孔', 'hole')):
+                continue
+            raw = m['count'].lower()
+            if any(a <= m.start('count') and m.end('count') <= b for a, b in spans):
+                return value == (_COUNT_WORDS[raw] if raw in _COUNT_WORDS else number(raw))
+        return False
+    units = _design_units(sources)
+    for m in re.finditer(rf'(?P<number>{_NUMBER})\s*(?P<unit>{_UNIT})?', text, re.I):
+        if not any(a <= m.start() and m.end('number') <= b for a, b in spans):
+            continue
+        left, right = text[:m.start()].rstrip(), text[m.end():].lstrip()
+        if (re.search(rf'(?:{_RELATION}|±|[~～–—-]|至|到|to)\s*$', left, re.I) or
+                re.match(r'个|条|片|根|处|颗|度|°|英寸|以上|以下|至|到|±|[~～–—-]|[a-zA-Z]{2,}\b', right)
+                and not m['unit'] or re.match(r'以上|以下|至|到|±|[~～–—-]', right)):
+            continue
+        if _local_dimension(text, m.start(), m.end()):
+            continue
+        label = re.search(r'(长(?:度)?|宽(?:度)?|高(?:度)?|厚(?:度)?|length|width|height|thickness)\s*(?:为|[:：=])?$', left, re.I)
+        if label and _PROPERTIES[label[1].lower()][0] != {'x':'length','y':'width','z':'height'}[dimension] and not (
+                dimension == 'z' and _PROPERTIES[label[1].lower()][0] == 'thickness'):
+            continue
+        box = next((b for b in _BOX_DIMENSIONS.finditer(text) if b.start() <= m.start() < b.end()), None)
+        if box and box.span(dimension) != m.span('number'):
+            continue
+        unit = m['unit'] or (box and box['unit']) or units['declared_unit'] or 'mm'
+        if units['scale'] is None and re.fullmatch(_DESIGN_UNIT, unit, re.I):
+            continue
+        if _quantity(m['number'], unit, units['scale']) == (value, 'mm'):
+            return True
+    return False
+
+
+def design_constraints(objective, sources):
+    """An unresolved owner cannot turn a local dimension into a whole-solid test."""
+    extracted = extract_source_requirements(objective, requirement_sources=sources)
+    # Component diagnostics span the owner through its particular property.
+    # Intervening requirements (including counts) may have their own authority.
+    unbound = {(u['source_input_id'], u['source_span'][1]) for u in extracted['unsupported']
+               if u['reason'] in {'component_scope_unbound', 'component_scope_ambiguous',
+                                  'component_frame_unbound', 'feature_dimension_scope_unbound'}}
+    records = {}
+    texts = {s['source_input_id']: s['text'] for s in sources}
+    for row in extracted['requirements']:
+        if row['kind'] == 'overall_dimension' and _local_dimension(texts[row['source_input_id']], *row['source_span']):
+            continue
+        if not row.get('hole_group') and (row['source_input_id'], row['source_span'][1]) in unbound:
+            prefix = re.split(r'[。；;，,\n]', texts[row['source_input_id']][:row['source_span'][0]])[-1]
+            if row['kind'] != 'overall_dimension' or not re.search(r'外形|总$|整体|overall|total', prefix, re.I):
+                continue
+        records[row['requirement_id']] = row
+    # Ungrouped hole checks address *every* shaft. Two distinct diameters
+    # cannot both be true of every shaft. Replace only assertions that can
+    # be certified on distinct, identified groups from this same source.
+    for source in sources:
+        local = [r for r in records.values() if r['source_input_id'] == source['source_input_id']
+                 and r['kind'].startswith('hole_') and not r.get('hole_group') and not r['scope']
+                 and r['comparison']['op'] == 'eq']
+        diameters = {r['comparison']['value'] for r in local if r['kind'] == 'hole_diameter'}
+        if len(diameters) < 2:
+            continue
+        groups = [g for _, g in feature_requirements(source, {}, sources) if g['feature'] == 'bore']
+        if {g['diameter'] for g in groups if g['count']} != diameters:
+            continue
+        fields = {'hole_diameter': 'diameter', 'hole_count': 'count', 'hole_through': 'through'}
+        for r in local:
+            field = fields.get(r['kind'])
+            if field and any(g[field] == r['comparison']['value'] for g in groups):
+                del records[r['requirement_id']]
+    contract = dict(schema_version='engineering-acceptance.v2', objective=objective,
+                    source_context=extracted.get('source_context'))
+    bind_verification_intent(contract, sources)
+    return records, contract
+
+
+def _centers(text, scale):
+    points = []
+    for x, y in re.findall(r'[(（]\s*([±+-]?\d+(?:\.\d+)?)\s*[,，]\s*([±+-]?\d+(?:\.\d+)?)\s*[)）]', text):
+        def values(value):
+            size = float(value.lstrip('±')) * scale
+            return (size, -size) if value.startswith('±') else (size,)
+        points.extend(product(values(x), values(y)))
+    return list(dict.fromkeys(points))
+
+
+def feature_requirements(source, records, sources):
+    """Extract measurable groups, leaving construction and other intent to the agent."""
+    text = source['text']
+    units = _design_units(sources)
+    if not units['declared_unit'] and units['declarations']:
+        return
+    unit = units['declared_unit'] or 'mm'
+    if 'unit' in unit.lower() and units['scale'] is None:
+        return
+    scale = _quantity(1, unit, units['scale'])[0]
+    kinds = {r['kind'] for r in records.values() if r['source_input_id'] == source['source_input_id']}
+
+    def length(fragment, label):
+        m = re.search(rf'(?:{label})\s*(?:为|[:：=])?\s*({_NUMBER})\s*({_UNIT})?', fragment, re.I)
+        if not m or re.match(r'±|[~-]|至|到|以上|以下|英寸|[a-zA-Z]', fragment[m.end():]):
+            return None
+        u = m[2] or unit
+        if re.fullmatch(_DESIGN_UNIT, u, re.I) and units['scale'] is None:
+            return None
+        try:
+            value, kind = _quantity(m[1], u, units['scale'])
+        except ValueError:
+            return None
+        return value if kind == 'mm' and 0 < value < math.inf else None
+
+    def count(fragment, nouns):
+        # A dimension followed by a feature name is not a count.
+        m = re.search(rf'(?<![.高厚径深\d])({_NUMBER})\s*(?:[个处根条片道]|(?={nouns}))', fragment)
+        if not m:
+            return None
+        try:
+            value = number(m[1])
+        except ValueError:
+            return None
+        return int(value) if value > 0 and value == int(value) else None
+
+    locations = []
+    bore_word = r'通孔|盲孔|轴孔|贯[穿通](?:的)?孔|through[ -]hole|blind hole'
+    projection = r'凸台|柱子|立柱|筋|翅片|叶片|根[^，,。；]{0,6}圆柱'
+    for sentence in re.findall(r'[^。；;\n]+', text):
+        if re.search(_RELATION, sentence, re.I) or re.search(r'无需|不要|不做|不加|禁止|取消|without\b', sentence, re.I):
+            continue
+        raised = re.search(projection, sentence)
+        if raised:
+            group = re.split(r'[，,](?=[^，,]*?(?:通孔|盲孔))', sentence)[0]
+            n = count(group, projection)
+            if n:
+                points = _centers(group, scale)
+                locations = points if len(points) == n else []
+                yield group, dict(feature='projection', count=n, centers=locations,
+                                  depth=length(group, r'(?<!总)高(?:度)?'),
+                                  diameter=length(group, '直径') if '柱' in group else None,
+                                  width=length(group, '厚(?:度)?') if '平行' in group else None)
+        cavity = re.search(r'内腔|凹槽|凹腔', sentence)
+        if cavity and re.search(r'矩形|长方形', sentence):
+            desc = sentence[cavity.start():]
+            rect = re.search(rf'(\d+(?:\.\d+)?)\s*[×x*]\s*(\d+(?:\.\d+)?)\s*({_METRIC_UNIT})?', desc, re.I)
+            if rect:
+                factor = _quantity(1, rect[3])[0] if rect[3] else scale
+                yield sentence, dict(feature='pocket', size=[float(rect[i])*factor for i in (1,2)],
+                                     depth=length(desc, '深(?:度)?'))
+        for clause in re.split(r'(?<=圆角)[，,]', sentence) if re.search('圆角|fillet', sentence, re.I) else ():
+            radius = length(clause, r'\bR|R(?=\s*\d)')
+            if radius:
+                surface = ('cylinder' if re.search(r'直线边|竖棱|直边', clause)
+                           else 'torus' if '圆边' in clause else None)
+                yield clause, dict(feature='blend', radius=radius, surface=surface,
+                                   count=count(clause, r'棱|边') if surface and not raised else None)
+        # Split independent bore descriptions without splitting coordinate pairs.
+        start = 0
+        holes = list(re.finditer(bore_word, sentence, re.I))
+        for i, hole in enumerate(holes):
+            stop = len(sentence)
+            if i+1 < len(holes):
+                comma = re.search(r'[，,]', sentence[hole.end():holes[i+1].start()])
+                if not comma:
+                    break
+                stop = hole.end()+comma.start()
+            group = sentence[start:stop]
+            start = stop+1
+            pitch = re.search(rf'(?:直径\s*{_NUMBER}\s*(?:{_UNIT})?\s*的?\s*(?:分度圆|节圆)|(?:分度圆|节圆|PCD)\s*(?:直径)?\s*{_NUMBER}\s*(?:{_UNIT})?)', group, re.I)
+            points = _centers(group, scale)
+            blind = bool(re.search('盲孔|blind hole', group, re.I))
+            if not pitch and not points and not blind and 'hole_through' in kinds:
+                continue
+            ring = length(pitch[0], r'直径|PCD|分度圆|节圆') if pitch else None
+            segment = group[pitch.end():] if pitch else group
+            diameter = length(segment, r'直径|孔径|[ØøΦφ]')
+            if re.search('每(?:根|个|处)', group):
+                points = locations
+            elif not points and re.search('中心|居中|centered', group, re.I) and not pitch:
+                points = [(0., 0.)]
+            n = count(segment, bore_word)
+            if ring is not None and n and len(points) == 1 and '均布' in group:
+                angle = math.atan2(points[0][1], points[0][0])
+                points = [(ring/2*math.cos(angle+math.tau*i/n), ring/2*math.sin(angle+math.tau*i/n))
+                          for i in range(n)] if n <= 512 else []
+            if diameter or points or n:
+                yield group, dict(feature='bore', diameter=diameter, through=not blind,
+                                  depth=length(segment, '深(?:度)?') if blind else None,
+                                  count=n or len(points) or None, centers=points,
+                                  pitch_diameter=ring, equally_spaced=bool(pitch and '均布' in group))
+
+
+def measured_feature_change(objective, sources, state):
+    """Rebind a single explicit old-to-new dimension on a sealed feature group.
+
+    Only scoped edits can inherit the remaining checks. The agent still inspects
+    and edits the current document, and every inherited check runs on the new STEP.
+    """
+    baseline = (state or {}).get('verified_acceptance')
+    if (not baseline or baseline.get('revision_id') != state.get('revision_id') or state.get('selection_context')
+            or len(sources or ()) != 1 or sources[0].get('execution_scope') != 'cad_geometry'
+            or not re.search(r'只|仅|其余不变|其他不变|\bonly\b', objective, re.I)):
+        return
+    rows = baseline['measurements']
+    if not any(r.get('pattern') for r in rows):
+        return
+    labels = {'直径': 'diameter', '孔径': 'diameter', 'diameter': 'diameter', '半径': 'radius',
+              'radius': 'radius', '深度': 'depth', '深': 'depth', 'depth': 'depth', '宽度': 'width', 'width': 'width'}
+    label = '|'.join(labels)
+    changes = list(re.finditer(
+        rf'(?P<field>{label})\s*(?:由|从|from)?\s*({_NUMBER})\s*({_METRIC_UNIT})?\s*'
+        rf'(?:改为|改成|调整为|扩至|增至|减至|缩至|to)\s*(?:{label})?\s*({_NUMBER})\s*({_METRIC_UNIT})?'
+        r'(?![\d.a-zA-Z±])', objective, re.I))
+    if len(changes) != 1 or re.search(_RELATION, objective, re.I):
+        return
+    m = changes[0]
+    field = labels[m['field'].lower()]
+    unit = _design_units(sources)['declared_unit'] or m[5] or m[3]
+    if not unit:
+        return
+    old, new = (_quantity(m[i], m[i+1] or unit) for i in (2, 4))
+    if old[1] != 'mm' or new[1] != 'mm' or old == new or new[0] <= 0:
+        return
+    matches = [r for r in rows if (r.get('pattern') or {}).get(field) == old[0]]
+    if len(matches) != 1 or any(r['kind'] not in {'overall_dimension', 'solid_count', 'feature_pattern'} for r in rows):
+        return
+    checks = []
+    for row in rows:
+        pattern = row.get('pattern')
+        if row is matches[0]:
+            pattern = {**pattern, field: new[0]}
+        checks.append(dict(check_id=row['check_id'], kind=row['kind'], scope=row['scope'],
+                           **({'pattern': pattern} if pattern else {}),
+                           comparison=dict(op='eq', value=row['values'][0],
+                                           unit='mm' if row['kind'] == 'overall_dimension' else 'count'),
+                           binding_ref=sources[0]['source_input_id'], source_kind=sources[0]['source_kind'],
+                           description=f"{row['kind']} ({row['check_id']})", source_quote=objective))
+    contract = dict(schema_version='engineering-acceptance.v2', objective=objective, checks=checks)
+    bind_verification_intent(contract, sources)
+    return contract
+
+
 def _preview_dimensions(objective, rows):
     if not any(row['comparison']['unit'] in {'mm', 'mm3'} for row in rows):
         return ''
@@ -1069,7 +1347,6 @@ def bind_acceptance_proposal(objective, acceptance, *, verified_state=None, requ
         acceptance['source_context'] = extracted['source_context']
     else:
         acceptance.pop('source_context', None)
-    from app.validation.verification_intent import bind_verification_intent
     bind_verification_intent(acceptance, sources)
     return {row['requirement_id']: row for row in extracted['requirements']}
 

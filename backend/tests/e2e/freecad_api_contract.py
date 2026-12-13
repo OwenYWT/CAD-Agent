@@ -132,11 +132,14 @@ Gui.activeDocument().activeView().fitAll()
 """,environment='gui',objects=('GuiBox',)))
     assert abs(runner.Part.read(gui['files']['step']).Volume-17*9*5)<1e-6
     before=Path(gui['files']['fcstd']).read_bytes()
-    for source,code in [("raise ValueError('intentional API failure')",'api_execution_failed'), ("import missing_freecad_plugin_for_contract",'api_dependency_unavailable')]:
+    for source,code in [("def build():\n    raise ValueError('intentional API failure')\nbuild()",'api_execution_failed'), ("import missing_freecad_plugin_for_contract",'api_dependency_unavailable')]:
         try:
             runner.run_task(task(source))
         except runner.FreeCADRunnerError as exc:
             assert exc.code==code,exc
+            if code == 'api_execution_failed':
+                assert 'program.py:2 in build: ValueError: intentional API failure' in str(exc),exc
+                assert str(root) not in str(exc),exc
         else:
             raise AssertionError('failed program authorized a candidate')
         assert Path(gui['files']['fcstd']).read_bytes()==before

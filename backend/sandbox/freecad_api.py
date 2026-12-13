@@ -41,7 +41,7 @@ def execute_program(document, args):
     script = work/'run.FCMacro'
     # Substitute once: inserted paths and values are data, not more markers.
     script.write_text(Template('''import FreeCAD as App
-import Part, Sketcher, importlib, json, os, sys, traceback
+import Part, Sketcher, difflib, importlib, json, os, sys, traceback
 try:
     document = App.openDocument($BEFORE)
     App.setActiveDocument(document.Name)
@@ -57,7 +57,22 @@ try:
     document.saveAs($AFTER)
     result = {"invocation": $INVOCATION, "status": "succeeded"}
 except BaseException as exc:
-    result = {"invocation": $INVOCATION, "status": "failed", "exception_type":type(exc).__name__, "error": type(exc).__name__+": "+str(exc), "traceback": traceback.format_exc()}
+    frames = [f for f in traceback.extract_tb(exc.__traceback__) if f.filename == $PROGRAM]
+    where = f"program.py:{frames[-1].lineno} in {frames[-1].name}: " if frames else ""
+    result = {"invocation": $INVOCATION, "status": "failed", "exception_type":type(exc).__name__,
+              "error": where + type(exc).__name__ + ": " + str(exc)}
+    # An empty downstream Shape often hides an earlier recompute failure.
+    # Preserve the original exception if the document itself is unavailable.
+    try:
+        if isinstance(exc, AttributeError) and exc.name and exc.obj is not None:
+            names = difflib.get_close_matches(exc.name, dir(exc.obj), n=4)
+            if names:
+                result["error"] += "\\nAvailable related attributes: " + ", ".join(names)
+        invalid = [obj for obj in document.Objects if "Invalid" in obj.State]
+        for obj in invalid[:4]:
+            result["error"] += "\\n" + obj.Name + ": " + obj.getStatusString()[:300]
+    except Exception:
+        pass
 with open($STATUS, "w", encoding="utf-8") as output:
     json.dump(result, output)
 sys.stdout.flush(); sys.stderr.flush()

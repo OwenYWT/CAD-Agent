@@ -68,6 +68,13 @@ def _rasterize(mesh, *, width: int, height: int, elevation: float, azimuth: floa
         visible = (u >= -1e-6) & (v >= -1e-6) & (t >= -1e-6) & (z > target)
         target[visible] = z[visible]
         pixels[y0:y1+1, x0:x1+1][visible] = colors[index]
+    # Parallel faces have identical lighting. Shade the visible surface by
+    # depth so recesses and raised features survive an orthographic view.
+    span = np.ptp(projected[:, 2])
+    if span > 0:
+        covered = np.isfinite(depth)
+        distance = (projected[:, 2].max() - depth[covered]) / span
+        pixels[covered] = np.rint(pixels[covered] * (1 - 0.35 * distance[:, None]))
     return Image.fromarray(pixels).resize((width, height), Image.Resampling.LANCZOS)
 
 

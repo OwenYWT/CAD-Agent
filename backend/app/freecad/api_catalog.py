@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class CapabilityQuery(BaseModel):
     model_config=ConfigDict(extra='forbid',frozen=True)
     category: Literal['api', 'command', 'workbench', 'object_type'] = 'api'
-    module: str | None = None
+    module: str | None = Field(default=None, description="API module or object type namespace, e.g. PartDesign.")
     symbol: str | None = None
     offset: int = Field(default=0,ge=0)
     limit: int = Field(default=8,ge=1,le=32)
@@ -22,13 +22,15 @@ def query_capabilities(query: CapabilityQuery):
     if catalog['freecad']!='1.1.4':
         raise ValueError('native API catalog runtime version mismatch')
     if query.category != 'api':
-        if query.module is not None:
-            raise ValueError('module filter applies only to API queries')
+        if query.module is not None and query.category != 'object_type':
+            raise ValueError('module filter applies only to API and object type queries')
         key = {'command':'registered_commands', 'workbench':'registered_workbenches',
                'object_type':'registered_object_types'}[query.category]
         if key not in catalog:
             raise ValueError('this capability category has not been probed in the release runtime')
         entries = [{'name': name, 'status': 'registered_unverified'} for name in catalog[key]]
+        if query.module is not None:
+            entries = [entry for entry in entries if entry['name'].partition('::')[0] == query.module]
         if query.symbol:
             entries = [entry for entry in entries if query.symbol.casefold() in entry['name'].casefold()]
     elif query.module is None:

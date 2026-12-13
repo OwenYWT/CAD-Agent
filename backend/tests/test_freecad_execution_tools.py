@@ -19,18 +19,20 @@ def program_request():
     return {
         'document_name': 'ParametricBox',
         'execution_mode': 'checkpoint',
-        'execute': {'op_id': 'create-box', 'args': {
-            'source': "box = document.addObject('Part::Box', 'Box')\nbox.Length = 17\nbox.Width = 13\nbox.Height = 7",
-            'environment': 'headless', 'modules': ['Part']}},
-        'export': {'op_id': 'save-box', 'args': {
-            'objects': ['Box'], 'formats': ['fcstd'], 'basename': 'parametric_box'}},
+        'op_id': 'create-box',
+        'source': "box = document.addObject('Part::Box', 'Box')\nbox.Length = 17\nbox.Width = 13\nbox.Height = 7",
+        'environment': 'headless', 'modules': ['Part'],
+        'export_id': 'save-box',
+        'objects': ['Box'], 'formats': ['fcstd'], 'basename': 'parametric_box',
     }
 
 
 def persisted_plan(request):
     return {'document_name': request['document_name'], 'execution_mode': request['execution_mode'],
-            'operations': [dict(request['execute'], action='api.execute'),
-                           dict(request['export'], action='document.export')]}
+            'operations': [dict(op_id=request['op_id'], action='api.execute',
+                                args={k: request[k] for k in ('source','environment','modules')}),
+                           dict(op_id=request['export_id'], action='document.export',
+                                args={k: request[k] for k in ('objects','formats','basename')})]}
 
 
 @pytest.mark.parametrize('mixed', [False, True])
@@ -52,7 +54,7 @@ def test_native_tool_compiles_explicit_program_and_export_without_rewriting_sour
     actual = execution_plan('freecad_execute_api', request)
     expected = FreeCADOperationPlan.model_validate(persisted_plan(request))
     assert actual.model_dump_json() == expected.model_dump_json()
-    assert actual.operations[0].args['source'] == request['execute']['args']['source']
+    assert actual.operations[0].args['source'] == request['source']
     assert request == original
     with pytest.raises(ValueError, match='freecad_execute_api'):
         execution_plan('freecad_execute', persisted_plan(request))
@@ -64,9 +66,9 @@ def test_native_tool_rejects_missing_selection_and_extra_operations(invalid):
 
     request = program_request()
     if invalid == 'missing_objects':
-        del request['export']['args']['objects']
+        del request['objects']
     elif invalid == 'empty_objects':
-        request['export']['args']['objects'] = []
+        request['objects'] = []
     elif invalid == 'injected_operation':
         request['operations'] = [{'op_id': 'injected', 'action': 'sketch.create', 'args': {'name': 'Sketch'}}]
     else:
@@ -81,7 +83,7 @@ def test_native_tool_keeps_runtime_identity_and_selection_guards():
     from app.freecad.agent_tools import execution_plan
 
     request = program_request()
-    request['export']['op_id'] = request['execute']['op_id']
+    request['export_id'] = request['op_id']
     with pytest.raises(ValidationError, match='unique'):
         execution_plan('freecad_execute_api', request)
     plan = execution_plan('freecad_execute_api', program_request())

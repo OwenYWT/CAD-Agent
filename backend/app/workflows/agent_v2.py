@@ -120,6 +120,7 @@ class McadAgentWorkflowV2:
         self._candidate_build_id: str | None = None
         self._validation_repair_v2 = False
         self._preserve_advisory_visual = False
+        self._program_visual_repair = False
         self._scoped_geometry_targets = False
         self._advisory_dfm_recovery_v1 = False
         self._provider_streaming_v1 = False
@@ -547,6 +548,8 @@ class McadAgentWorkflowV2:
                     raise
                 budget = (int((failure.get('details') or {}).get('constraint_repair_max_attempts', 2))
                     if getattr(self, '_constraint_patches_v1', False) else 2)
+                if failure['error_code'] == 'api_execution_failed':
+                    budget = (failure.get('details') or {}).get('program_repair_limit', budget)
                 profile_failure = (request.get('profile_replanning_v1')
                     and failure['error_code'] == 'profile_geometry_invalid')
                 cut_failure = (request.get('scoped_repair_feedback_v1')
@@ -1058,7 +1061,15 @@ class McadAgentWorkflowV2:
                 plan.get("modeling_backend") is None
                 and request.get("modeling_backend") == "freecad"
             )
-            if freecad and policy["mode"] == "advisory" and (
+            # A visible mismatch can reveal a missing feature even when the
+            # measured extents pass. Only regenerate a fresh, uncommitted program.
+            repair_program = (
+                self._program_visual_repair and freecad and plan.get("operation") == "generate"
+                and current.get("base_state") is None and not current.get("checkpoint_manifest_id")
+                and any(op["action"] == "api.execute" for op in
+                        json.loads(current["generated"]["source_code"])["operations"])
+            )
+            if freecad and not repair_program and policy["mode"] == "advisory" and (
                 self._preserve_advisory_visual or not self._validation_repair_v2
                 or should_record_failure("agent_visual_validation_failed")
             ):
@@ -1111,6 +1122,10 @@ class McadAgentWorkflowV2:
                             "execution_attempt_id": rendered.get("attempt_id"),
                             "category": "validation",
                             "error_code": "visual_validation_failed",
+                            **({"engineering_acceptance": plan["design_brief"].get("acceptance"),
+                                "visual_manifest_id": current["executed"]["staging_manifest_id"],
+                                "visual_evidence_id": visual["evidence_id"]}
+                               if repair_program else {}),
                             **({'retained_cut_fields': current['generated']['retained_cut_fields']} if current['generated'].get('retained_cut_fields') else {}),
                             "error_message": (
                                 "Visual validation issues: "
@@ -1383,6 +1398,7 @@ class McadAgentWorkflowV2:
             solid_count_policy_v2 = workflow.patched('agent-v2-solid-count-policy-v2')
             self._gate_native_recovery = workflow.patched('agent-v2-gate-native-recovery-v1')
             self._preserve_advisory_visual = workflow.patched('agent-v2-preserve-advisory-visual-v1')
+            self._program_visual_repair = workflow.patched('agent-v2-program-visual-repair-v1')
             self._scoped_geometry_targets = workflow.patched('agent-v2-scoped-geometry-targets-v1')
             self._phase = "requirements"
             requirements_input = (
