@@ -5,10 +5,14 @@ import ast
 import json
 from pathlib import Path
 import re
+import sys
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from scripts.ci.shards import SHARDS
 
 
 def audit(root=ROOT):
@@ -24,8 +28,20 @@ def audit(root=ROOT):
     if gate.get('name') != 'Required regression gate' or gate.get('if') != 'always()' or set(gate.get('needs', [])) != required:
         errors.append('full regression gate must always require every mandatory job')
     for name in required & set(jobs):
-        if jobs[name].get('if'):
-            errors.append('mandatory job has a skip condition: ' + name)
+        condition = "github.event_name != 'push' || !needs.architecture-contract.outputs.verified_run" if name == 'build-images' else None
+        if jobs[name].get('if') != condition:
+            errors.append('unexpected mandatory job condition: ' + name)
+    architecture = jobs.get('architecture-contract', {})
+    if architecture.get('outputs', {}).get('verified_run') != '${{ steps.merge.outputs.verified_run }}' or not any(
+        step.get('id') == 'merge' and step.get('run') == 'python scripts/ci/verified_merge.py'
+        and step.get('if') == "github.event_name == 'push' && github.run_attempt == 1"
+        for step in architecture.get('steps', [])
+    ):
+        errors.append('only verified push evidence may authorize regression reuse')
+    for name, shards in SHARDS.items():
+        strategy = jobs.get(name, {}).get('strategy', {})
+        if strategy != {'fail-fast': False, 'matrix': {'shard': list(shards)}}:
+            errors.append('incomplete mandatory matrix: ' + name)
     if 'pull_request' not in workflow.get('on', {}) or 'main' not in workflow.get('on', {}).get('push', {}).get('branches', []):
         errors.append('full regression must run before merging and after main push')
     for path in (root / '.github/workflows').glob('*.yml'):

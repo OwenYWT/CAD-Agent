@@ -9,13 +9,16 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0,str(ROOT))
-from scripts.ci.require_test_report import allowed_skips, required_cases, validate as validate_junit
+from scripts.ci.require_test_report import allowed_skips, required_cases, validate as validate_junit, validate_durable_shard
+from scripts.ci.shards import physical_jobs, shard_reports
 
 
 def validate(root, manifest=None, *, job=None):
     config=json.loads((ROOT/'docs/architecture/modules.json').read_text())
     required=manifest if manifest is not None else config['required_runtime_reports']
     if job is not None:
+        if manifest is None and job in physical_jobs(config['required_ci_jobs']):
+            required = shard_reports(required)
         required={name:contract for name,contract in required.items() if contract.get('job') == job}
     if not required:
         raise ValueError('runtime evidence manifest is empty')
@@ -23,7 +26,9 @@ def validate(root, manifest=None, *, job=None):
         path=root/name
         if not path.is_file():
             raise ValueError(f'missing mandatory evidence: {name}')
-        if contract['kind'] == 'junit':
+        if contract['kind'] == 'junit' and 'shard' in contract:
+            validate_durable_shard(path, contract['shard'])
+        elif contract['kind'] == 'junit':
             expected=required_cases(contract['suite']) if contract.get('suite') else None
             exceptions=allowed_skips(contract['suite']) if contract.get('suite') else None
             validate_junit(path, expected, allow_skips=contract.get('allow_skips', False), allowed_skips=exceptions)

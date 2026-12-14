@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0,str(ROOT))
 from scripts.ci.require_runtime_evidence import validate
+from scripts.ci.shards import CORE, physical_jobs, shard_reports
 
 
 def validate_jobs(results, required):
@@ -21,6 +22,22 @@ def validate_jobs(results, required):
     failed = {job: results[job].get('result') for job in required if job in results and results[job].get('result') != 'success'}
     if missing or failed:
         raise ValueError(f'incomplete regression: missing={sorted(missing)}, unsuccessful={failed}')
+
+
+def required_jobs(results, required, event, attempt):
+    verified = results.get('architecture-contract', {}).get('outputs', {}).get('verified_run')
+    if not verified:
+        validate_jobs(results, required)
+        return required
+    quick = ['backend', 'frontend', 'architecture-contract']
+    if event != 'push' or attempt != '1' or not verified.isdecimal() or int(verified) < 1:
+        raise ValueError('invalid regression reuse')
+    validate_jobs(results, quick)
+    for job in set(required) - set(quick):
+        if results.get(job, {}).get('result') != 'skipped':
+            raise ValueError('unexpected result while reusing regression: ' + job)
+    print(f'Reusing identical PR regression {verified}. Checking current push evidence.')
+    return quick
 
 
 def validate_metadata(root, jobs, expected):
@@ -55,16 +72,22 @@ def main():
     parser.add_argument('--archives', type=Path)
     args = parser.parse_args()
     config = json.loads((ROOT / 'docs/architecture/modules.json').read_text())
-    jobs = config['required_ci_jobs']
-    validate_jobs(json.loads(os.environ['RESULTS']), jobs)
+    current = required_jobs(json.loads(os.environ['RESULTS']), config['required_ci_jobs'],
+                            os.environ['GITHUB_EVENT_NAME'], os.environ['GITHUB_RUN_ATTEMPT'])
+    jobs = physical_jobs(current)
     if args.archives:
         extract_job_archives(args.archives, args.root, jobs, os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT'])
     validate_metadata(args.root, jobs, {
         'source_sha': os.environ['GITHUB_SHA'], 'run_id': os.environ['GITHUB_RUN_ID'],
         'run_attempt': os.environ['GITHUB_RUN_ATTEMPT'],
     })
-    count = validate(args.root)
-    print(f'Complete regression passed: {len(jobs)} mandatory jobs, {count} mandatory reports.')
+    if 'mcad-core' in current:
+        inventories = {(args.root / f'mcad-core-{s}/durable-inventory.json').read_bytes() for s in CORE}
+        if len(inventories) != 1:
+            raise ValueError('durable partitions collected different tests')
+    reports = {path: item for path, item in config['required_runtime_reports'].items() if item['job'] in current}
+    count = validate(args.root, shard_reports(reports))
+    print(f'Regression gate passed: {len(jobs)} current jobs, {count} mandatory reports.')
 
 
 if __name__ == '__main__':

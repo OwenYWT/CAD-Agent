@@ -1,6 +1,7 @@
 """Reject absent mandatory identities, failures, skips and duplicate receipts."""
 import argparse
 import json
+import os
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -50,6 +51,19 @@ def validate(path, required=None, *, allow_skips=False, allowed_skips=None):
     return sum(case.find('skipped') is None for case in cases)
 
 
+def validate_durable_shard(path, shard):
+    from scripts.ci.shards import core_groups
+
+    nodes = json.loads((path.parent / 'durable-inventory.json').read_text())
+    if set(required_cases('durable-core')) - set(nodes):
+        raise ValueError('incomplete durable test collection')
+    expected = core_groups(nodes)[shard]
+    passed = validate(path, expected)
+    if passed != len(expected):
+        raise ValueError('unexpected durable test outside its partition')
+    return passed
+
+
 def required_cases(suite):
     config = json.loads((ROOT / 'docs/architecture/modules.json').read_text())
     cases = json.loads((ROOT/config['required_test_manifest']).read_text())[suite]['node_ids']
@@ -72,6 +86,10 @@ if __name__ == '__main__':
     if args.suite and len(args.reports) != 1:
         parser.error('--suite requires exactly one report')
     for report in args.reports:
+        if args.suite == 'durable-core' and os.getenv('CAD_DURABLE_SHARD'):
+            count = validate_durable_shard(report, os.environ['CAD_DURABLE_SHARD'])
+            print(f'{report.name}: {count} executed cases passed in partition')
+            continue
         required = required_cases(args.suite) if args.suite else None
         exceptions = allowed_skips(args.suite) if args.suite else None
         print(f'{report.name}: {validate(report, required, allow_skips=args.allow_skips, allowed_skips=exceptions)} executed cases passed')
