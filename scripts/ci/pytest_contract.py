@@ -10,6 +10,21 @@ import sys
 import pytest
 
 
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config, items):
+    # Run after pytest's -k/-m filters. New tests participate immediately.
+    shard = os.getenv("CAD_DURABLE_SHARD")
+    if not shard:
+        return
+    from scripts.ci.shards import core_groups
+    nodes = [item.nodeid for item in items]
+    selected = set(core_groups(nodes)[shard])
+    report = Path(os.environ["CAD_CI_REPORT_ROOT"]) / "durable-inventory.json"
+    report.write_text(json.dumps(nodes) + "\n")
+    config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in selected])
+    items[:] = [item for item in items if item.nodeid in selected]
+
+
 def pytest_collection_finish(session):
     destination = os.environ.get("CAD_CI_COLLECTION_REPORT")
     if destination:

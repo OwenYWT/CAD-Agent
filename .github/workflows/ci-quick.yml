@@ -1,6 +1,9 @@
 name: Quick CI
 'on':
-  push: {}
+  push:
+    # CI already runs all three quick jobs on protected branches.
+    branches-ignore: [main, master]
+    tags: ['**']
   workflow_dispatch: {}
 permissions:
   contents: read

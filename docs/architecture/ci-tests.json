@@ -4432,7 +4432,12 @@
       "scripts/ci/tests/test_inflight_contract.py::InflightContracts::test_retained_source_context_blocks_a_target_that_cannot_read_it",
       "scripts/ci/tests/test_inflight_contract.py::InflightContracts::test_retained_measurement_contract_must_decode_without_changing_its_digest",
       "scripts/ci/tests/test_tencent_runtime_sources.py::test_tencent_delivery_includes_every_declared_runtime_file",
-      "scripts/ci/tests/test_tencent_runtime_sources.py::test_tencent_image_verifier_covers_every_declared_runtime_file"
+      "scripts/ci/tests/test_tencent_runtime_sources.py::test_tencent_image_verifier_covers_every_declared_runtime_file",
+      "scripts/ci/tests/test_parallel_ci.py::test_core_is_disjoint_includes_new_cases_and_retains_replay_seeds",
+      "scripts/ci/tests/test_parallel_ci.py::test_durable_receipt_requires_the_full_inventory_and_only_owned_tests",
+      "scripts/ci/tests/test_parallel_ci.py::test_each_original_report_has_an_owner_and_each_shard_has_receipts",
+      "scripts/ci/tests/test_parallel_ci.py::test_reuse_requires_identical_tree_and_both_ordered_parents",
+      "scripts/ci/tests/test_parallel_ci.py::test_reuse_cannot_bypass_pr_rerun_or_any_failure"
     ]
   },
   "native-runtime": {
