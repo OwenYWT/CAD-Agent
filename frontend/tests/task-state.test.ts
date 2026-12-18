@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { useSessionStore } from "../src/stores/sessionStore.ts";
 import type { DurableTaskSnapshot } from "../src/types/index.ts";
-import { isContinuationOnly, taskState } from "../src/adapters/taskState.ts";
+import { taskState } from "../src/adapters/taskState.ts";
 
 function panel() { useSessionStore.getState().reset(); return useSessionStore.getState().getActivePanel(); }
 function snapshot(id: string, status: string): DurableTaskSnapshot {
@@ -53,34 +53,38 @@ test('failed repair preserves the original modeling error on the same task', () 
   assert.equal(taskState(s.getActivePanel()).repairFailureMessage,'');
 });
 
-test('legacy continuation tasks recover only a concrete user request from the current panel for confirmation', () => {
-  const p=panel(); const s=useSessionStore.getState();
-  const original='我想做一个手机壳，适配iphone 17 pro max';
-  const legacy='当前上下文：机械设计。请先限定修改范围，再执行以下请求并验证结果：继续';
-  s.addMessage({role:'user',content:original});
-  s.addMessage({role:'assistant',content:'不能把助手建议当作原始需求'});
+test('recovery preserves the exact task and offers only current-panel user messages for manual selection', () => {
+  const p=panel(), s=useSessionStore.getState();
+  s.addMessage({role:'user',content:'创建底板'});
+  s.addMessage({role:'assistant',content:'助手建议不能作为原始需求'});
   s.addMessage({role:'user',content:'继续'});
   s.applyDurableSnapshot({...snapshot('legacy','failed'),kind:'mcad.agent.v2.generate',
-    request_payload:{objective:legacy}},p.id);
+    request_payload:{objective:'把孔径改为 4 mm'}},p.id);
   const current=taskState(s.getActivePanel());
-  assert.equal(current.objective,legacy);
-  assert.equal(current.recovery,'request');
-  assert.equal(current.recoveryObjective,original);
-  assert.equal(current.continuationOnly,true);
+  assert.equal(current.objective,'把孔径改为 4 mm');
+  assert.deepEqual(current.previousRequests,['继续','创建底板']);
 });
 
 test('missing history never invents the objective for a continuation', () => {
-  const p=panel(); const s=useSessionStore.getState();
+  const p=panel(), s=useSessionStore.getState();
   s.addMessage({role:'assistant',content:'生成手机壳'});
   s.applyDurableSnapshot({...snapshot('legacy','failed'),kind:'mcad.agent.v2.generate',
     request_payload:{objective:'继续'}},p.id);
-  assert.equal(taskState(s.getActivePanel()).recoveryObjective,'');
-  assert.equal(taskState(s.getActivePanel()).recovery,'request');
+  const current=taskState(s.getActivePanel());
+  assert.equal(current.objective,'继续');
+  assert.deepEqual(current.previousRequests,[]);
 });
 
-test('continuation detection is narrow and preserves concrete modeling instructions', () => {
-  for(const text of ['继续',' 重试！ ','continue.','当前上下文：机械设计。请先限定修改范围，再执行以下请求并验证结果：再试一次']) assert.equal(isContinuationOnly(text),true,text);
-  for(const text of ['继续添加一个直径 5 mm 的孔','将文字改为“继续”','retry the hole with diameter 5 mm','']) assert.equal(isContinuationOnly(text),false,text);
+test('free text does not change task identity, recovery action or restore old requirements', () => {
+  for (const objective of ['继续',' 重试！ ','continue.', '再试一次','继续增加两个孔','将文字改为“继续”']) {
+    const p=panel(), s=useSessionStore.getState();
+    s.addMessage({role:'assistant',content:'生成手机壳'});
+    s.applyDurableSnapshot({...snapshot('task','failed'),kind:'mcad.agent.v2.generate',request_payload:{objective}},p.id);
+    const current=taskState(s.getActivePanel());
+    assert.equal(current.objective,objective);
+    assert.equal(current.recovery,'retry');
+    assert.deepEqual(current.previousRequests,[]);
+  }
 });
 
 test('terminal snapshot cannot be restarted by replayed running steps', () => {

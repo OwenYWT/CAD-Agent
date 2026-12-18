@@ -5,7 +5,7 @@ import type { EngineeringDomain } from "../../types/engineering";
 import type { CloudDocument } from "../../types/document";
 import type { ManufacturingProfile } from "../../types";
 import type { RequirementBasis } from "../../types/requirements";
-import { isContinuationOnly, taskState } from "../../adapters/taskState";
+import { taskState } from "../../adapters/taskState";
 import { buildPromptSuggestions } from "../../utils/suggestions";
 import { confirmDurableTask } from "../../services/clients/tasks";
 import { EngineeringApiError } from "../../services/clients/http";
@@ -13,6 +13,7 @@ import SuggestionPills from "../SuggestionPills";
 import { Icon } from "../ui/Icon";
 import { AGENT_CONTEXT_LABELS } from "./agentContext";
 import RequirementCard, { RequirementSummary } from "./RequirementCard";
+import type { FeatureLinks } from "./TaskProgressLine";
 import TaskCard from "./TaskCard";
 import ChatComposer from "./ChatComposer";
 import DesignAnswer from "./DesignAnswer";
@@ -57,6 +58,11 @@ function structuredErrorLabel(code?: string | null) {
 }
 
 interface AgentPanelProps {
+  links?: FeatureLinks;
+  streamNotice?: string;
+  cancelPending?: boolean;
+  onReconnect?: () => void;
+  onRetryView?: () => void;
   mainThread?: boolean;
   modelArtifact?: ReactNode;
   viewError?: string;
@@ -69,7 +75,7 @@ interface AgentPanelProps {
   document?:CloudDocument | null;
 }
 
-export default function AgentPanel({mainThread=false,modelArtifact,viewError,onReviewDraft,context,connection,suggestedPrompt='',onSend,onNewTask,onCancel,onPreview,onCollapse,embedded=false,selectionLabel,onClearSelection,blockedReason,onRetry,onRecover,onReview,isAdmin=false,canModify=true,canConfirm=canModify,document}:AgentPanelProps) {
+export default function AgentPanel({links,streamNotice,cancelPending,onReconnect,onRetryView,mainThread=false,modelArtifact,viewError,onReviewDraft,context,connection,suggestedPrompt='',onSend,onNewTask,onCancel,onPreview,onCollapse,embedded=false,selectionLabel,onClearSelection,blockedReason,onRetry,onRecover,onReview,isAdmin=false,canModify=true,canConfirm=canModify,document}:AgentPanelProps) {
   const panel=useSessionStore(state=>state.getActivePanel());
   const task=taskState(panel,document);
   const [input,setInput]=useState(suggestedPrompt);const [pendingRequest,setPendingRequest]=useState<string|null>(null);
@@ -109,12 +115,19 @@ export default function AgentPanel({mainThread=false,modelArtifact,viewError,onR
   }, []);
   const contextValue=task.snapshot?.request_payload.operation_context as {requirement_basis?:RequirementBasis}|undefined;
   const profile=task.snapshot?.request_payload.manufacturing_profile as ManufacturingProfile|null|undefined;
-  const recover = () => {
-    if (task.recovery === 'properties' || task.recovery === 'versions') onRecover?.(task.recovery);
-    else {
-      setInput(task.recoveryObjective);reviewedTarget.current=selectionLabel;
-      setPendingRequest(task.continuationOnly && task.recoveryObjective ? task.recoveryObjective : null);
-      setError(task.continuationOnly && !task.recoveryObjective ? '当前线程没有可恢复的具体需求，请补充建模目标。' : null);
+  const recover = (historyRequest?:string) => {
+    if (task.recovery === 'properties' || task.recovery === 'versions') {
+      onRecover?.(task.recovery);
+      return;
+    }
+    reviewedTarget.current = selectionLabel;
+    setError(null);
+    if (historyRequest) {
+      setReviseRequirements(true);
+      setPendingRequest(historyRequest);
+    } else {
+      setInput(task.objective);
+      composer.current?.focus();
     }
   };
   const confirmation = task.status === 'waiting_confirmation' ? panel.durable?.confirmation : null;
@@ -135,12 +148,6 @@ export default function AgentPanel({mainThread=false,modelArtifact,viewError,onR
     }
     if (task.phase === 'candidate' && onReviewDraft) { onReviewDraft(input.trim()); return; }
     if(blockedReason){setError(blockedReason);return;}
-    // A continuation after failure is a retry action, never a new objective consisting of “继续”.
-    if(task.phase==='failed' && task.recovery!=='retry' && isContinuationOnly(input)){recover();return;}
-    if(task.phase==='failed' && task.recovery==='retry' && isContinuationOnly(input) && onRetry){
-      void onRetry().then(()=>setInput('')).catch(e=>setError(e instanceof Error?e.message:'重试失败'));return;
-    }
-    if(isContinuationOnly(input)){setError('请描述具体建模目标，或使用当前任务的确认、重试入口。');return;}
     reviewedTarget.current=selectionLabel;
     if (withBasis) {setPendingRequest(input.trim());setReviseRequirements(true);setError(null);return;}
     execute(undefined,input.trim());
@@ -150,7 +157,10 @@ export default function AgentPanel({mainThread=false,modelArtifact,viewError,onR
     if(reviewedTarget.current!==selectionLabel){setPendingRequest(null);setError('AI 目标或版本已改变，请重新预览修改范围。');return;}
     if(blockedReason){setError(blockedReason);return;}
     const confirmedRequest = basis?.target || objective;
-    if(!onSend(confirmedRequest,basis)){setError('实时连接尚未就绪，需求已保留。');return;}
+    if (!onSend(confirmedRequest,basis)) {
+      setError(connection === "connected" ? "需求已保留，请核对当前任务状态。" : "实时连接尚未就绪，需求已保留。");
+      return;
+    }
     useSessionStore.getState().beginGeneration(undefined,basis);useSessionStore.getState().addMessage({role:'user',content:confirmedRequest});
     setInput('');setPendingRequest(null);setError(null);
   };
@@ -187,8 +197,12 @@ export default function AgentPanel({mainThread=false,modelArtifact,viewError,onR
                 {message.result.needs_confirmation ? <span>此前待确认 </span> : message.result.success === false && message.result.task_status !== 'cancelled' ? <span>上次失败 </span> : null}
                 <code>{message.result.workflow_run_id}</code></details> : null}</article>)}
       {task.objective && !hasCurrentRequest ? <RequirementSummary compact objective={task.objective} basis={contextValue?.requirement_basis || panel.requirementBasis} profile={profile}/> : null}
-      {!pendingRequest ? <TaskCard key={task.taskId || 'submitting'} task={task} onRetry={onRetry} onRecover={recover} onTakeover={id=>onRecover?.("properties",id)} onCancel={onCancel} composerHasStop={mainThread} onReview={onReview} isAdmin={isAdmin} canModify={canModify} failureLabel={structuredErrorLabel(task.errorCode)}>{modelArtifact}</TaskCard> : modelArtifact}
-      {viewError ? <p role="alert" className="ww-agent-error">{viewError}</p> : null}
+      {!pendingRequest ? <TaskCard key={task.taskId || 'submitting'} task={task} currentStep={panel.currentStep} stepHistory={panel.stepHistory} links={links}
+        cancelPending={cancelPending} pendingText={cancelPending ? "正在取消任务" : streamNotice} onRefresh={onReconnect} onRetry={onRetry} onRecover={recover} onTakeover={id=>onRecover?.("properties",id)} onCancel={onCancel} composerHasStop={mainThread} onReview={onReview} isAdmin={isAdmin} canModify={canModify} failureLabel={structuredErrorLabel(task.errorCode)}>{modelArtifact}</TaskCard> : modelArtifact}
+      {(streamNotice || connection === 'disconnected') && onReconnect && <div className="type-caption">
+        {streamNotice && (!task.running || !mainThread || cancelPending || task.status==='cancelling') && <span role="status">{streamNotice} </span>}
+        <button type="button" className="workspace-button" onClick={onReconnect}>重新连接</button></div>}
+      {viewError ? <p role="alert" className="ww-agent-error">{viewError} <button onClick={onRetryView}>重新加载版本</button></p> : null}
       {pendingRequest ? <div className="ww-request-message" aria-label="待确认的需求"><p data-i18n-skip>{pendingRequest}</p></div> : null}
       {pendingRequest && (!task.hasSaved || reviseRequirements) ? <RequirementCard key={pendingRequest} objectiveInThread objective={pendingRequest} profile={profile} initialBasis={reviseRequirements ? contextValue?.requirement_basis || panel.requirementBasis || undefined : undefined} onBack={()=>{setPendingRequest(null);setReviseRequirements(false);}} onConfirm={basis=>execute(basis)} disabled={task.running || !canModify}/>:null}
       {pendingRequest && task.hasSaved && !reviseRequirements ? <div className="ww-agent-confirmation" data-task-phase="needs_input"><p>确认本次修改</p><p>目标：{selectionLabel || '当前已保存版本'}。修改明确尺寸或依据时，请先重新确认需求；原版本记录保留。</p><div className="mt-3 flex flex-wrap gap-2"><button className="workspace-button" onClick={()=>setPendingRequest(null)} type="button">返回修改</button><button className="workspace-button" onClick={()=>setReviseRequirements(true)} type="button">修改需求尺寸或依据</button><button className="workspace-button workspace-button--primary" onClick={()=>execute()} type="button">确认并执行</button></div></div>:null}
@@ -218,7 +232,7 @@ export default function AgentPanel({mainThread=false,modelArtifact,viewError,onR
         disabled={answering ? !mayAnswer || confirmationPending : !!pendingRequest || (!canModify && !onReviewDraft)}
         sendDisabled={restoring || staleDraft || (answering ? !mayAnswer || confirmationPending : task.running || (!!blockedReason && !onReviewDraft))}
         onStop={task.running && mainThread ? onCancel : undefined}
-        stopDisabled={!canModify || !task.taskId || task.status === 'cancelling'}
+        stopDisabled={cancelPending || !canModify || !task.taskId || task.status === 'cancelling'}
         tools={canModify && !pendingRequest && !answering ? <>
           {input.trim() && !task.running && !onReviewDraft && <button className="ww-chat-tool" type="button" title="补充设计依据" aria-label="补充设计依据"
             onClick={()=>reviewRequest(true)}><Icon name="compose" size={18}/></button>}

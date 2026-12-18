@@ -493,6 +493,7 @@ def run():
                 scene=page.get_by_test_id('document-scene')
                 expect(scene).to_have_attribute('data-revision',saved['head_revision_id'],timeout=90000)
                 page.get_by_role('button',name='展开模型',exact=True).click()
+                page.get_by_role('button',name='进入工程编辑',exact=True).click()
                 expect(page.get_by_test_id('view-identity')).to_be_visible()
                 expect(page.get_by_test_id('view-identity')).to_have_css('background-color','rgb(255, 255, 255)')
                 check_document_session(page, api, saved)
@@ -564,6 +565,7 @@ def run():
                 page.reload(wait_until='domcontentloaded')
                 expect(page.get_by_test_id('document-scene')).to_have_attribute('data-revision',saved['head_revision_id'],timeout=90000)
                 page.get_by_role('button',name='展开模型',exact=True).click()
+                page.get_by_role('button',name='进入工程编辑',exact=True).click()
                 page.get_by_role('button',name='检查',exact=True).click()
                 checked=page.locator('.ww-inspector-pane')
                 expect(checked.get_by_role('button',name='运行工程检查',exact=True)).to_be_enabled(timeout=check_wait_ms)
@@ -642,6 +644,7 @@ def run():
                 records.append('native_chrome_english_identity_and_precision')
                 page.get_by_role('button',name=svg_fixture['title'],exact=False).first.click()
                 page.get_by_role('button',name='展开模型',exact=True).click()
+                page.get_by_role('button',name='进入工程编辑',exact=True).click()
                 svg_view=page.get_by_test_id('svg-viewport')
                 expect(svg_view.get_by_role('img',name='二维工程图预览',exact=True)).to_be_visible()
                 # The opening animation changes the viewport while the SVG loads.

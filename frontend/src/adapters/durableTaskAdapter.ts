@@ -79,6 +79,7 @@ export function durableResultTaskStatus(
   fallback: string | null,
 ): string | null {
   if (!result.workflow_run_id) return fallback;
+  if (result.task_status && ["timed_out", "cancelled", "failed"].includes(result.task_status)) return result.task_status;
   if (result.needs_confirmation) return "waiting_confirmation";
   return result.success ? "succeeded" : "failed";
 }
@@ -102,7 +103,11 @@ export function durableResultNeedsCommit(
   result: GenerationResult | null | undefined,
   currentRevisionId: string | null | undefined,
   reviewStatus?: string | null,
+  activeWorkflowId?: string | null,
 ): boolean {
+  // A failed run retains the previous renderable result. Its change set
+  // cannot establish a review requirement for the new workflow.
+  if (activeWorkflowId && result?.workflow_run_id && result.workflow_run_id !== activeWorkflowId) return false;
   if (["committed", "rejected", "changes_requested", "rolled_back"].includes(reviewStatus || "")) return false;
   return Boolean(
     result?.change_set_id
@@ -191,7 +196,7 @@ export function webSocketAuthProtocol(token: string | null | undefined) {
   return `cad-agent-auth.${encoded}`;
 }
 
-export function durableEventStep(event: DurableTaskEvent): StepUpdate {
+export function durableEventStep(event: DurableTaskEvent, replayThrough = 0): StepUpdate {
   const projected = event.projection;
   const message = projected?.message || (typeof event.payload.message === "string"
     ? event.payload.message
@@ -200,6 +205,8 @@ export function durableEventStep(event: DurableTaskEvent): StepUpdate {
     || event.event_type.includes("timed_out");
   return {
     step: event.event_type,
+    projectionMessage: projected?.message?.trim() || undefined,
+    replayed: event.sequence <= replayThrough,
     message,
     status: projected?.status || (failed ? "failed" : "running"),
     stage_id: projected?.stage || null,

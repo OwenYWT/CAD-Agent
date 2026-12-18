@@ -23,6 +23,7 @@ export function projectViewedDocument(head: CloudDocument, identity: DocumentVie
   if (evidence && (evidence.document_id !== identity.documentId || evidence.revision_id !== identity.viewedRevisionId)) return null;
   if (identity.mode !== "committed" && !evidence) return null;
   return { ...head, ...(identity.mode === "committed" ? {} : evidence || {}), head_revision_id: head.head_revision_id, state_version: head.state_version,
+    can_export: head.can_export === true && evidence?.can_export === true,
     can_edit: identity.mode === "committed" && connected && head.can_edit,
     can_share: identity.mode === "committed" && head.can_share,
     revision_id: identity.viewedRevisionId, view_mode: identity.mode };

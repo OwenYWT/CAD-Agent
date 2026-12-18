@@ -1,7 +1,6 @@
 import { formatManufacturingProfile } from "../../utils/manufacturingProfiles";
 import { initialRequirementBasis, requirementNotice } from "../../adapters/requirementIntake";
 import { useEffect, useRef, useState } from "react";
-import { previewRequirements } from "../../services/clients/tasks";
 import type { RequirementBasis } from "../../types/requirements";
 import type { ManufacturingProfile } from "../../types";
 
@@ -33,42 +32,23 @@ export function RequirementSummary({ objective, basis, profile, compact = false 
 export default function RequirementCard({ objective, profile, onConfirm, onBack, disabled=false, initialBasis, objectiveInThread=false }: {
   objective:string; profile?:ManufacturingProfile | null; onConfirm:(basis:RequirementBasis)=>void; onBack:()=>void; disabled?:boolean; initialBasis?:RequirementBasis; objectiveInThread?:boolean;
 }) {
-  const [basis,setBasis]=useState<RequirementBasis>(()=>initialBasis ? {...initialBasis,target:objective} : initialRequirementBasis(objective));
-  const edited = useRef(false);
+  const [basis,setBasis]=useState<RequirementBasis>(() => initialRequirementBasis(objective));
   const heading = useRef<HTMLHeadingElement>(null);
-  const [previewError, setPreviewError] = useState('');
   useEffect(() => { heading.current?.focus(); }, []);
-  useEffect(() => {
-    if (initialBasis) return;
-    const controller = new AbortController();
-    previewRequirements(objective, controller.signal).then(preview => {
-      if (!controller.signal.aborted && !edited.current) setBasis(initialRequirementBasis(objective, preview));
-    }).catch(() => {
-      if (!controller.signal.aborted && !edited.current) setPreviewError('需求读取失败，可手动填写尺寸后继续。');
-    });
-    return () => controller.abort();
-  }, [objective, initialBasis]);
   const physical = basis.design_scope !== "geometry";
-  const set=(patch:Partial<RequirementBasis>)=>{
-    edited.current = true;
-    setPreviewError('');
-    setBasis(value=>({...value,...patch}));
-  };
+  const set=(patch:Partial<RequirementBasis>) => setBasis(value => ({...value,...patch}));
   const complete=basis.source_kind!=='none' && !!basis.dimensions.trim() && !!basis.source_reference.trim();
-  return <section className="ww-requirement-card ww-intake" aria-label="执行前需求确认" data-task-phase="needs_input" onFocusCapture={event=>{
-    if (!edited.current && event.target.matches('input, textarea, select')) {
-      edited.current = true;
-      // Start from the visible render even if a preview update is already queued.
-      setBasis(basis);
-    }
-  }}>
+  return <section className="ww-requirement-card ww-intake" aria-label="执行前需求确认" data-task-phase="needs_input">
     <h2 className="type-section-heading" ref={heading} tabIndex={-1}>{complete ? "确认建模条件" : "补充建模条件"}</h2>
     {!objectiveInThread && !basis.dimensions.trim() && basis.target ? <p className="whitespace-pre-wrap" data-i18n-skip>{basis.target}</p> : null}
-    {previewError ? <p role="status">{previewError}</p> : null}
+    {initialBasis ? <details><summary>查看上版依据</summary>
+      <RequirementSummary objective={initialBasis.target} basis={initialBasis} />
+      <p>上版依据保留在历史中。这里只填写本次补充或变更的条件。</p>
+    </details> : null}
     <label>关键尺寸<textarea aria-label="关键尺寸依据" value={basis.dimensions} maxLength={1500} rows={2} placeholder={physical ? "明确数值和单位；不要只填写手机型号" : "例如长 100、宽 60、厚 3 mm"} onChange={e=>set({dimensions:e.target.value,...(!physical ? {source_kind:e.target.value.trim() ? 'user_specification' : 'none',source_reference:e.target.value.trim() ? '用户指定的设计尺寸' : ''} : {})})} /></label>
     <details className="ww-intake-goal"><summary>核对或修改建模目标</summary>
       <label>目标<textarea aria-label="建模目标" maxLength={4000} rows={2} value={basis.target} onChange={e=>set({target:e.target.value})} /></label>
-      <p className="type-caption">修改尺寸后，请一并核对目标中的数值和条件。</p>
+      <p className="type-caption">本次修改请写明涉及的部件。未修改的要求沿用原版。</p>
     </details>
     <div className="ww-intake-settings">
       <label>建模用途<select aria-label="建模范围" value={basis.design_scope} onChange={e=>set({design_scope:e.target.value as RequirementBasis['design_scope'],source_kind:'none',source_reference:'',concept_acknowledged:false})}><option value="geometry">几何设计（按指定尺寸创建）</option><option value="physical_fit">与实物适配或装配</option></select></label>

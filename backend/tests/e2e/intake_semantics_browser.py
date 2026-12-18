@@ -25,61 +25,27 @@ from tests.rectangular_assembly import assembly_case, AssemblyRequirements, Asse
 from tests.e2e.runtime_fixture import wait_for_task
 
 
-async def verify_preview_preserves_input(page, *, preview_queued=False):
-    # Control the ordering of the real preview, React commit and user input.
+async def verify_manual_basis(page):
     objective, basis = intake_case('cube')
-    arrived, release = asyncio.Event(), asyncio.Event()
-    preview_url = '**/api/tasks/requirements/preview'
-
-    async def delay_preview(route):
-        arrived.set()
-        await release.wait()
-        await route.continue_()
-
-    await page.route(preview_url, delay_preview)
+    previews = []
+    def observe(request):
+        if request.url.endswith('/requirements/preview'):
+            previews.append(request.url)
+    page.on('request', observe)
     try:
         await page.get_by_role('button', name='新建设计', exact=True).click()
         await page.get_by_role('textbox', name='工程需求', exact=True).fill(objective)
         await page.get_by_role('button', name='补充设计依据', exact=True).click()
-        await asyncio.wait_for(arrived.wait(), timeout=30)
         intake = page.get_by_role('region', name='执行前需求确认', exact=True)
         dimensions = intake.get_by_role('textbox', name='关键尺寸依据', exact=True)
         await expect(dimensions).to_have_value('')
-        if preview_queued:
-            await dimensions.evaluate("""field => {
-                const read = Response.prototype.json;
-                Response.prototype.json = async function() {
-                    const body = await read.call(this);
-                    if (!new URL(this.url).pathname.endsWith('/requirements/preview')) return body;
-                    Response.prototype.json = read;
-                    const dimensions = body.dimensions;
-                    Object.defineProperty(body, 'dimensions', {get() {
-                        // The component reads the real response, then queues its update.
-                        // Focus between that update and its DOM commit.
-                        queueMicrotask(() => { field.select(); field.focus() });
-                        return dimensions;
-                    }});
-                    return body;
-                };
-            }""")
-        else:
-            await dimensions.select_text()
-        async with page.expect_response(preview_url) as pending:
-            release.set()
-        response = await pending.value
-        assert response.status == 200
-        assert await response.json() == {'dimensions': basis.dimensions, 'complete': True}
-        await expect(dimensions).to_be_focused()
-        await page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
-        await expect(dimensions).to_have_value('')
-        edited = '边长 38 mm。边长 38 mm。' if preview_queued else basis.dimensions
-        await page.keyboard.insert_text(edited)
-        await expect(dimensions).to_have_value(edited)
+        await dimensions.fill(basis.dimensions)
+        await expect(dimensions).to_have_value(basis.dimensions)
         await expect(intake.get_by_role('checkbox', name='确认仅生成概念外形', exact=True)).not_to_be_checked()
         await intake.get_by_role('button', name='返回修改', exact=True).click()
+        assert not previews
     finally:
-        release.set()
-        await page.unroute(preview_url, delay_preview)
+        page.remove_listener('request', observe)
 
 
 async def verify_manufacturing_release(page, api, path, document, name, out):
@@ -133,6 +99,7 @@ async def verify_manufacturing_release(page, api, path, document, name, out):
     await page.reload()
     await expect(page.get_by_test_id('document-scene')).to_have_attribute('data-revision',revision,timeout=90000)
     await page.get_by_role('button',name='展开模型',exact=True).click()
+    await page.get_by_role('button',name='进入工程编辑',exact=True).click()
     await page.get_by_role('button',name='版本',exact=True).click()
     await page.locator('summary',has_text='分支与发布').click()
     panel = page.get_by_test_id('document-releases')
@@ -191,8 +158,7 @@ async def main(names=('fdm','diameter','assembly','passage','cube','cube_split',
             await page.locator('#account').fill(private['owner']['phone'])
             await page.locator('#password').fill(private['owner']['password'])
             await page.locator('button[type=submit]').click()
-            await verify_preview_preserves_input(page)
-            await verify_preview_preserves_input(page, preview_queued=True)
+            await verify_manual_basis(page)
             for name in names:
                 objective,basis = assembly_case() if name == 'assembly' else intake_case(name)
                 if name == 'assembly':
@@ -214,6 +180,8 @@ async def main(names=('fdm','diameter','assembly','passage','cube','cube_split',
                     await page.get_by_role('button',name='新建设计',exact=True).click()
                     await page.get_by_role('textbox',name='工程需求',exact=True).fill(objective)
                     if direct:
+                        if name == 'draped_vase':
+                            await page.get_by_role('combobox',name='制造方式',exact=True).select_option('fdm-pla')
                         await page.get_by_role('button',name='开始创建',exact=True).click()
                         await expect(page.get_by_role('textbox',name='回答设计问题').first).to_be_visible(timeout=90000)
                         await expect(page.get_by_text('等待回答设计问题',exact=True).first).to_be_visible()
@@ -252,11 +220,11 @@ async def main(names=('fdm','diameter','assembly','passage','cube','cube_split',
                     else:
                         await page.get_by_role('button',name='补充设计依据',exact=True).click()
                         intake = page.get_by_role('region',name='执行前需求确认',exact=True)
-                        if name in {'cube', 'chinese_box', 'sphere_bounds', 'cylinder_bounds'}:
-                            await expect(intake.get_by_role('textbox',name='关键尺寸依据',exact=True)).to_have_value(basis.dimensions)
-                            await expect(intake.get_by_role('button',name='确认并执行',exact=True)).to_be_enabled()
-                        else:
-                            await intake.get_by_role('textbox',name='关键尺寸依据',exact=True).fill(basis.dimensions)
+                        dimensions = intake.get_by_role('textbox',name='关键尺寸依据',exact=True)
+                        await expect(dimensions).to_have_value('')
+                        if basis.design_scope == 'physical_fit':
+                            await intake.get_by_role('combobox',name='建模范围').select_option('physical_fit')
+                        await dimensions.fill(basis.dimensions)
                         # Consent remains available with complete dimensions and
                         # does not erase them or silently opt in on submission.
                         consent = intake.get_by_role('checkbox',name='确认仅生成概念外形',exact=True)

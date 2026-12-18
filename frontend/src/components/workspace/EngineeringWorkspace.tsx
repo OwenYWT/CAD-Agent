@@ -1,10 +1,11 @@
+import { linkedFeatures, matchesFrame, quickFiles, type RenderedFrame } from "../../adapters/previewExport";
 import { RequirementSummary } from "../agent/RequirementCard";
 import type { InspectorTab } from "./WorkspaceInspector";
 import type { RequirementBasis } from "../../types/requirements";
 import { taskState } from "../../adapters/taskState";
 import { retryDurableTask } from "../../services/clients/tasks";
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AuthUser } from "../../auth";
 import EngineeringTasks from "./EngineeringTasks";
 import type { EngineeringTaskSummary } from "../../types/engineeringTask";
@@ -76,7 +77,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
     (state) => state.applyDurableChangeSet,
   );
   const addPanel = useSessionStore((state) => state.addPanel);
-  const { connectionState, sendMessage, executeCode, restoreRevision, resumeRun, restoreContext, modifyPart, modifyParameters, cancelGeneration, pendingRequest, retryPendingSubmission } = useWebSocket();
+  const { connectionState, sendMessage, executeCode, restoreRevision, resumeRun, restoreContext, modifyPart, modifyParameters, cancelGeneration, cancelPending, reconnect, streamNotice, pendingRequest, retryPendingSubmission } = useWebSocket();
   const [snapshotEvidence, setSnapshotEvidence] = useState<ModelSnapshotDetail | null>(null);
   const [analysisByRequest, setAnalysisByRequest] = useState<Record<string, DesignAnalysis>>({});
   const hydratedPanel = useMemo(() => {
@@ -84,7 +85,8 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
     const result = hydrateGenerationResult(panel.result, snapshotEvidence);
     return result === panel.result ? panel : { ...panel, result };
   }, [panel, snapshotEvidence]);
-  const documentView = useDocumentView(cloud.document, cloud.connected, hydratedPanel.result, panel.durable?.changeSetStatus);
+  const scope = [panel.id,task.taskId || task.status || "legacy"].join(":");
+  const documentView = useDocumentView(cloud.document, cloud.connected, hydratedPanel.result, panel.durable?.changeSetStatus,scope);
   const viewedResult = panel.durable?.branchId ? documentView.result : hydratedPanel.result;
   const viewedPanel = useMemo(() => ({ ...hydratedPanel, result: viewedResult }), [hydratedPanel, viewedResult]);
   const activeAnalysis = viewedResult?.request_id
@@ -158,7 +160,9 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
         error:engineeringSnapshot?.documentId === cloud.document?.document_id ? engineeringSnapshot?.error : undefined}, task),
     [activeAnalysis, viewedPanel, sessionId, cloud.document, documentView.document, engineeringSnapshot, task],
   );
-  const canExport = (documentView.document?.can_export ?? cloud.document?.can_export ?? true) && model.exports.some(item=>item.status==="available");
+  const cloudView = !!panel.durable?.branchId;
+  const exportPermission = cloudView ? documentView.document?.can_export === true && cloud.connected : undefined;
+  const canExport = (exportPermission ?? true) && model.exports.some(item=>item.status==="available");
   const canEdit = documentView.document?.can_edit ?? true;
   const hasProject = panel.messages.length > 0 || panel.result !== null || panel.isGenerating;
   const [view, setView] = useState<EngineeringDomain>("mechanical");
@@ -189,10 +193,77 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
     if (slot) slot.appendChild(modelHost);
   }, [modelHost]);
   const modelOpen = expandedPanel === panel.id;
+  const [frame,setFrame] = useState<RenderedFrame | null>(null);
+  const {identity} = documentView;
+  const meshUrl = documentView.document?.mesh?.url || viewedResult?.files?.stl;
+  const frameMatches = matchesFrame(frame,identity,meshUrl);
+  const retainedMesh = !documentView.document && identity && identity.documentId === cloud.document?.document_id
+    && frame?.kind === "stl" && (frame.url === cloud.document.mesh?.url ||
+      frame.url.startsWith("/api/documents/" + identity.documentId + "/artifacts/")) ? frame.url : undefined;
   const hasPreview = Boolean(documentView.document?.fcstd || documentView.document?.mesh?.url
+    || retainedMesh || (!documentView.document && identity && cloud.document?.fcstd)
     || viewedResult?.files?.stl || viewedResult?.files?.svg);
   const conversationOnly = view === "mechanical" && !drawer && !modelOpen;
+  const [focusPanel, setFocusPanel] = useState<string | null>(null);
+  const focusDialog = useRef<HTMLDialogElement>(null);
+  const enlarged = focusPanel === panel.id && conversationOnly && hasPreview;
+  // Move the host, not the React tree. Keep a placeholder in the thread for scroll anchoring.
+  useLayoutEffect(() => {
+    const dialog = focusDialog.current;
+    const slot = modelHost.parentElement;
+    if (!enlarged || !dialog || !slot) return;
+    dialog.appendChild(modelHost);
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      if (modelHost.parentElement === dialog) slot.appendChild(modelHost);
+      // Native close restores focus before React has put the preview back.
+      queueMicrotask(() => {
+        if (dialog.open || !slot.isConnected || !slot.contains(modelHost)) return;
+        modelHost.querySelector<HTMLButtonElement>(".ww-expand-model")?.focus({preventScroll:true});
+      });
+    };
+  }, [enlarged, modelHost]);
+  if (focusPanel && !enlarged) setFocusPanel(null);
+  const resultRevision = task.snapshot?.change_set?.candidate_revision_id || panel.result?.revision_id;
+  const previous = !documentView.explicit && identity?.mode === "committed" && (
+    task.running || task.phase === "candidate" || task.phase === "failed" || task.missingResult ||
+    task.closedChange || task.status === "waiting_confirmation" || task.status === "unconfirmed" ||
+    (task.phase === "saved" && !!resultRevision && resultRevision !== identity.viewedRevisionId)
+  );
+  const files = quickFiles(model.exports,viewedResult,identity);
+  const staleHead = identity?.mode === "committed" && cloud.document?.revision_id !== identity.viewedRevisionId;
+  const unavailable = documentView.error ? "版本加载失败" :
+    cloudView && !cloud.connected ? "等待文档重新连接" : documentView.loading ? "正在读取版本" :
+    !exportPermission ? "暂无导出权限" : previous ? "请先查看上一版" :
+    !frameMatches || staleHead ? "等待模型画面同步" : "";
+  const exportScope = JSON.stringify([scope,task.phase,task.changeStatus,identity?.documentId,identity?.viewedRevisionId,
+    identity?.mode,viewedResult?.request_id,meshUrl,exportPermission,unavailable,files.map(f=>[f.id,f.url])]);
+  // Legacy file ownership alone does not grant project export permission.
+  // Unverified requests keep the existing header drawer only.
+  const quickExport = identity ? {scope:exportScope,files,canExport:exportPermission,unavailable} : undefined;
+  const [hoveredFeatureId,highlight] = useState<string|null>(null);
+  const features = conversationOnly && frameMatches && !staleHead && !documentView.error && task.phase === "saved" && identity?.mode==="committed"
+      && resultRevision === identity.viewedRevisionId && documentView.document?.revision_id === resultRevision
+    ? linkedFeatures(documentView.document.features,frame) : [];
+  const links = features.length ? {
+    features,active:hoveredFeatureId,
+    highlight:(id:string|null)=>highlight(features.some(f=>f.id===id) ? id : null),
+  } : undefined;
+  const hoverScope = [scope,identity?.viewedRevisionId,frameMatches,conversationOnly].join(":");
+  const [lastHoverScope,setLastHoverScope] = useState(hoverScope);
+  if (lastHoverScope !== hoverScope) {
+    setLastHoverScope(hoverScope);
+    highlight(null);
+  }
+  useEffect(()=>{
+    if (!hoveredFeatureId) return;
+    const clear = (event:KeyboardEvent) => { if(event.key==="Escape") highlight(null); };
+    window.addEventListener("keydown",clear);
+    return ()=>window.removeEventListener("keydown",clear);
+  },[hoveredFeatureId]);
   const openModel = () => {
+    setFocusPanel(null);
     setView("mechanical");
     setDrawerSelection(null);
     setExpandedPanel(panel.id);
@@ -292,13 +363,18 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
   };
   const openStage = (stage: EngineeringStage) => {
     if (!stage.available) return;
-    if (stage.id === "requirements" && model.result?.design_brief) { setChecksOpen(true); return; }
+    if (stage.id === "requirements") {
+      if (model.result?.design_brief && task.phase !== "needs_input") setChecksOpen(true);
+      else askAgent();
+      return;
+    }
     if (stage.id === "manufacturing") { setChecksOpen(true); return; }
     if (stage.id === "release") { setExportOpen(true); return; }
     if (stage.domain === "mechanical") openModel();
     else if (stage.domain) setView(stage.domain);
   };
   const askAgent = (prompt = "") => {
+    setFocusPanel(null);
     closeDrawer();
     if (prompt) {
       setAgentSuggestion((previous) => ({
@@ -349,13 +425,29 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
     return true;
   };
 
+  const retryInFlight = useRef(new Set<string>());
   const retryTask = async (reply?:{question_id:string;answer:string}) => {
     if (!task.taskId || task.running) return;
     if (agentBlockedReason) throw new Error(agentBlockedReason);
     const sourcePanel=panel.id;
-    const receipt=await retryDurableTask(task.taskId,`${ownerId}:${task.taskId}:retry`,reply);
+    if (retryInFlight.current.has(task.taskId)) throw new Error("正在提交重试请求");
+    retryInFlight.current.add(task.taskId);
+    const receipt=await retryDurableTask(task.taskId,`${ownerId}:${task.taskId}:retry`,reply)
+      .catch((error:unknown) => {
+        if (error instanceof TypeError || error instanceof DOMException) {
+          throw new Error("暂未收到重试回执，请检查网络后重试。系统会沿用原请求标识。");
+        }
+        throw error;
+      })
+      .finally(()=>retryInFlight.current.delete(task.taskId!));
     const current=useSessionStore.getState();
     if(current.ownerId!==ownerId || current.sessionId!==sessionId) return;
+    const target=current.panels.find(p=>p.id===sourcePanel);
+    if(!target || target.submissionPending || target.durable?.workflowRunId!==task.taskId) return;
+    if (!receipt || !receipt.status || receipt.retry_of_workflow_run_id !== task.taskId || !receipt.workflow_run_id || receipt.workflow_run_id===task.taskId ||
+        receipt.branch_id!==target.durable.branchId || receipt.project_id!==target.durable.projectId) {
+      throw new Error("重试回执与当前项目不匹配，请刷新任务状态");
+    }
     if(current.activePanelId===sourcePanel) current.beginGeneration("正在恢复原需求并重试");
     current.setDurableWorkflowStarted({...receipt,panel_id:sourcePanel},sourcePanel);
   };
@@ -385,7 +477,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
   };
 
   if (ownerId !== user.id) {
-    return <div className="grid min-h-screen place-items-center type-body text-[var(--muted)]">正在恢复工程会话...</div>;
+    return <div className="ww-auth-shell" role="status"><div className="ww-auth-status-card"><span className="ww-auth-spinner"/>正在恢复工程会话…</div></div>;
   }
 
   if (!hasProject) {
@@ -408,14 +500,14 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
           <div className="ww-app-main">
             <header className="workspace-header ww-chat-header">
               <button aria-label="打开项目导航" className="workspace-icon-button xl:hidden" onClick={openSidebar} type="button"><Icon name="sidebar" size={17} /></button>
-              <span className="workspace-header__title cursor-default">CAD-Agent</span>
+              <span className="workspace-header__title cursor-default">WordsWave</span>
               {connectionState === "connected" ? <span role="status" aria-label="实时任务连接正常" title="实时任务连接正常" className="ww-connection-dot" /> : null}
               <div className="workspace-header__actions">
                 <button aria-label="设置" title="设置" className="workspace-icon-button" onClick={() => setSettingsOpen(true)} type="button"><Icon name="settings" size={16} /></button>
                 <LanguageSwitch className="workspace-button ww-language-switch" />
               </div>
             </header>
-            <ProjectStart key={panel.id} embedded connectionState={connectionState} onOpenHistory={openSidebar} onStart={startProject} importContext={{sessionId,panelId:panel.id,onImported:receipt=>{
+            <ProjectStart key={panel.id} onReconnect={reconnect} embedded connectionState={connectionState} onOpenHistory={openSidebar} onStart={startProject} importContext={{sessionId,panelId:panel.id,onImported:receipt=>{
               const current=useSessionStore.getState();
               if (current.ownerId!==ownerId || current.sessionId!==sessionId) return;
               current.setDurableWorkflowStarted(receipt,panel.id);setView('mechanical');setAgentCollapsed(false);
@@ -507,20 +599,22 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
         steps={currentResultVisible ? panel.stepHistory : []}
       />
 
-      <ExportDialog embedded canExport={canExport} key={`export:${panel.id}:${documentView.identity?.viewedRevisionId}`} viewLabel={viewLabel(documentView.identity)} jobs={model.exports} onClose={() => setExportOpen(false)} open={exportOpen} />
+      <ExportDialog embedded canExport={exportPermission ?? true} key={exportScope} viewLabel={viewLabel(documentView.identity)} jobs={model.exports} onClose={() => setExportOpen(false)} open={exportOpen} />
   </div>;
 
-  const mechanical = <MechanicalWorkspace onExpand={conversationOnly && hasPreview ? openModel : undefined} savedDocument={cloud.document} onSelectTopology={viewIsCommitted ? cloud.selectTopology : undefined} nativeDocument={documentView.document} nativeDocumentId={documentView.document?.fcstd ? documentView.document.document_id : documentView.loading && cloud.document?.fcstd ? cloud.document.document_id : undefined} viewedMeshUrl={documentView.document?.mesh?.url}
+  const mechanical = <MechanicalWorkspace quickExport={quickExport} previous={!!previous} frameState={!frame ? "empty" : frameMatches ? "current" : "stale"}
+          onRetryView={documentView.retry} onFrame={setFrame} links={links} onExpand={conversationOnly && hasPreview ? () => setFocusPanel(enlarged ? null : panel.id) : undefined}
+          enlarged={enlarged} onEdit={() => guardDraft(openModel)} savedDocument={cloud.document} onSelectTopology={viewIsCommitted ? cloud.selectTopology : undefined} nativeDocument={documentView.document} nativeDocumentId={documentView.document?.fcstd ? documentView.document.document_id : !documentView.document && identity && cloud.document?.fcstd ? cloud.document.document_id : undefined} viewedMeshUrl={documentView.document?.mesh?.url || retainedMesh}
           identity={documentView.identity} selectedId={viewedSelectedId} selectionLabel={viewedSelectedId ? `${translate(selectedFromViewport ? '整个部件（显示特征）' : documentView.document?.features.find(f=>f.id===viewedSelectedId)?.type==='PartDesign::Hole' ? '孔特征' : '特征')}：${documentView.document?.features.find(f=>f.id===viewedSelectedId)?.label || ''}` : undefined}
           onSelect={id=>{selectViewedFeature(id);setSelectionSource({id,documentId:documentView.identity?.documentId || "",source:"viewport"});}} onOpenProperties={openParameters} onCommitted={documentView.showCommitted}
-          onCandidate={panel.result?.success && panel.result.revision_id && panel.result.revision_id !== documentView.identity?.viewedRevisionId && panel.result.revision_id !== cloud.document?.head_revision_id ? showCandidate : undefined}
+          onCandidate={task.phase==="candidate" && panel.result?.workflow_run_id === task.taskId && panel.result?.success && panel.result.revision_id && panel.result.revision_id !== documentView.identity?.viewedRevisionId && panel.result.revision_id !== cloud.document?.head_revision_id ? showCandidate : undefined}
           viewError={documentView.error} taskLabel={task.label} taskPhase={task.phase} hasParameters={Boolean(model.parameters.length || documentView.document?.fcstd)} currentStep={panel.currentStep} isGenerating={task.running} onAgent={() => askAgent()} onBack={() => navigate("overview")} onInspector={openParameters} onProperties={openParameters} result={model.result} />;
 
   return (
     <div className="h-[100dvh] min-w-[320px] overflow-hidden bg-white text-[var(--ink)]">
       <WorkspaceShell
         conversationOnly={conversationOnly}
-        agent={<AgentPanel key={agentKey} onNewTask={createProject} mainThread={conversationOnly} onReviewDraft={canDraftReview ? note => openReview(task.changeSetId, note) : undefined} modelArtifact={conversationOnly && hasPreview ? <div ref={attachModel} className="ww-model-slot" /> : null} viewError={conversationOnly && !hasPreview ? documentView.error : undefined} connection={connectionState} context={view} embedded document={cloud.document} isAdmin={user.is_admin} canModify={canEdit} canConfirm={cloud.document?.can_review ?? canEdit} onRetry={retryTask} onRecover={recoverTask} onReview={() => openReview(task.changeSetId)} onCancel={cancelGeneration} onCollapse={() => setAgentCollapsed(true)} onPreview={() => { if (task.phase === "candidate") showCandidate(); else documentView.showCommitted(); openModel(); }} onSend={sendSelectedMessage} suggestedPrompt={agentPrompt} selectionLabel={selectionLabel} onClearSelection={()=>{cloud.clearSelection?.();setContinuation(null);}} blockedReason={agentBlockedReason} />}
+        agent={<AgentPanel key={agentKey} links={links} onRetryView={documentView.retry} onReconnect={reconnect} cancelPending={cancelPending} streamNotice={streamNotice} onNewTask={createProject} mainThread={conversationOnly} onReviewDraft={canDraftReview ? note => openReview(task.changeSetId, note) : undefined} modelArtifact={conversationOnly && hasPreview ? <div ref={attachModel} className="ww-model-slot" /> : null} viewError={conversationOnly && !hasPreview ? documentView.error : undefined} connection={connectionState} context={view} embedded document={cloud.document} isAdmin={user.is_admin} canModify={canEdit} canConfirm={cloud.document?.can_review ?? canEdit} onRetry={retryTask} onRecover={recoverTask} onReview={() => openReview(task.changeSetId)} onCancel={cancelGeneration} onCollapse={() => setAgentCollapsed(true)} onPreview={() => { if (task.phase === "candidate") showCandidate(); else documentView.showCommitted(); openModel(); }} onSend={sendSelectedMessage} suggestedPrompt={agentPrompt} selectionLabel={selectionLabel} onClearSelection={()=>{cloud.clearSelection?.();setContinuation(null);}} blockedReason={agentBlockedReason} />}
         agentCollapsed={agentCollapsed && !conversationOnly}
         header={<><WorkspaceHeader onMechanical={() => guardDraft(openModel)} compact={conversationOnly} canPreview={(!conversationOnly && hasPreview) || Boolean(documentView.error) || view !== "mechanical"} activeTool={drawer} documentSynced={cloud.connected} documentSyncStatus={cloud.syncStatus} documentSyncError={cloud.error} viewMode={documentView.identity?.mode} canExport={canExport} connection={connectionState} onBack={() => navigate("overview")} onProperties={openParameters} onVersions={() => openDrawer("versions")} onTools={() => openDrawer("tools")} onChecks={() => setChecksOpen(true)} onExport={() => setExportOpen(true)} onMenu={openSidebar} onPreview={() => modelOpen || view !== "mechanical" ? askAgent() : openModel()} onSettings={() => setSettingsOpen(true)} previewOpen={modelOpen || view !== "mechanical"} project={model.project} />
           {!conversationOnly && (modelOpen || agentCollapsed) && !drawer && ["failed","needs_input","candidate"].includes(task.phase) ? <button type="button" className="ww-mobile-task-alert workspace-button"
@@ -535,13 +629,19 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
         sidebar={<ProjectSidebar collapsed={sidebarCollapsed} mobileOpen={mobileSidebar} onCollapse={() => setSidebarCollapsed((value) => !value)} onLogout={() => guardDraft(onLogout)} onMobileClose={() => setMobileSidebar(false)} onNavigate={navigate} onNewProject={createProject} onSettings={() => setSettingsOpen(true)} onUserUpdate={onUserUpdate} restoreContext={restoreContext} user={user} />}
       >
         {view === "overview" ? <ProjectFlow onOpenStage={openStage} project={model.project} stages={model.stages} task={model.task} /> : null}
-        {view === "simulation" ? <section className="h-full overflow-y-auto p-6" aria-label="结构仿真工作台">
-          <h1 className="type-section-heading mb-4">结构仿真</h1>
+        {view === "simulation" ? <section className="ww-design-page ww-analysis" aria-label="结构仿真工作台">
+          <div className="ww-design-content">
+          <button type="button" className="ww-breadcrumb" onClick={()=>navigate("overview")}><Icon name="layers" size={16}/>项目流程</button>
+          <h1 className="type-display-heading">结构仿真</h1>
           {documentView.document?.fcstd ? <EngineeringTasks key={`simulation:${viewKey}`} document={documentView.document} initiallyOpen onTasksChange={onEngineeringTasksChange} />
             : <p role="status">提交原生 CAD 模型后可配置材料、载荷与边界条件。</p>}
+          </div>
         </section> : null}
         {view === "mechanical" && (!conversationOnly || !hasPreview) ? <div ref={attachModel} className="ww-model-slot" /> : null}
       </WorkspaceShell>
+      <dialog ref={focusDialog} className="ww-focus-preview" aria-label="模型预览"
+        onClick={event => { if (event.target === event.currentTarget) setFocusPanel(null); }}
+        onCancel={event => { event.preventDefault(); setFocusPanel(null); }}/>
       {view === "mechanical" ? createPortal(mechanical, modelHost, panel.id) : null}
 
       {pendingRequest && (!panel.isGenerating || connectionState !== "connected") ? <div role="status" className="fixed bottom-16 left-1/2 z-40 flex w-[min(90%,480px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded border border-amber-300 bg-amber-50 p-3 type-caption">

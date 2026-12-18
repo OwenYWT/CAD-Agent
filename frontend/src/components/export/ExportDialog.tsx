@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect,useRef,useState } from "react";
 import { downloadEngineeringArtifact } from "../../services/clients/downloads";
 import type { ExportJob } from "../../types/engineering";
 import { InlineState, WorkspaceDialog } from "../common/WorkspaceOverlay";
@@ -16,15 +16,20 @@ interface ExportDialogProps {
 export default function ExportDialog({ open, embedded = false, jobs, onClose, viewLabel, canExport = true }: ExportDialogProps) {
   const [active, setActive] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const pending = useRef<AbortController|null>(null);
+  useLayoutEffect(() => () => pending.current?.abort(),[open,canExport]);
   const download = async (job: ExportJob) => {
-    if (!canExport || !job.artifact) return;
+    if (!canExport || !job.artifact || pending.current) return;
+    const request = new AbortController();
+    pending.current = request;
     setActive(job.id);
     setDownloadError(null);
     try {
-      await downloadEngineeringArtifact(job.artifact.url, job.artifact.name);
+      await downloadEngineeringArtifact(job.artifact.url, job.artifact.name,{signal:AbortSignal.any([request.signal, AbortSignal.timeout(60000)])});
     } catch (reason) {
-      setDownloadError(reason instanceof Error ? reason.message : "文件下载失败");
+      if (!request.signal.aborted) setDownloadError(reason instanceof Error ? reason.message : "文件下载失败");
     } finally {
+      pending.current = null;
       setActive(null);
     }
   };
@@ -47,11 +52,11 @@ export default function ExportDialog({ open, embedded = false, jobs, onClose, vi
                 <div className="flex min-h-[66px] items-center gap-3 px-4 py-3" key={job.id}>
                   <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-[var(--subtle)] text-[var(--muted)]"><Icon name={job.format === "ZIP" ? "layers" : "file"} size={17} /></span>
                   <div className="min-w-0 flex-1"><p className="type-body  text-[var(--ink)]">{job.label}</p><p className="mt-0.5 truncate type-caption text-[var(--faint)]">{job.artifact?.name || job.limitation}</p></div>
-                  <button className={`workspace-button ${job.status === "available" ? "workspace-button--primary" : ""}`} disabled={job.status !== "available" || active === job.id} onClick={() => void download(job)} type="button">{active === job.id ? "下载中" : job.status === "available" ? "下载" : "不可用"}</button>
+                  <button className={`workspace-button ${job.status === "available" ? "workspace-button--primary" : ""}`} disabled={job.status !== "available" || !!active} onClick={() => void download(job)} type="button">{active === job.id ? "下载中" : job.status === "available" ? "下载" : "不可用"}</button>
                 </div>
               ))}
             </div>
-          ) : <InlineState detail="完成一次成功生成后，这里只会列出后端实际返回的文件。" title="暂无可导出产物" />}
+          ) : <InlineState detail="完成一次成功生成后，这里只会列出后端实际返回的文件。" title="当前版本暂无文件" />}
         </section>
 
       </div>

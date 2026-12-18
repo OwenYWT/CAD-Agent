@@ -16,6 +16,17 @@ export interface AuthSession {
   user: AuthUser;
 }
 
+function validUser(value: unknown): value is AuthUser {
+  const user = value as Partial<AuthUser> | null;
+  return typeof user?.id === "string" && !!user.id.trim() && typeof user.phone === "string"
+    && typeof user.is_admin === "boolean" && typeof user.registered_via === "string";
+}
+
+export function validAuthSession(value: unknown): value is AuthSession {
+  const session = value as Partial<AuthSession> | null;
+  return typeof session?.token === "string" && !!session.token.trim() && validUser(session.user);
+}
+
 export interface AuthConfig {
   auth_required: boolean;
   api_key_required: boolean;
@@ -117,11 +128,12 @@ export async function fetchCurrentUser(): Promise<AuthUser | null> {
   const token = getAuthToken();
   if (!token) return null;
   try {
-    const res = await authFetch(`${API_BASE}/api/auth/me`);
+    const res = await authFetch(`${API_BASE}/api/auth/me`, {signal:AbortSignal.timeout(15000)});
     if (token !== getAuthToken()) return getAuthToken() ? fetchCurrentUser() : null;
     if (!res.ok) return null;
     const data = (await res.json()) as { user: AuthUser };
-    return data.user ?? null;
+    if (token !== getAuthToken()) return getAuthToken() ? fetchCurrentUser() : null;
+    return validUser(data?.user) ? data.user : null;
   } catch {
     return null;
   }
@@ -129,7 +141,7 @@ export async function fetchCurrentUser(): Promise<AuthUser | null> {
 
 export async function fetchAuthConfig(): Promise<AuthConfig | null> {
   try {
-    const res = await fetch(`${API_BASE}/api/auth/config`);
+    const res = await fetch(`${API_BASE}/api/auth/config`, {signal:AbortSignal.timeout(15000)});
     if (!res.ok) return null;
     return (await res.json()) as AuthConfig;
   } catch {
@@ -139,10 +151,10 @@ export async function fetchAuthConfig(): Promise<AuthConfig | null> {
 
 export async function refreshAuthSession(): Promise<AuthSession | null> {
   const previous = getAuthToken();
-  const res = await authFetch(`${API_BASE}/api/auth/refresh`, { method: "POST" });
+  const res = await authFetch(`${API_BASE}/api/auth/refresh`, { method: "POST", signal: AbortSignal.timeout(15000) });
   if (!res.ok) return null;
   const session = (await res.json()) as AuthSession;
-  if (getAuthToken() !== previous) return null;
+  if (!validAuthSession(session) || getAuthToken() !== previous || session.user.id !== getAuthUser()?.id) return null;
   saveAuthSession(session);
   refreshListeners.forEach(listener => {
     try { listener(); } catch { /* Other connections must still rotate. */ }
@@ -153,7 +165,10 @@ export async function refreshAuthSession(): Promise<AuthSession | null> {
 export async function logoutAuthSession() {
   const token = getAuthToken();
   try {
-    await authFetch(`${API_BASE}/api/auth/logout`, { method: "POST" });
+    const response = await authFetch(API_BASE + "/api/auth/logout", { method: "POST", signal: AbortSignal.timeout(12000) });
+    return response.ok || response.status === 401;
+  } catch {
+    return false;
   } finally {
     if (getAuthToken() === token) clearAuthSession();
   }
@@ -163,7 +178,7 @@ export async function deleteAuthAccount() {
   const token = getAuthToken();
   let res: Response;
   try {
-    res = await authFetch(`${API_BASE}/api/auth/account`, { method: "DELETE" });
+    res = await authFetch(`${API_BASE}/api/auth/account`, { method: "DELETE", signal: AbortSignal.timeout(20000) });
   } catch {
     if (token !== getAuthToken()) return;
     const account = await fetchCurrentUser();

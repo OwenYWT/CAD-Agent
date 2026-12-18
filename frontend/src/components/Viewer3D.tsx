@@ -1,8 +1,11 @@
+import StudioLight from "./viewer/StudioLight";
+import { productFov } from "./viewer/framing";
 import CameraFit from "./viewer/CameraFit";
 import { Grid, OrbitControls } from "@react-three/drei";
 import { canvasEvents } from "./viewer/canvasEvents";
 import { Canvas } from "@react-three/fiber";
-import { useState } from "react";
+import { useRenderedFrame, type FrameObserver } from "../hooks/useRenderedFrame";
+import { useMemo, useState } from "react";
 import type { BufferGeometry } from "three";
 import { useCADModel } from "../hooks/useCADModel";
 import type { Annotation3D } from "../types";
@@ -10,6 +13,7 @@ import ModelAnnotations from "./ModelAnnotations";
 import { Icon } from "./ui/Icon";
 
 interface Viewer3DProps {
+  inline?:boolean; onFrame?:FrameObserver;
   stlUrl: string | null;
   fitRequest?: number;
   annotations?: Annotation3D[];
@@ -39,13 +43,14 @@ function useWebGLAvailability() {
 }
 
 function Scene({
-  geometry,
+  inline, onDraw, geometry,
   annotations,
   centerOffset,
   showAnnotations,
   selectedAnnotation,
   onSelectAnnotation,
 }: {
+  inline?:boolean; onDraw: ReturnType<typeof useRenderedFrame>;
   geometry: BufferGeometry;
   annotations: Annotation3D[];
   centerOffset: [number, number, number];
@@ -55,24 +60,25 @@ function Scene({
 }) {
   return (
     <>
-      <mesh geometry={geometry}>
-        <meshStandardMaterial color="#aeb8b2" metalness={0.08} roughness={0.72} />
+      <mesh castShadow receiveShadow geometry={geometry} onAfterRender={onDraw}>
+        <meshStandardMaterial color={"#d9dce1"} metalness={.09} roughness={.48} />
       </mesh>
       <ModelAnnotations annotations={annotations} centerOffset={centerOffset} onSelect={onSelectAnnotation} selectedId={selectedAnnotation} visible={showAnnotations} />
-      <OrbitControls enableDamping makeDefault />
-      <Grid cellColor="#d8dad5" cellSize={10} fadeDistance={400} infiniteGrid sectionColor="#b7bab3" sectionSize={50} />
+      <OrbitControls enableDamping={false} makeDefault />
+      {!inline && <Grid rotation={[Math.PI / 2, 0, 0]} position={[0,0,geometry.boundingBox?.min.z ?? 0]} cellColor="#dde1e4" cellSize={10} fadeDistance={400} infiniteGrid sectionColor="#c1c8ce" sectionSize={50} />}
     </>
   );
 }
 
 function LoadedViewer({
-  stlUrl,
+  inline, onFrame, stlUrl,
   annotations,
   showAnnotations,
   selectedAnnotation,
   onSelectAnnotation,
   onToggleAnnotations, fitRequest,
 }: {
+  inline?:boolean; onFrame?:FrameObserver;
   stlUrl: string;
   fitRequest?: number;
   annotations: Annotation3D[];
@@ -81,11 +87,13 @@ function LoadedViewer({
   onSelectAnnotation?: (id: string | null) => void;
   onToggleAnnotations?: () => void;
 }) {
-  const { geometry, isLoading, error, centerOffset } = useCADModel(stlUrl);
+  const { geometry, isLoading, error, centerOffset, loadedUrl, retry } = useCADModel(stlUrl);
+  const frame = useMemo(() => loadedUrl ? {kind:"stl" as const,url:loadedUrl} : null, [loadedUrl]);
+  const onDraw = useRenderedFrame(frame,inline,onFrame);
   const webGLAvailable = useWebGLAvailability();
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#f4f4f1]">
+    <div className="relative h-full w-full overflow-hidden ww-studio">
       {isLoading ? (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center" role="status">
           <div className="flex items-center gap-2 rounded-md border border-[var(--line)] bg-white/90 px-4 py-2 type-body text-[var(--ink)] shadow-lg">
@@ -100,7 +108,8 @@ function LoadedViewer({
           <div className="max-w-sm">
             <Icon className="mx-auto text-red-400" name="box" size={32} />
             <p className="mt-3 type-body  text-red-700">{String.fromCharCode(0x33, 0x44, 0x20, 0x6a21, 0x578b, 0x52a0, 0x8f7d, 0x5931, 0x8d25)}</p>
-            <p className="mt-1 type-body  text-[var(--muted)]">{String.fromCharCode(0x6a21, 0x578b, 0x6587, 0x4ef6, 0x53ef, 0x80fd, 0x5df2, 0x8fc7, 0x6716, 0x4e0d, 0x53ef, 0x8bbf, 0x95ee, 0xff0c, 0x8bf7, 0x91cd, 0x65b0, 0x751f, 0x6210, 0x540e, 0x518d, 0x8bd5, 0x3002)}</p>
+            {geometry && <p>当前保留切换前的画面</p>}
+            <button type="button" className="workspace-button" onClick={retry}>重新加载模型</button>
           </div>
         </div>
       ) : null}
@@ -134,14 +143,11 @@ function LoadedViewer({
               {String.fromCharCode(0x5de5, 0x7a0b, 0x6807, 0x6ce8)} {annotations.length}
             </button>
           ) : null}
-          <Canvas events={canvasEvents} className="absolute inset-0" camera={{ fov: 50, position: [150, 150, 150] }}>
-            <color args={["#f4f4f1"]} attach="background" />
-            <ambientLight intensity={1.1} />
-            <directionalLight intensity={1.4} position={[10, 10, 5]} />
-            <directionalLight intensity={0.5} position={[-10, -10, -5]} />
+          <Canvas frameloop="demand" events={canvasEvents} className="absolute inset-0" flat shadows="percentage" camera={{ fov: productFov, up: [0,0,1], position: [150, 150, 150] }}>
+            <StudioLight bounds={geometry?.boundingBox ?? null} ground={!!inline} />
             <CameraFit bounds={geometry?.boundingBox || null} request={fitRequest} />
             {geometry ? (
-              <Scene
+              <Scene inline={inline} onDraw={onDraw}
                 annotations={annotations}
                 centerOffset={centerOffset}
                 geometry={geometry}
@@ -158,7 +164,7 @@ function LoadedViewer({
 }
 
 export default function Viewer3D({
-  stlUrl, fitRequest,
+  inline, onFrame, stlUrl, fitRequest,
   annotations = [],
   showAnnotations = false,
   selectedAnnotation = null,
@@ -167,7 +173,7 @@ export default function Viewer3D({
 }: Viewer3DProps) {
   if (!stlUrl) {
     return (
-      <div className="flex h-full w-full items-center justify-center overflow-hidden bg-[#f4f4f1] px-6 text-center">
+      <div className="flex h-full w-full items-center justify-center overflow-hidden ww-studio px-6 text-center">
         <div>
           <Icon className="mx-auto text-[var(--faint)]" name="box" size={42} />
           <p className="mt-3 type-body  text-[var(--muted)]">{String.fromCharCode(0x33, 0x44, 0x20, 0x6a21, 0x578b, 0x5c06, 0x5728, 0x751f, 0x6210, 0x540e, 0x663e, 0x793a)}</p>
@@ -178,7 +184,7 @@ export default function Viewer3D({
   }
 
   return (
-    <LoadedViewer
+    <LoadedViewer inline={inline} onFrame={onFrame}
       annotations={annotations}
       fitRequest={fitRequest}
       onSelectAnnotation={onSelectAnnotation}

@@ -3,6 +3,9 @@ import type { GenerationResult, StepUpdate } from "../../types";
 import type { DocumentViewIdentity, CloudDocument, SelectionContext } from "../../types/document";
 import { viewLabel } from "../../adapters/documentView";
 import { Icon } from "../ui/Icon";
+import type { FrameObserver } from "../../hooks/useRenderedFrame";
+import type { FeatureLinks } from "../agent/TaskProgressLine";
+import QuickExportMenu, {type QuickExportTarget} from "./QuickExportMenu";
 import Viewer2D from "../Viewer2D";
 import ModelTree from "../workspace/ModelTree";
 import { WorkspaceDialog } from '../common/WorkspaceOverlay';
@@ -14,6 +17,14 @@ const RevisionComparison = lazy(() => import('./RevisionComparison'));
 
 interface MechanicalWorkspaceProps {
   onExpand?: () => void;
+  enlarged?: boolean;
+  onEdit?: () => void;
+  onRetryView?: () => void;
+  quickExport?: QuickExportTarget;
+  onFrame?:FrameObserver;
+  previous?:boolean;
+  frameState?: "empty" | "current" | "stale";
+  links?:FeatureLinks;
   viewedMeshUrl?: string;
   identity?: DocumentViewIdentity | null;
   selectedId?: string | null;
@@ -35,6 +46,7 @@ interface MechanicalWorkspaceProps {
 }
 
 export default function MechanicalWorkspace({
+  previous, frameState, quickExport, onFrame, onRetryView, links,
   viewedMeshUrl,
   identity,
   selectedId,
@@ -46,7 +58,7 @@ export default function MechanicalWorkspace({
   result,
   isGenerating,
   taskLabel,taskPhase,hasParameters=true,
-  onBack, onExpand,
+  onBack, onExpand, enlarged, onEdit,
 }: MechanicalWorkspaceProps) {
   const { translate } = useI18n();
   const [viewerKey, setViewerKey] = useState(0);
@@ -61,16 +73,31 @@ export default function MechanicalWorkspace({
 
 
   let previewTitle = "模型预览";
-  if (identity?.mode === "history") previewTitle = "历史版本";
+  if (previous) previewTitle = "上一版";
+  else if (identity?.mode === "history") previewTitle = "历史版本";
   else if (identity?.mode === "candidate" || (!identity && taskPhase === "candidate")) previewTitle = "候选模型";
   else if (identity?.mode === "committed" || taskPhase === "saved") previewTitle = "已保存模型";
 
+  // Only advance the visible label when the renderer acknowledges the requested frame.
+  const [lastTitle, setLastTitle] = useState(previewTitle);
+  const staleFrame = frameState === "stale";
+  if (frameState === "current" && lastTitle !== previewTitle) setLastTitle(previewTitle);
+  const displayedTitle = staleFrame ? lastTitle : previewTitle;
+  const toggleLabel = enlarged ? "收起模型" : "展开模型";
   return (
     <section className="ww-viewer-shell" data-inline={Boolean(onExpand)} aria-label={onExpand ? "对话中的模型预览" : "模型工作区"}>
       {onExpand ? <header className="ww-inline-model-title">
-        <Icon name="box" size={18} /><strong>{previewTitle}</strong>
-        {onCandidate && identity ? <button type="button" className="ww-inline-model-action" onClick={onCandidate}>预览候选变更</button> : null}
-        <button type="button" className="ww-inline-model-action" onClick={onExpand} aria-label="展开模型" title="展开模型"><Icon name="expand" size={15}/><span>展开模型</span></button>
+        <Icon name="box" size={18} /><strong>{displayedTitle}</strong>
+        {identity && (previous || identity.mode !== "committed" && (savedDocument?.fcstd || savedDocument?.mesh)) && onCommitted &&
+          <button type="button" className="ww-inline-model-action ww-choose-view" onClick={onCommitted}>
+            {previous ? "查看上一版" : "查看已保存版本"}</button>}
+        {onCandidate && identity ? <button type="button" className="ww-inline-model-action ww-choose-view" onClick={onCandidate}>预览候选变更</button> : null}
+        <button type="button" className="ww-inline-model-action ww-expand-model" onClick={onExpand} aria-label={toggleLabel} title={toggleLabel}>
+          <Icon name={enlarged ? "x" : "expand"} size={16}/><span>{toggleLabel}</span>
+        </button>
+        {enlarged && onEdit && <button type="button" className="ww-inline-model-action ww-edit-model" onClick={onEdit}
+          aria-label="进入工程编辑" title="进入工程编辑"><Icon name="compose" size={16}/><span>工程编辑</span></button>}
+        {quickExport && <QuickExportMenu key={quickExport.scope} target={quickExport}/>}
       </header> : <header className="ww-viewer-toolbar">
         <button aria-label="打开项目流程" className="workspace-icon-button shrink-0" onClick={onBack} title="项目流程" type="button"><Icon name="clock" size={15} /></button>
         <div className="ww-viewer-title"><strong>模型</strong><span>{activeFilename}</span></div>
@@ -89,14 +116,15 @@ export default function MechanicalWorkspace({
         </div>
       {nativeDocument && onSelect ? <details className="ww-model-tree-shelf"><summary>模型结构</summary><ModelTree document={nativeDocument} selectedId={selectedId} onSelect={onSelect} /></details> : null}
       <div className="ww-viewer-canvas">
-        {viewError ? <p role="alert" className="absolute inset-x-4 bottom-12 z-20 rounded bg-red-50 p-3 text-red-700">{viewError}</p> : null}
+        {staleFrame && !viewError && !nativeDocumentId && <p role="status" className="ww-frame-status">所选版本尚未显示</p>}
+        {viewError ? <p role="alert" className="absolute inset-x-4 bottom-12 z-20 rounded bg-red-50 p-3 text-red-700">{viewError} <button type="button" onClick={onRetryView}>重新加载版本</button></p> : null}
         <div className="absolute inset-0 min-h-0 min-w-0">
           {is2D ? (
             <Viewer2D key={svgUrl} svgUrl={svgUrl} fitRequest={viewerKey} />
           ) : (
             <Suspense fallback={<div className="grid h-full place-items-center type-body text-[var(--muted)]">{String.fromCharCode(0x6b63, 0x5728, 0x52a0, 0x8f7d, 0x20, 0x33, 0x44, 0x20, 0x6a21, 0x578b, 0x2e, 0x2e, 0x2e)}</div>}>
-              {nativeDocumentId && identity ? <DocumentSceneViewer nativeDocument={nativeDocument} onSelectTopology={onSelectTopology} key={nativeDocumentId} fitRequest={viewerKey} onOpenProperties={onOpenProperties} documentId={nativeDocumentId} revisionId={identity.viewedRevisionId} selectedId={selectedId} onSelect={onSelect} />
-                : <Viewer3D fitRequest={viewerKey} stlUrl={stlUrl} />}
+              {nativeDocumentId && identity ? <DocumentSceneViewer inline={!!onExpand} onFrame={onFrame} hovered={links?.active} hoveredSize={links?.features.find(f=>f.id===links.active)?.size} highlight={links?.highlight} nativeDocument={nativeDocument} onSelectTopology={onSelectTopology} key={nativeDocumentId} fitRequest={viewerKey} onOpenProperties={onOpenProperties} documentId={nativeDocumentId} revisionId={identity.viewedRevisionId} selectedId={selectedId} onSelect={onSelect} />
+                : <Viewer3D inline={!!onExpand} onFrame={onFrame} fitRequest={viewerKey} stlUrl={stlUrl} />}
             </Suspense>
           )}
         </div>

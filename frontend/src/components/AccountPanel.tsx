@@ -134,12 +134,18 @@ export function AccountPanel({ user, onUserUpdate, onLogout }: AccountPanelProps
 
   const refreshToken = async () => {
     setError(null);
-    const session = await refreshAuthSession();
-    if (session) {
-      onUserUpdate(session.user);
-      setMessage("登录状态已刷新");
-    } else {
-      setError("登录状态刷新失败，请重新登录");
+    setMessage(null);
+    setPending("refresh");
+    try {
+      const session = await refreshAuthSession();
+      if (session) {
+        onUserUpdate(session.user);
+        setMessage("登录状态已刷新");
+      } else setError("登录状态刷新失败，请重新登录");
+    } catch {
+      setError("刷新未确认，请检查网络后重试");
+    } finally {
+      setPending("");
     }
   };
 
@@ -193,7 +199,7 @@ export function AccountPanel({ user, onUserUpdate, onLogout }: AccountPanelProps
 
           {!user.is_admin && (
             <button
-              onClick={deleteAccount}
+              disabled={Boolean(pending)} onClick={deleteAccount}
               className="min-h-11 w-full rounded-md border border-red-200 bg-red-50 text-red-700 type-control py-2 hover:bg-red-100"
               type="button"
             >

@@ -10,10 +10,19 @@ export function fetchArtifact(url: string, signal?: AbortSignal): Promise<Respon
   return external ? fetch(target, { signal }) : authFetch(target, { signal });
 }
 
-export async function downloadEngineeringArtifact(url: string, filename: string): Promise<void> {
-  const response = await fetchArtifact(url);
+export async function downloadEngineeringArtifact(url: string, filename: string,
+  options: {signal?:AbortSignal; current?:()=>boolean; binaryModel?:boolean} = {}): Promise<void> {
+  const {signal, current, binaryModel} = options;
+  const response = await fetchArtifact(url, signal);
   if (!response.ok) throw new Error(`文件下载失败（HTTP ${response.status}）`);
-  const objectUrl = URL.createObjectURL(await response.blob());
+  const file = await response.blob();
+  if (!file.size || response.status === 206 ||
+      (binaryModel && /text\/html|application\/(?:problem\+)?json/i.test(file.type))) {
+    throw new Error("下载内容为空或格式异常");
+  }
+  signal?.throwIfAborted();
+  if (current && !current()) throw new DOMException("下载目标已变化","AbortError");
+  const objectUrl = URL.createObjectURL(file);
   const anchor = document.createElement("a");
   anchor.href = objectUrl;
   anchor.download = filename;

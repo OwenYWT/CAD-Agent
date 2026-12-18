@@ -35,6 +35,9 @@ export interface CADParameter {
 export type StepStatus = "queued" | "running" | "success" | "warn" | "failed" | "skipped";
 
 export interface StepUpdate {
+  /** From the durable projection only, never an event name or machine payload. */
+  projectionMessage?: string;
+  replayed?: boolean;
   step: string;
   message: string;
   status?: StepStatus;
@@ -165,7 +168,22 @@ export interface CriticalDimension {
   reason: string;
 }
 
+interface DesignRequirement {
+  id: string;
+  condition: string;
+  part_id: string;
+  feature_id: string;
+  source_id: string;
+  quote: string;
+}
+
 export interface DesignBrief {
+  design_state?: {
+    schema_version: "design-state.v1";
+    active: DesignRequirement[];
+    retired: DesignRequirement[];
+    obligations: Record<string, { evidence: string; condition: string }>;
+  };
   intent_summary: string;
   artifact_type: string;
   manufacturing_posture: string;
@@ -194,6 +212,7 @@ export interface CADPlanBrief {
 }
 
 export interface GenerationResult {
+  task_artifacts?: DurableTaskSnapshot["artifacts"];
   submission_id?: string;
   submission_outcome?: "rejected" | "unknown";
   request_id?: string;

@@ -121,6 +121,15 @@ export function adaptValidation(result: GenerationResult | null, analysis?: Desi
 }
 
 export function adaptArtifacts(result: GenerationResult | null): Artifact[] {
+  // Task snapshots retain IDs and all repeated formats. A document view instead
+  // supplies its own authorized file map, including "kind:filename" entries.
+  if (result?.task_artifacts) {
+    return result.task_artifacts.filter(item => !!item.id && !!item.filename &&
+      (!result.revision_id || item.revision_id === result.revision_id) &&
+      !!result.workflow_run_id && item.download_url === "/api/files/" + result.workflow_run_id + "/" + item.filename &&
+      /^[A-Za-z0-9._-]+$/.test(item.filename) && ![".",".."].includes(item.filename))
+      .map(item => ({id:item.id,name:item.filename,format:item.artifact_kind.toUpperCase(),url:item.download_url,status:"ready"}));
+  }
   return Object.entries(result?.files || {})
     .filter(([, url]) => (
       /^\/api\/files\/[A-Za-z0-9_-]+\/[A-Za-z0-9._-]+(?:\?.*)?$/.test(url)
@@ -128,7 +137,7 @@ export function adaptArtifacts(result: GenerationResult | null): Artifact[] {
     ))
     .map(([format, url]) => ({
     id: `${result?.request_id || "result"}-${format}`,
-    name: url.startsWith("/api/documents/") ? format.split(":")[1] || `model.${format}` : url.split("/").pop() || `model.${format}`,
+    name: url.startsWith("/api/documents/") ? format.split(":")[1] || (format === "visual_render" ? "verification.png" : `model.${format}`) : url.split("?")[0].split("/").pop() || `model.${format}`,
     format: format.split(":")[0].toUpperCase(),
     url,
     status: "ready",

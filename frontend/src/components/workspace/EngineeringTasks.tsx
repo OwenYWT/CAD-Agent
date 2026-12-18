@@ -46,15 +46,18 @@ function Boundary({label,value,onChange}: {label:string; value:EngineeringBounda
 function Result({documentId,taskId,viewedRevision,headRevision,canExport}: {documentId:string;taskId:string;viewedRevision:string;headRevision:string;canExport:boolean}) {
   const [loaded,setLoaded]=useState<{result:EngineeringResult;field:EngineeringField | CamToolpath} | null>(null);
   const [error,setError]=useState('');
+  const [retry,setRetry]=useState(0);
   useEffect(()=>{
     const controller=new AbortController();
-    void readEngineeringResult(documentId,taskId,controller.signal).then(async result=>{
-      const field=await (result.report.kind==='contour_milling' ? readCamToolpath : readEngineeringField)(result.artifacts.engineering_field,controller.signal);
+    const signal = AbortSignal.any([controller.signal,AbortSignal.timeout(60000)]);
+    void readEngineeringResult(documentId,taskId,signal).then(async result=>{
+      const field=await (result.report.kind==='contour_milling' ? readCamToolpath : readEngineeringField)(result.artifacts.engineering_field,signal);
       if (!controller.signal.aborted) setLoaded({result,field});
     }).catch((e:unknown)=>{if (!controller.signal.aborted) setError(e instanceof Error ? e.message : '结果加载失败');});
     return ()=>controller.abort();
-  },[documentId,taskId]);
-  if (!loaded) return <p role={error ? 'alert' : 'status'} className="my-2 type-caption">{error || '正在校验并读取计算结果…'}</p>;
+  },[documentId,taskId,retry]);
+  if (!loaded) return <p role={error ? 'alert' : 'status'} className="my-2 type-caption">{error || '正在校验并读取计算结果…'}
+    {error && <button type="button" className="workspace-button" onClick={()=>{setError('');setRetry(v=>v+1);}}>重新加载</button>}</p>;
   const {result,field}=loaded,report=result.report;
   const sourceLabel = `来源：v${result.source_state_version} · ${result.source_revision_id.slice(0,8)} · ${report.component_name}（${engineeringSourceLabel(result.source_revision_id,viewedRevision,headRevision)}）`;
   const download=(kind:'engineering_bundle' | 'cam_program')=>{
@@ -108,6 +111,7 @@ export default function EngineeringTasks({document, initiallyOpen = false, onTas
   const [tasks,setTasks]=useState<EngineeringTaskSummary[]>([]),[selected,setSelected]=useState(''),[pending,setPending]=useState(false),[error,setError]=useState('');
   const [reload,setReload]=useState(0),[requestKey,setRequestKey]=useState(()=>crypto.randomUUID());
   const [base,setBase]=useState(document);
+  const [listStatus,setListStatus]=useState<string | null>(null);
   const stale=base.head_revision_id!==document.head_revision_id || base.state_version!==document.state_version;
   useEffect(()=>{
     const controller=new AbortController();let timer:ReturnType<typeof setTimeout>;
@@ -115,10 +119,11 @@ export default function EngineeringTasks({document, initiallyOpen = false, onTas
       try {
         const rows=await listEngineeringTasks(document.document_id,controller.signal);
         if (controller.signal.aborted) return;
+        setListStatus("");
         setTasks(rows.filter(row => ['linear_static','contour_milling'].includes(row.task_kind)));
         onTasksChange?.(document.document_id,rows);
         if (rows.some(t=>active(t.status))) timer=setTimeout(()=>void poll(),2000);
-      } catch(e) {if (!controller.signal.aborted) setError(e instanceof Error ? e.message : '工程任务加载失败');}
+      } catch(e) {if (!controller.signal.aborted) setListStatus(e instanceof Error && !(e instanceof TypeError) ? e.message : "工程任务加载失败");}
     };
     void poll();return ()=>{controller.abort();clearTimeout(timer);};
   },[document.document_id,document.head_revision_id,reload,onTasksChange]);
@@ -126,7 +131,7 @@ export default function EngineeringTasks({document, initiallyOpen = false, onTas
     && Number(poisson)>=-0.99 && Number(poisson)<=0.499 && force.some(s=>Number(s)!==0) && fixed && loaded && JSON.stringify(fixed)!==JSON.stringify(loaded)
     && components.some(f=>f.kernel_name===component);
   const submit=async()=>{
-    if (!fixed || !loaded) return;
+    if (!valid || !fixed || !loaded || pending || stale || !document.can_edit) return;
     setPending(true);setError('');
     try {
       const task:LinearStaticTask={kind:'linear_static',component_name:component,mesh_size_mm:Number(mesh),fixed_face:fixed,loaded_face:loaded,
@@ -156,7 +161,11 @@ export default function EngineeringTasks({document, initiallyOpen = false, onTas
       </form> : !document.can_edit ? <p className="type-caption">可查看已完成的工程结果；启动计算需要编辑权限。</p> : null}
       {error ? <p role="alert" className="mt-2 type-caption text-red-700">{error}</p> : null}
       <div className="mt-3 space-y-2" aria-label="工程任务列表">
-        {!tasks.length ? <p className="type-caption">暂无工程任务</p> : tasks.map(t=><div key={t.workflow_run_id} className="rounded border border-[var(--line)] p-2 type-caption" data-engineering-task={t.workflow_run_id}>
+        {listStatus === "" && <button type="button" className="workspace-button" onClick={()=>{setListStatus(null);setReload(v=>v+1);}}>刷新任务列表</button>}
+        {listStatus === null && <p role="status">正在读取工程任务…</p>}
+        {listStatus && <div role="alert">{listStatus} {tasks.length > 0 && <span>以下为上次读取的记录</span>}
+          <button type="button" className="workspace-button" onClick={()=>{setListStatus(null);setReload(v=>v+1);}}>重新加载</button></div>}
+        {!tasks.length ? listStatus === "" && <p className="type-caption">暂无工程任务</p> : tasks.map(t=><div key={t.workflow_run_id} className="rounded border border-[var(--line)] p-2 type-caption" data-engineering-task={t.workflow_run_id}>
           <p>v{t.source_state_version} · {t.source_revision_id.slice(0,8)} · {t.task_kind==='contour_milling' ? '外轮廓' : '有限元'} · {t.task.component_name} · {statuses[t.status] || t.status}</p>
           <p className="mt-1">{engineeringSourceLabel(t.source_revision_id,document.revision_id,document.head_revision_id)}</p>
           {t.error_message ? <p role="alert" className="mt-1 break-words text-red-700">{t.error_message.replace(/^[a-z_]+:\s*/,'')}</p> : null}

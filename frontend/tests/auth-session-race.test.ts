@@ -1,6 +1,6 @@
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { authFetch, deleteAuthAccount, getAuthToken, saveAuthSession, LOCAL_DEV_USER } from "../src/auth.ts";
+import { refreshAuthSession, validAuthSession, logoutAuthSession, authFetch, deleteAuthAccount, getAuthToken, saveAuthSession, LOCAL_DEV_USER } from "../src/auth.ts";
 
 beforeEach(t => {
   const storage = new Map<string, string>();
@@ -49,4 +49,23 @@ test("account deletion keeps a live session and reconciles a lost receipt", asyn
   exists = false;
   await deleteAuthAccount();
   assert.equal(getAuthToken(), null);
+});
+
+test("invalid or mismatched sign-in receipts cannot replace the active user", async t => {
+  saveAuthSession({token:"first",user:LOCAL_DEV_USER});
+  for (const value of [null,{}, {token:"  ",user:LOCAL_DEV_USER}, {token:"ok",user:{}}]) {
+    assert.equal(validAuthSession(value),false);
+  }
+  t.mock.method(globalThis,"fetch",async () => Response.json({
+    token:"wrong",user:{...LOCAL_DEV_USER,id:"other"},
+  }));
+  assert.equal(await refreshAuthSession(),null);
+  assert.equal(getAuthToken(),"first");
+});
+
+test("lost logout receipt clears local credentials without claiming server confirmation", async t => {
+  saveAuthSession({token:"first",user:LOCAL_DEV_USER});
+  t.mock.method(globalThis,"fetch",async () => {throw new TypeError("offline");});
+  assert.equal(await logoutAuthSession(),false);
+  assert.equal(getAuthToken(),null);
 });
