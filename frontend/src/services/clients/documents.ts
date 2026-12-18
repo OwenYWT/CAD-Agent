@@ -5,7 +5,7 @@ import { API_BASE } from "./http";
 import { readJson } from "./http";
 
 export async function getCloudDocument(id: string, signal?: AbortSignal): Promise<CloudDocument> {
-  return readJson(await authFetch(`${API_BASE}/api/documents/${encodeURIComponent(id)}`, { signal }), "文档加载失败");
+  return readJson(await authFetch(`${API_BASE}/api/documents/${encodeURIComponent(id)}`, { signal:signal ?? AbortSignal.timeout(20000) }), "文档加载失败");
 }
 
 export async function getDocumentRevisionView(documentId: string, revisionId: string, signal?: AbortSignal): Promise<DocumentRevisionView> {
@@ -13,7 +13,8 @@ export async function getDocumentRevisionView(documentId: string, revisionId: st
 }
 
 export async function createDocumentReviewLink(id: string, role: "viewer" | "editor" = "viewer"): Promise<string> {
-  const invitation = await readJson<{ token: string; tenant_id: string }>(await authFetch(`${API_BASE}/api/documents/${encodeURIComponent(id)}/invitations?role=${role}`, { method: "POST" }), "邀请创建失败");
+  const invitation = await readJson<{ token: string; tenant_id: string; document_id:string }>(await authFetch(`${API_BASE}/api/documents/${encodeURIComponent(id)}/invitations?role=${role}`, { method: "POST",signal:AbortSignal.timeout(20000) }), "邀请创建失败");
+  if (!invitation?.token || !invitation.tenant_id || invitation.document_id !== id) throw new Error("邀请创建失败");
   const link = new URL(window.location.origin);
   link.searchParams.set("document", id); link.searchParams.set("workspace", invitation.tenant_id);
   link.hash = new URLSearchParams({ invite: invitation.token }).toString();
@@ -21,9 +22,10 @@ export async function createDocumentReviewLink(id: string, role: "viewer" | "edi
 }
 
 export async function acceptDocumentReviewLink(id: string, tenantId: string, token: string): Promise<void> {
-  await readJson(await authFetch(`${API_BASE}/api/documents/${encodeURIComponent(id)}/invitations/accept`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tenant_id: tenantId, token }),
+  const receipt = await readJson<{document_id:string;tenant_id:string}>(await authFetch(`${API_BASE}/api/documents/${encodeURIComponent(id)}/invitations/accept`, {
+    method: "POST", signal:AbortSignal.timeout(20000), headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tenant_id: tenantId, token }),
   }), "邀请已失效或无法接受");
+  if (receipt?.document_id !== id || receipt.tenant_id !== tenantId) throw new Error("邀请与当前文档不匹配");
 }
 
 export async function getDocumentCollaboration(id: string): Promise<DocumentCollaboration> {

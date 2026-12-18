@@ -26,6 +26,7 @@ with sync_playwright() as pw:
                 expect(page.get_by_role('alert')).to_contain_text('仅平台管理员')
                 expect(page.locator('#dashboard')).to_be_hidden()
         expect(page.get_by_role('heading',name='各账号使用情况')).to_be_visible()
+        expect(page.get_by_role('alert')).to_have_count(0)
         for role in ('owner','editor'):
             page.get_by_role('button',name=private[role]['phone'],exact=True).click()
             expect(page.locator('#details-title')).to_contain_text(private[role]['phone'])

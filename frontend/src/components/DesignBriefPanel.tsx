@@ -40,6 +40,9 @@ export function PartReferences({items}: {items?: DesignPartReferences}) {
 
 export default function DesignBriefPanel({ brief }: DesignBriefPanelProps) {
   if (!brief) return null;
+  const state = brief.design_state;
+  const unverified = Object.values(state?.obligations ?? {})
+    .filter(item => item.evidence === "unverified").map(item => item.condition);
 
   return (
     <div className="bg-[var(--surface)] rounded-xl border border-[var(--line)] shadow-sm overflow-hidden">
@@ -61,6 +64,31 @@ export default function DesignBriefPanel({ brief }: DesignBriefPanelProps) {
           <p className="type-body text-[var(--muted)]">{brief.intent_summary}</p>
           <p className="type-caption text-[var(--faint)] mt-1">{"\u5236\u4ef6\u7c7b\u578b\uff1a"}{brief.artifact_type}</p>
         </div>
+
+        {state && (
+          <section className="space-y-2" aria-label="当前设计要求">
+            <h4 className="type-section-heading text-[var(--ink)]">当前设计要求</h4>
+            <ul className="divide-y divide-[var(--line)]">
+              {state.active.map(item => (
+                <li key={item.id} className="py-1.5 type-body" data-i18n-skip>
+                  <p>{item.condition}</p>
+                  <details className="type-caption text-[var(--muted)]">
+                    <summary>查看原话</summary>
+                    <blockquote className="whitespace-pre-wrap break-words">{item.quote}</blockquote>
+                  </details>
+                </li>
+              ))}
+            </ul>
+            <Section title="待人工核验" items={unverified} />
+            {state.retired.length > 0 && (
+              <details className="type-caption text-[var(--muted)]">
+                <summary>已替换或撤销的要求（{state.retired.length}）</summary>
+                <ul>{state.retired.map((item, i) =>
+                  <li key={item.id + "-" + i} data-i18n-skip>{item.condition}</li>)}</ul>
+              </details>
+            )}
+          </section>
+        )}
 
         {brief.critical_dimensions?.length ? (
           <div>

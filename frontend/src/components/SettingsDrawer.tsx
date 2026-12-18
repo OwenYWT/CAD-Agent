@@ -41,7 +41,7 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
       <aside aria-labelledby="settings-title" aria-modal="true" className="ww-settings-drawer" ref={drawerRef} role="dialog" tabIndex={-1}>
         <div className="ww-settings-header">
           <div>
-            <p className="ww-pane-eyebrow">Workspace</p>
+            <p className="ww-pane-eyebrow">WordsWave</p>
             <h2 id="settings-title">设置</h2>
           </div>
           <div className="flex items-center gap-2">

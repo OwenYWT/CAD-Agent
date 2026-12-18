@@ -4,7 +4,7 @@ import type { RequirementBasis } from "../../types/requirements";
 import { useId, useRef, useState } from "react";
 import type { ConnectionState } from "../../hooks/useWebSocket";
 import type { ManufacturingProfile } from "../../types";
-import { MANUFACTURING_PROFILE_PRESETS, projectManufacturingProfile } from "../../utils/manufacturingProfiles";
+import { DEFAULT_MANUFACTURING_PROFILE, MANUFACTURING_PROFILE_PRESETS, projectManufacturingProfile } from "../../utils/manufacturingProfiles";
 import { BrandMark } from "../common/BrandMark";
 import { Icon } from "../ui/Icon";
 import NativeImportPanel from './NativeImportPanel';
@@ -18,19 +18,20 @@ const EXAMPLES = [
 
 interface ProjectStartProps {
   connectionState: ConnectionState;
-  onStart: (prompt: string, profile: ManufacturingProfile, basis?: RequirementBasis) => boolean;
+  onReconnect?: () => void;
+  onStart: (prompt: string, profile: ManufacturingProfile | null, basis?: RequirementBasis) => boolean;
   onOpenHistory: () => void;
   embedded?: boolean;
   importContext?:{sessionId:string;panelId:string;onImported:(receipt:DurableTaskSubmittedEvent)=>void};
 }
 
-export default function ProjectStart({ connectionState, onStart, onOpenHistory, embedded = false, importContext }: ProjectStartProps) {
+export default function ProjectStart({ connectionState, onReconnect, onStart, onOpenHistory, embedded = false, importContext }: ProjectStartProps) {
   const [prompt, setPrompt] = useState("");
   const [profileId, setProfileId] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const promptField = useRef<HTMLTextAreaElement>(null);
-  const { id: effectiveId, label, profile, conflictingLabel } = projectManufacturingProfile(prompt, profileId);
+  const profile = projectManufacturingProfile(profileId);
   const importKey = importContext ? `cad-native-import:${importContext.sessionId}:${importContext.panelId}` : null;
   const [importOpen, setImportOpen] = useState(() => Boolean(importKey && sessionStorage.getItem(importKey)));
   const importId = useId();
@@ -63,19 +64,20 @@ export default function ProjectStart({ connectionState, onStart, onOpenHistory, 
                 {prompt.trim() && <button type="button" className="ww-chat-tool" aria-label="补充设计依据" title="补充设计依据" onClick={() => setReviewing(true)}><Icon name="compose" size={18}/></button>}
                 {importContext ? <button type="button" className="ww-chat-tool" aria-label="打开已有 FCStd / STEP" title="打开已有 FCStd / STEP"
                   aria-expanded={importOpen} aria-controls={importId} onClick={() => setImportOpen(open => !open)}><Icon name="plus" size={20}/></button> : null}
-                <select aria-label="制造方式" title="制造方式" className="ww-chat-profile" value={effectiveId} onChange={event => setProfileId(event.target.value)}>
+                <select aria-label="制造方式" title="制造方式" className="ww-chat-profile" value={profileId ?? ""} onChange={event => setProfileId(event.target.value || null)}>
+                  <option value="">按需求选择工艺</option>
                   {MANUFACTURING_PROFILE_PRESETS.map(preset => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
                 </select>
               </>} />
-            {conflictingLabel && <p className="type-caption" role="status">需求中识别到 {conflictingLabel}，当前手选为 {label}。请核对制造方式。</p>}
             <div className="ww-start-examples" role="group" aria-label="需求示例">
               {EXAMPLES.map(([label, example]) => <button key={label} type="button" aria-label={example} title={example}
                 onClick={() => { setPrompt(example); promptField.current?.focus(); }}>{label}</button>)}
             </div>
           </>
         )}
-        {importContext && importKey ? <div id={importId} hidden={reviewing || !importOpen}><NativeImportPanel {...importContext} storageKey={importKey} profile={profile} /></div> : null}
-        {connectionState !== "connected" ? <p className="ww-start-connection type-caption" role="status">{connectionState === "disconnected" ? "实时连接已断开" : "正在连接实时任务"}</p> : null}
+        {importContext && importKey ? <div id={importId} hidden={reviewing || !importOpen}><NativeImportPanel {...importContext} storageKey={importKey} profile={profile ?? DEFAULT_MANUFACTURING_PROFILE} /></div> : null}
+        {connectionState !== "connected" ? <p className="ww-start-connection type-caption" role="status">{connectionState === "disconnected" ? "实时连接已断开" : "正在连接实时任务"}
+          {connectionState==="disconnected" && onReconnect && <button type="button" className="workspace-button ml-2" onClick={onReconnect}>重新连接</button>}</p> : null}
         {error ? <p className="ww-agent-error" role="alert">{error}</p> : null}
       </div>
     </main>

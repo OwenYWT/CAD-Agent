@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import type { AuthSession } from "../auth";
-import { saveAuthSession } from "../auth";
+import { saveAuthSession, validAuthSession } from "../auth";
 import { BrandMark } from "./common/BrandMark";
 import { Icon } from "./ui/Icon";
 import { LanguageSwitch } from "../i18n/LanguageSwitch";
@@ -9,6 +9,7 @@ const API_BASE = import.meta.env.VITE_API_BASE || "";
 type Screen = "login" | "register";
 
 interface LoginPageProps {
+  logoutPending?: boolean;
   onLogin: (session: AuthSession) => void;
 }
 
@@ -40,7 +41,7 @@ function isAdminAccount(phone: string) {
   return phone.trim().toLowerCase() === "admin";
 }
 
-export function LoginPage({ onLogin }: LoginPageProps) {
+export function LoginPage({ onLogin, logoutPending }: LoginPageProps) {
   const [screen, setScreen] = useState<Screen>("login");
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
@@ -73,17 +74,19 @@ export function LoginPage({ onLogin }: LoginPageProps) {
         ? { phone: phone.trim(), invite_code: inviteCode.trim(), password }
         : { phone: phone.trim(), password };
       const res = await fetch(`${API_BASE}${endpoint}`, {
-        method: "POST",
+        method: "POST", signal: AbortSignal.timeout(20000),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
       const data = await readJsonResponse(res);
       if (!res.ok) throw new Error(errorMessage(data, "操作失败，请稍后重试"));
-      if (!data) throw new Error("服务器无响应，请稍后重试");
-      saveAuthSession(data as AuthSession);
-      onLogin(data as AuthSession);
+      if (!validAuthSession(data)) throw new TypeError();
+      saveAuthSession(data);
+      onLogin(data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "操作失败，请稍后重试");
+      if (err instanceof TypeError || err instanceof DOMException) {
+        setError(screen === "register" ? "注册结果未确认，请检查网络后先尝试登录" : "登录未确认，请检查网络后重试");
+      } else setError(err instanceof Error ? err.message : "操作失败，请稍后重试");
     } finally {
       setLoading(false);
     }
@@ -109,11 +112,12 @@ export function LoginPage({ onLogin }: LoginPageProps) {
           </div>
 
           <div aria-label="账号操作" className="ww-login-tabs" role="tablist">
-            <button aria-selected={screen === "login"} className={screen === "login" ? "is-active" : ""} onClick={() => switchScreen("login")} role="tab" type="button">登录</button>
-            <button aria-selected={screen === "register"} className={screen === "register" ? "is-active" : ""} onClick={() => switchScreen("register")} role="tab" type="button">邀请码注册</button>
+            <button aria-selected={screen === "login"} className={screen === "login" ? "is-active" : ""} onClick={() => switchScreen("login")} disabled={loading} role="tab" type="button">登录</button>
+            <button aria-selected={screen === "register"} className={screen === "register" ? "is-active" : ""} onClick={() => switchScreen("register")} disabled={loading} role="tab" type="button">邀请码注册</button>
           </div>
 
-          <div className="space-y-4">
+          {logoutPending && <p role="status">已在本机退出，服务器端的退出状态尚未确认。</p>}
+          <fieldset className="space-y-4 min-w-0" disabled={loading}>
             <label className="block" htmlFor="account">
               <span className="ww-field-label">手机号或管理员账号</span>
               <input autoComplete="username" className="ww-field" id="account" inputMode={isAdminAccount(phone) ? "text" : "tel"} name="username" onChange={(event) => setPhone(event.target.value)} placeholder="手机号" required type="text" value={phone} />
@@ -141,7 +145,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                 </label>
               </>
             )}
-          </div>
+          </fieldset>
 
           <div aria-live="polite">
             {error && <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 type-body text-red-700" role="alert">{error}</div>}

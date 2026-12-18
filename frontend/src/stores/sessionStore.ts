@@ -200,7 +200,7 @@ interface SessionState {
   setResult: (result: GenerationResult, panelId?: string) => void;
   restorePanelResult: (panelId: string, result: GenerationResult, code: string) => void;
   setError: (error: string, panelId?: string) => void;
-  applyDurableSnapshot: (snapshot: DurableTaskSnapshot, panelId?: string) => void;
+  applyDurableSnapshot: (snapshot: DurableTaskSnapshot, panelId?: string, reconnect?:boolean) => void;
   applyDurableChangeSet: (
     detail: DurableChangeSetDetail,
     panelId?: string,
@@ -378,7 +378,7 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
         isGenerating: true,
         submissionPending: true,
         submissionFailure: null,
-        requirementBasis: basis || panel.requirementBasis || null,
+        requirementBasis: basis || null,
         currentStep: { step: "planning", message },
         stepHistory: [],
         generationStartTime: Date.now(),
@@ -412,6 +412,11 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
         panels: updatePanel(state.panels, targetId, (p) => {
           const now = Date.now();
           const stepWorkflow = step?.detail?.workflow_run_id;
+          // A terminal snapshot may arrive before its replay. Keep the record without restarting the task.
+          if (step && step.detail?.source === "durable_task_event" && stepWorkflow === p.durable?.workflowRunId
+              && !p.submissionPending && !isDurableTaskActive(p.durable?.taskStatus)) {
+            return { stepHistory: [...p.stepHistory, { ...step, timestamp: now }] };
+          }
           if (p.durable?.workflowRunId && (
             p.submissionPending
             || (stepWorkflow && stepWorkflow !== p.durable.workflowRunId)
@@ -500,8 +505,11 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
           const sameWorkflow = (
             panel.durable?.workflowRunId === task.workflow_run_id
           );
+          if (sameWorkflow && panel.durable?.snapshot && !panel.submissionPending &&
+              ["succeeded","failed","cancelled","timed_out"].includes(panel.durable.snapshot.status)) return {};
           const terminal = ["succeeded", "failed", "cancelled", "timed_out"].includes(task.status);
           return {
+            stepHistory: sameWorkflow ? panel.stepHistory : [],
             isGenerating: isDurableTaskActive(task.status),
             submissionPending: false,
             submissionFailure: null,
@@ -570,6 +578,17 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
           if (result.workflow_run_id && p.durable?.workflowRunId && (
             result.workflow_run_id !== p.durable.workflowRunId || p.submissionPending
           )) return {};
+          const authoritative = p.durable?.snapshot;
+          if (authoritative && authoritative.id === result.workflow_run_id &&
+              ["failed","timed_out","cancelled","succeeded"].includes(authoritative.status) &&
+              durableResultTaskStatus(result, null) !== authoritative.status) return {};
+          if (authoritative?.id && authoritative.id === result.workflow_run_id && authoritative.status === "succeeded") {
+            if (result.revision_id && authoritative.change_set?.candidate_revision_id &&
+                authoritative.change_set.candidate_revision_id !== result.revision_id) return {};
+            result = { ...p.result, ...result, task_artifacts: authoritative.artifacts,
+              revision_id: authoritative.change_set?.candidate_revision_id || result.revision_id,
+              change_set_id: authoritative.change_set?.id || result.change_set_id };
+          }
           const previousWorkflowRunId = p.durable?.workflowRunId || null;
           const cancelled = result.task_status === "cancelled";
           const nextWorkflowRunId = result.workflow_run_id
@@ -689,7 +708,7 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
       };
     }),
 
-  applyDurableSnapshot: (snapshot, panelId) =>
+  applyDurableSnapshot: (snapshot, panelId, reconnect=false) =>
     set((state) => {
       const targetId = panelId || state.activePanelId;
       return {
@@ -699,8 +718,15 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
           if (previous?.id === snapshot.id && (
             snapshot.last_event_sequence < previous.last_event_sequence
             || (["succeeded", "failed", "cancelled", "timed_out"].includes(previous.status)
-              && !["succeeded", "failed", "cancelled", "timed_out"].includes(snapshot.status))
+              && snapshot.status !== previous.status)
           )) return {};
+          const previousReview = panel.durable?.changeSetStatus;
+          if (previousReview && ["committed","rejected","changes_requested","rolled_back"].includes(previousReview)
+              && panel.durable?.changeSetId && snapshot.change_set?.status !== previousReview
+              && !(previousReview === "committed" && snapshot.change_set?.status === "rolled_back")) return {};
+          const replayed = <T extends StepUpdate>(step:T):T => reconnect && step.detail?.workflow_run_id === snapshot.id &&
+            typeof step.detail.sequence === "number" && step.detail.sequence <= snapshot.last_event_sequence
+            ? {...step,replayed:true} : step;
           const cancelled = snapshot.status === "cancelled";
           const terminal = [
             "succeeded",
@@ -736,6 +762,7 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
                 success: snapshot.status === "succeeded",
                 needs_confirmation: false,
                 files,
+                task_artifacts: snapshot.artifacts,
                 project_id: snapshot.project_id,
                 branch_id: snapshot.request_payload.branch_id,
                 expected_base_revision_id:
@@ -816,7 +843,8 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
           result: terminalResult,
           messages: terminal && snapshotResult ? appendResultMessage(panel.messages, snapshotResult, true) : panel.messages,
           isGenerating: isDurableTaskActive(snapshot.status),
-          currentStep: isDurableTaskActive(snapshot.status) ? panel.currentStep : null,
+          currentStep: isDurableTaskActive(snapshot.status) && panel.currentStep ? replayed(panel.currentStep) : null,
+          stepHistory: reconnect ? panel.stepHistory.map(replayed) : panel.stepHistory,
           generationStartTime: isDurableTaskActive(snapshot.status) ? panel.generationStartTime : null,
           activeRun: panel.activeRun ? { ...panel.activeRun, status: snapshot.status } : null,
           lastError: terminal

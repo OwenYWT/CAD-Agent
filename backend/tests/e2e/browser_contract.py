@@ -68,6 +68,7 @@ with httpx.Client(base_url=os.environ['CAD_NATIVE_E2E_URL'], headers={'Authoriza
             expect(page.locator('#workspace-actions').get_by_role('button', name='机械设计', exact=True)).to_be_visible()
             page.keyboard.press('Escape')
             page.get_by_role('button', name='展开模型', exact=True).click()
+            page.get_by_role('button', name='进入工程编辑', exact=True).click()
             expect(scene.locator('canvas')).to_be_visible()
             assert page.evaluate('window.__contractCanvas===document.querySelector("[data-testid=document-scene] canvas")')
             for name in ('属性', '检查', '版本', '导出'):

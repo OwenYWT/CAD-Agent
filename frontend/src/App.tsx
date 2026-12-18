@@ -10,9 +10,24 @@ import { useSessionStore } from "./stores/sessionStore";
 const EngineeringWorkspace = lazy(() => import("./components/workspace/EngineeringWorkspace"));
 const SharedDocumentWorkspace = lazy(() => import("./components/workspace/SharedDocumentWorkspace"));
 
+function WorkspaceStatus({message,retry}: {message:string;retry?:()=>void}) {
+  return <main aria-busy={!retry} className="ww-auth-shell">
+    <LanguageSwitch className="workspace-button ww-auth-language"/>
+    <section className="ww-auth-status-card">
+      <BrandMark nameAs="h1" size="login"/>
+      {!retry && <span aria-hidden className="ww-auth-spinner"/>}
+      <p role={retry ? "alert" : "status"}>{message}</p>
+      {retry && <button type="button" className="workspace-button" onClick={retry}>重新连接</button>}
+    </section>
+  </main>;
+}
+
 function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [attempt,retry] = useState(0);
+  const [logoutPending,setLogoutPending] = useState(false);
+  const [authIssue,setAuthIssue] = useState("");
   const [authDisabled, setAuthDisabled] = useState(false);
 
   useEffect(() => {
@@ -20,19 +35,29 @@ function App() {
     const bootstrapAuth = async () => {
       const config = await fetchAuthConfig();
       if (cancelled) return;
-      const disabled = Boolean(config?.auth_disabled);
+      if (!config || typeof config.auth_disabled !== "boolean") {
+        setAuthIssue("暂时无法确认登录方式，请检查网络后重试");
+        return;
+      }
+      const disabled = config.auth_disabled;
       setAuthDisabled(disabled);
       if (disabled) {
         if (getAuthToken() || getAuthUser()) clearAuthSession();
         setAuthUser(LOCAL_DEV_USER);
       } else if (getAuthUser()) {
-        setAuthUser(await fetchCurrentUser());
+        const user = await fetchCurrentUser();
+        if (cancelled) return;
+        if (!user && getAuthToken()) {
+          setAuthIssue("暂时无法恢复登录状态，请检查连接后重试");
+          return;
+        }
+        setAuthUser(user);
       }
       if (!cancelled) setAuthChecked(true);
     };
     void bootstrapAuth();
     return () => { cancelled = true; };
-  }, []);
+  }, [attempt]);
 
   useEffect(
     () => onSessionCleared(() => {
@@ -47,28 +72,24 @@ function App() {
       setAuthUser(LOCAL_DEV_USER);
       return;
     }
-    await logoutAuthSession();
-    setAuthUser(null);
+    const confirmed = await logoutAuthSession();
+    if (!getAuthToken()) {
+      setLogoutPending(!confirmed);
+      setAuthUser(null);
+    }
   };
 
-  if (!authChecked && !authUser) {
-    return (
-      <main aria-busy="true" aria-live="polite" className="ww-auth-shell">
-        <LanguageSwitch className="workspace-button ww-auth-language" />
-        <section className="ww-auth-status-card">
-          <BrandMark description="参数化建模工作台" nameAs="h1" size="login" />
-          <span aria-hidden="true" className="ww-auth-spinner" />
-          <p>正在检查本地登录配置...</p>
-        </section>
-      </main>
-    );
-  }
+  if (authIssue) return <WorkspaceStatus message={authIssue} retry={()=>{setAuthIssue("");retry(n=>n+1);}}/>;
+  if (!authChecked && !authUser) return <WorkspaceStatus message="正在检查登录状态…"/>;
 
   if (!authUser) {
-    return <LoginPage onLogin={(session: AuthSession) => setAuthUser(session.user)} />;
+    return <LoginPage logoutPending={logoutPending} onLogin={(session: AuthSession) => {
+      setLogoutPending(false);
+      setAuthUser(session.user);
+    }} />;
   }
 
-  return <ErrorBoundary><Suspense fallback={<main aria-busy="true">正在加载工作区…</main>}>
+  return <ErrorBoundary><Suspense fallback={<WorkspaceStatus message="正在加载工作区…"/>}>
     {new URLSearchParams(window.location.search).has("document")
       ? <SharedDocumentWorkspace />
       : <EngineeringWorkspace onLogout={handleLogout} onUserUpdate={setAuthUser} user={authUser} />}

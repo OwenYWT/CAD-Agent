@@ -13,6 +13,83 @@ import httpx
 from playwright.sync_api import expect, sync_playwright
 
 
+def check_inline_versions(page, client, doc, saved, candidate):
+    """Exercise both original byte streams, including an interrupted download."""
+    def revision(rev):
+        response = client.get(f"/api/documents/{doc}/revisions/{rev}")
+        response.raise_for_status()
+        return response.json()["snapshot"]["files"]
+
+    def download(files, kind):
+        quick.click()
+        menu = page.get_by_role("menu", name="选择导出文件")
+        expect(menu).to_be_visible()
+        allowed = [key for key in files if key.split(":")[0] in ("stl", "step", "visual_render")]
+        expect(menu.get_by_role("menuitem")).to_have_count(len(allowed))
+        for key in allowed:
+            if ":" in key:
+                expect(menu).to_contain_text(key.split(":", 1)[1])
+        with page.expect_download() as result:
+            menu.get_by_role("menuitem", name=re.compile("^" + kind.upper())).first.click()
+        actual = client.get(files[kind])
+        actual.raise_for_status()
+        assert result.value.path().read_bytes() == actual.content and actual.content
+        return hashlib.sha256(actual.content).hexdigest()
+
+    def wait_for_request(held):
+        for _ in range(100):
+            if held:
+                return
+            page.wait_for_timeout(100)
+        raise AssertionError("No request for the selected revision")
+
+    scene = page.get_by_test_id("document-scene")
+    quick = page.get_by_role("button", name="快捷导出", exact=True)
+    label = page.locator(".ww-inline-model-title strong")
+    expect(page.locator(".ww-saved-mark")).to_have_count(0)
+    expect(scene).to_have_attribute("data-revision", saved, timeout=90000)
+    expect(label).to_have_text("上一版")
+    expect(quick).to_be_disabled()
+    a, b = revision(saved), revision(candidate)
+    held = []
+    pattern = "**/api/documents/" + doc + "/revisions/" + candidate
+    page.route(pattern, lambda route: held.append(route))
+    page.get_by_role("button", name="预览候选变更", exact=True).click()
+    wait_for_request(held)
+    expect(quick).to_be_disabled()
+    expect(scene).to_have_attribute("data-revision", saved)
+    held.pop().continue_()
+    page.unroute(pattern)
+    expect(scene).to_have_attribute("data-revision", candidate, timeout=90000)
+    expect(label).to_have_text("候选模型")
+    expect(quick).to_be_enabled(timeout=20000)
+    failed_url = "**" + b["step"]
+    page.route(failed_url, lambda route: route.abort("connectionreset"), times=1)
+    quick.click()
+    page.get_by_role("menuitem", name=re.compile("^STEP")).first.click()
+    expect(page.get_by_role("menu").get_by_role("alert")).to_contain_text("下载失败")
+    page.keyboard.press("Escape")
+    expect(quick).to_be_focused()
+    digest_b = download(b, "step")
+    downloaded = []
+    page.on("download", lambda item: downloaded.append(item.suggested_filename))
+    page.route(failed_url, lambda route: held.append(route))
+    quick.click()
+    page.get_by_role("menuitem", name=re.compile("^STEP")).first.click()
+    wait_for_request(held)
+    page.get_by_role("button", name="查看已保存版本", exact=True).click()
+    expect(page.locator(".ww-quick-menu")).to_have_count(0)
+    held.pop().continue_()
+    page.unroute(failed_url)
+    expect(scene).to_have_attribute("data-revision", saved, timeout=90000)
+    expect(quick).to_be_enabled(timeout=20000)
+    expect(label).to_have_text("已保存模型")
+    assert not downloaded, "Switched-away candidate triggered a download"
+    digest_a = download(a, "step")
+    assert digest_b != digest_a and len(downloaded) == 1
+    return {"candidate_step": digest_b, "saved_step": digest_a, "interrupted_download_discarded": True}
+
+
 def main():
     base = os.environ['CAD_NATIVE_E2E_URL']
     private = json.loads(Path(os.environ['CAD_NATIVE_E2E_PRIVATE']).read_text())

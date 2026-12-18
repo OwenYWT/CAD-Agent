@@ -19,29 +19,18 @@ test("formats manufacturing profile for user-visible context", () => {
   assert.equal(MANUFACTURING_PROFILE_PRESETS.some((preset) => preset.id === "fdm-petg"), true);
 });
 
-test("uses positive material clauses and applies specified FDM dimensions without changing the preset", () => {
-  assert.equal(projectManufacturingProfile("数控铣削，使用 6061-T6", null).id, "cnc");
-  assert.equal(projectManufacturingProfile("CNC 加工，材料不要 6061，使用 7075", null).profile.material, "7075");
-  assert.equal(projectManufacturingProfile("CNC 加工不要 6061，使用 7075", null).profile.material, "7075");
-  assert.equal(projectManufacturingProfile("Arduino enclosure PETG", null).id, "fdm-petg");
-  for (const id of [null, "fdm-petg"]) {
-    const { profile } = projectManufacturingProfile("使用 PETG，喷嘴 0.6 mm，层高 0.3 mm。", id);
-    assert.deepEqual([profile.material, profile.nozzle_diameter_mm, profile.layer_height_mm], ["PETG", 0.6, 0.3]);
-  }
-  assert.equal(projectManufacturingProfile("", "fdm-petg").profile.layer_height_mm, 0.2);
+test("only a selected manufacturing preset supplies process settings", () => {
+  assert.equal(projectManufacturingProfile(null), null);
+  assert.equal(projectManufacturingProfile("CNC 加工，材料不要 6061，使用 7075"), null);
+  assert.equal(projectManufacturingProfile("使用 PETG，喷嘴 0.6 mm，层高 0.3 mm。"), null);
+  assert.equal(projectManufacturingProfile("fdm-petg")?.material, "PETG");
+  assert.equal(projectManufacturingProfile("fdm-petg")?.layer_height_mm, 0.2);
 });
 
 test("keeps CNC, stock material and cutter distinct from the print preset", () => {
-  const input = "NEMA 17 支架，采用 6061 铝合金，适合 CNC 加工，最小立铣刀是 Ø6 mm";
-  const result = projectManufacturingProfile(input, null);
-  assert.equal(result.id, "cnc");
-  assert.equal(result.profile.material, "6061");
-  assert.equal(result.profile.min_end_mill_diameter_mm, 6);
-  assert.deepEqual(result.profile.build_volume_mm, []);
-  const explicit = projectManufacturingProfile(input, "fdm-petg");
-  assert.equal(explicit.profile.material, "PETG");
-  assert.equal(explicit.conflictingLabel, "CNC");
-  assert.equal(projectManufacturingProfile("外壳", "fdm-petg").conflictingLabel, null);
-  assert.notEqual(projectManufacturingProfile("不要用 CNC 加工，采用 FDM", null).id, "cnc");
-  assert.equal(projectManufacturingProfile("CNC 加工，钻孔 Ø6 mm", null).profile.min_end_mill_diameter_mm, undefined);
+  const cnc = projectManufacturingProfile("cnc");
+  assert.equal(cnc?.process, "cnc");
+  assert.equal(cnc?.min_end_mill_diameter_mm, undefined);
+  assert.deepEqual(cnc?.build_volume_mm, []);
+  assert.equal(projectManufacturingProfile("fdm-petg")?.min_end_mill_diameter_mm, undefined);
 });

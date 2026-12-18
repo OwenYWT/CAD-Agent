@@ -1,18 +1,10 @@
-import type { RequirementBasis, RequirementIntakePreview } from '../types/requirements';
+import type { RequirementBasis } from '../types/requirements';
 
-/** Preserve source context. This is intake assistance, not engineering validation. */
-export function initialRequirementBasis(objective: string, preview?: RequirementIntakePreview): RequirementBasis {
-  const affirmative = objective.replace(/(?:不包含|不创建|不添加|不需要|无需|不要|禁止|\bwithout\b|\bno\b)(?:(?!但|不过|然而|\bbut\b)[^，,。；;\n])*/gi, '');
-  const physical = /适配|配合|装配|手机壳|保护壳|卡扣|夹具|夹在|套在|轴承|螺纹|phone\s*case|fit\s*(?:to|for)|mating/i.test(affirmative);
-  // Numerical meaning and completeness come from the server's source binder.
-  // No second grammar here may erase Chinese units or implicit shape rules.
-  const dimensions = preview?.dimensions ?? '';
-  const complete = preview?.complete ?? false;
+/** Text is evidence for the planner. Only the user can fill in a structured basis. */
+export function initialRequirementBasis(objective: string): RequirementBasis {
   return {schema_version:'requirement-basis.v1', target:objective, purpose:'',
-    design_scope:physical ? 'physical_fit' : 'geometry',
-    source_kind: !physical && complete ? 'user_specification' : 'none',
-    source_reference: !physical && complete ? '用户需求中指定的设计尺寸' : '',
-    dimensions, fit_notes:'', concept_acknowledged:false};
+    design_scope:'geometry', source_kind:'none', source_reference:'',
+    dimensions:'', fit_notes:'', concept_acknowledged:false};
 }
 
 export function requirementNotice(basis?: RequirementBasis | null): string {

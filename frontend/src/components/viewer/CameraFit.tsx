@@ -1,3 +1,4 @@
+import { fitProjection, productDirection, productFov } from "./framing";
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useThree } from '@react-three/fiber';
 import { Box3, OrthographicCamera, PerspectiveCamera, Vector3 } from 'three';
@@ -28,22 +29,21 @@ export default function CameraFit({bounds, request = 0}: {bounds:Box3 | null; re
     if (!(camera instanceof PerspectiveCamera) && !(camera instanceof OrthographicCamera)) return;
     const center = bounds.getCenter(new Vector3());
     const diameter = Math.max(bounds.getSize(new Vector3()).length(), 1);
-    let distance = diameter * 2;
-    if (camera instanceof PerspectiveCamera) {
-      camera.aspect = size.width / size.height;
-      const vertical = camera.fov * Math.PI / 180;
-      const horizontal = 2 * Math.atan(Math.tan(vertical / 2) * camera.aspect);
-      distance = diameter / (2 * Math.sin(Math.min(vertical, horizontal) / 2)) * 1.15;
-    } else {
-      const aspect = size.width / size.height;
-      const halfHeight = diameter * .575 / Math.min(aspect, 1);
-      camera.top = halfHeight; camera.bottom = -halfHeight;
-      camera.left = -halfHeight * aspect; camera.right = halfHeight * aspect;
+    const target = controls && 'target' in controls ? (controls as OrbitControls).target : center;
+    const direction = fitted.current === null
+      ? new Vector3(...productDirection).normalize()
+      : camera.position.clone().sub(target).normalize();
+    if (fitted.current === null) camera.up.set(0,0,1);
+    const aspect = size.width / size.height;
+    const fit = fitProjection(bounds, direction, camera.up, aspect,
+      camera instanceof PerspectiveCamera ? camera.getEffectiveFOV() : productFov);
+    const distance = camera instanceof PerspectiveCamera ? fit.distance : diameter * 2;
+    if (camera instanceof PerspectiveCamera) camera.aspect = aspect;
+    else {
+      camera.top = fit.halfHeight; camera.bottom = -fit.halfHeight;
+      camera.left = -fit.halfHeight * aspect; camera.right = fit.halfHeight * aspect;
       camera.zoom = 1;
     }
-    const target = controls && 'target' in controls ? (controls as OrbitControls).target : center;
-    const direction = fitted.current === null ? new Vector3(1,-1,1).normalize() : camera.position.clone().sub(target).normalize();
-    if (fitted.current === null) camera.up.set(0,0,1);
     camera.position.copy(center).add(direction.multiplyScalar(distance));
     camera.near = Math.max(distance / 10000, .001); camera.far = distance * 100;
     camera.lookAt(center); camera.updateProjectionMatrix();

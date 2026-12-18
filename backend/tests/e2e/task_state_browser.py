@@ -152,7 +152,7 @@ def geometry_intake(page, client):
     page.get_by_role('textbox',name='工程需求',exact=True).fill(objective)
     page.get_by_role('button',name='补充设计依据',exact=True).click()
     intake=page.get_by_role('region',name='执行前需求确认',exact=True)
-    expect(intake.get_by_role('textbox',name='关键尺寸依据',exact=True)).to_have_value('100×60×3 mm')
+    expect(intake.get_by_role('textbox',name='关键尺寸依据',exact=True)).to_have_value('')
     assert '适配未验证' not in intake.inner_text()
     intake.get_by_role('textbox',name='关键尺寸依据',exact=True).fill('100×60×4 mm')
     intake.get_by_text('核对或修改建模目标',exact=True).click()
@@ -204,9 +204,13 @@ def candidate(page, client):
     page.reload()
     page.get_by_role('button',name=title,exact=False).first.click()
     consistent(page,'candidate')
+    expect(card(page).locator('.ww-progress-line')).to_have_count(1)
+    expect(card(page).locator('.ww-saved-mark')).to_have_count(0)
+    expect(card(page).locator('.ww-run-record')).not_to_have_attribute('open','')
     scene = page.get_by_test_id('document-scene')
     expect(scene).to_have_attribute('data-revision', __import__('re').compile(r'.+'),timeout=90000)
     page.get_by_role('button',name='展开模型',exact=True).click()
+    page.get_by_role('button',name='进入工程编辑',exact=True).click()
     page.get_by_role('button',name='属性',exact=True).click()
     tree = page.locator('[data-testid=cloud-document-panel]:visible')
     tree.get_by_role('treeitem',name='Pad',exact=True).click()
@@ -219,8 +223,10 @@ def candidate(page, client):
     assert saved['state_version']==1
     page.reload()
     consistent(page,'saved')
+    expect(card(page).locator('.ww-saved-mark')).to_have_count(1)
     expect(scene).to_have_attribute('data-revision',saved['head_revision_id'],timeout=90000)
     page.get_by_role('button',name='展开模型',exact=True).click()
+    page.get_by_role('button',name='进入工程编辑',exact=True).click()
     page.get_by_role('button',name='属性',exact=True).click()
     tree = page.locator('[data-testid=cloud-document-panel]:visible')
     tree.get_by_role('treeitem',name='Hole',exact=True).click()
@@ -283,6 +289,18 @@ def candidate(page, client):
         expect(page.get_by_test_id('drawer-task-state')).to_have_attribute('data-task-phase','running',timeout=30000)
         result=terminal(client,page,workflow)
     assert result['status']=='succeeded',result.get('error_message')
+    if faults:
+        from native_view_identity_browser import check_inline_versions
+        inline = page.context.new_page()
+        try:
+            inline.goto(WEB)
+            inline.get_by_role('button',name=title,exact=False).first.click()
+            consistent(inline,'candidate')
+            exports = check_inline_versions(inline, client, fixture['document_id'],
+                saved['head_revision_id'], result['change_set']['candidate_revision_id'])
+            (OUT/'inline-versions.json').write_text(json.dumps(exports, indent=2))
+        finally:
+            inline.close()
     tree.get_by_role('button',name='查看变更 / 应用修改',exact=True).click()
     dialog=page.get_by_role('dialog',name='变更审查',exact=True)
     dialog.get_by_role('textbox',name='审查意见',exact=True).fill('核验本次孔径参数及几何检查，不代表实物适配。')

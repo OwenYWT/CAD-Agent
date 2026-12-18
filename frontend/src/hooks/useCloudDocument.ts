@@ -32,7 +32,10 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
   const refresh = useCallback(async () => {
     if (!documentId) return null;
     let doc: CloudDocument;
-    try { doc = await getCloudDocument(documentId); }
+    try {
+      doc = await getCloudDocument(documentId);
+      if (doc?.document_id !== documentId || !Number.isSafeInteger(doc.event_sequence)) throw new Error("文档身份不匹配");
+    }
     catch (reason) {
       if (current.current?.document_id === documentId) { setError(reason instanceof Error ? reason.message : '文档同步失败'); setSync({ documentId, status: 'failed' }); }
       throw reason;
@@ -50,6 +53,7 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
     let closed = false;
     let socket: WebSocket | null = null;
     let timer: ReturnType<typeof setTimeout>;
+    let firstSnapshot: ReturnType<typeof setTimeout>;
     const clientId = crypto.randomUUID();
     const heartbeat = () => {
       if (!closed && socket?.readyState === WebSocket.OPEN) {
@@ -61,6 +65,7 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
     const open = () => {
       if (closed) return;
       if (!navigator.onLine) {
+        setError("网络已断开，等待重新连接");
         setConnected(false); setSync({ documentId, status: 'disconnected' }); return;
       }
       const base = new URL(import.meta.env.VITE_API_BASE || window.location.origin);
@@ -71,13 +76,25 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
       const auth = webSocketAuthProtocol(getAuthToken() || import.meta.env.VITE_API_TOKEN);
       const stream = new WebSocket(base.toString(), auth ? [auth] : undefined);
       socket = stream;
+      clearTimeout(firstSnapshot);
+      firstSnapshot = setTimeout(() => {
+        if (closed || socket !== stream) return;
+        setConnected(false);
+        setError("文档读取超时，正在重连");
+        setSync({ documentId, status: 'disconnected' });
+        stream.close();
+      }, 20000);
       stream.onmessage = (message) => {
         if (closed || socket !== stream) return;
         try {
           const event = JSON.parse(message.data) as { type: string; data: unknown };
           if (event.type === "document_snapshot") {
             const doc = event.data as CloudDocument;
-            if (doc.document_id !== documentId) throw new Error("文档身份不匹配");
+            clearTimeout(firstSnapshot);
+            if (doc?.document_id !== documentId || !Number.isSafeInteger(doc.event_sequence)) throw new Error("文档身份不匹配");
+            if (current.current?.document_id === documentId && current.current.event_sequence > doc.event_sequence) {
+              throw new Error("文档版本滞后，正在重连");
+            }
             current.current = doc;
             observeDocument(doc);
             setSnapshot(doc); setError(null); setConnected(true); setSync({ documentId, status: 'synced' });
@@ -98,6 +115,7 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
       stream.onerror = () => { if (!closed && socket === stream) { setError("文档连接失败，正在重连"); setSync({ documentId, status: 'disconnected' }); } };
       stream.onclose = (event) => {
         if (closed || socket !== stream) return;
+        clearTimeout(firstSnapshot);
         setConnected(false);
         setSync(previous => ({ documentId, status: previous.documentId === documentId && previous.status === 'failed' ? 'failed' : 'disconnected' }));
         if (event.code === 4003) {
@@ -108,7 +126,8 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
       };
     };
     const offline = () => {
-      clearTimeout(timer); socket?.close();
+      clearTimeout(timer); clearTimeout(firstSnapshot); socket?.close();
+      setError("网络已断开，等待重新连接");
       setConnected(false); setSync({ documentId, status: 'disconnected' });
     };
     const online = () => {
@@ -127,7 +146,7 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
     open();
     const interval = setInterval(heartbeat, 15000);
     return () => {
-      closed = true; stopRefreshListener(); clearTimeout(timer); clearInterval(interval); socket?.close(); forgetDocument(documentId);
+      closed = true; stopRefreshListener(); clearTimeout(timer); clearTimeout(firstSnapshot); clearInterval(interval); socket?.close(); forgetDocument(documentId);
       window.removeEventListener('offline', offline); window.removeEventListener('online', online);
     };
   }, [documentId]);

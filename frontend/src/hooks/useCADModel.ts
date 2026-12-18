@@ -2,11 +2,11 @@ import { useEffect, useState } from "react";
 import type { BufferGeometry, Box3 } from "three";
 import { Box3 as ThreeBox3, Vector3 } from "three";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
-import { authFetch } from "../auth";
-
-const API_BASE = import.meta.env.VITE_API_BASE || "";
+import { fetchArtifact } from "../services/clients/downloads";
 
 export function useCADModel(stlUrl: string) {
+  const [loadedUrl,setLoadedUrl] = useState<string | null>(null);
+  const [attempt,reload] = useState(0);
   const [geometry, setGeometry] = useState<BufferGeometry | null>(null);
   const [boundingBox, setBoundingBox] = useState<Box3 | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -18,11 +18,10 @@ export function useCADModel(stlUrl: string) {
     let active = true;
     const controller = new AbortController();
     const loader = new STLLoader();
-    const target = /^https?:\/\//.test(stlUrl) ? stlUrl : `${API_BASE}${stlUrl}`;
 
     const load = () => {
       setIsLoading(true); setError(null);
-      return authFetch(target, { signal: controller.signal })
+      return fetchArtifact(stlUrl, AbortSignal.any([controller.signal,AbortSignal.timeout(45000)]))
       .then((response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return response.arrayBuffer();
@@ -35,11 +34,16 @@ export function useCADModel(stlUrl: string) {
         }
         nextGeometry.computeBoundingBox();
         const box = nextGeometry.boundingBox as ThreeBox3;
+        if (box.isEmpty() || ![...box.min.toArray(),...box.max.toArray()].every(Number.isFinite)) {
+          nextGeometry.dispose();
+          throw new Error("模型没有有效几何");
+        }
         const center = new Vector3();
         box.getCenter(center);
         nextGeometry.translate(-center.x, -center.y, -center.z);
         nextGeometry.computeBoundingBox();
         setCenterOffset([-center.x, -center.y, -center.z]);
+        setLoadedUrl(stlUrl);
         setGeometry(nextGeometry);
         setBoundingBox(nextGeometry.boundingBox);
         setIsLoading(false);
@@ -56,7 +60,7 @@ export function useCADModel(stlUrl: string) {
       active = false;
       controller.abort();
     };
-  }, [stlUrl]);
+  }, [stlUrl,attempt]);
 
-  return { geometry, boundingBox, isLoading, error, centerOffset };
+  return { loadedUrl, retry:()=>reload(n=>n+1), geometry, boundingBox, isLoading, error, centerOffset };
 }

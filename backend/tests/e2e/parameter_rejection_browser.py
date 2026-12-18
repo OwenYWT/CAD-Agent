@@ -23,6 +23,7 @@ with httpx.Client(base_url=API,timeout=60) as client,sync_playwright() as pw:
  try:
   login(p);p.get_by_role('button',name=fixture['title'],exact=False).first.click()
   p.get_by_role('button',name='展开模型',exact=True).click()
+  p.get_by_role('button',name='进入工程编辑',exact=True).click()
   p.get_by_role('button',name='属性',exact=True).click();tree=p.locator('[data-testid=cloud-document-panel]:visible')
   tree.get_by_role('treeitem',name='Hole',exact=True).click();field=tree.get_by_role('spinbutton',name='Hole.Diameter',exact=True)
   workflows=[]

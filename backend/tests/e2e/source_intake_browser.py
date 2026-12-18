@@ -44,6 +44,7 @@ async def main():
             await expect(page.get_by_role('textbox', name='工程需求', exact=True)).to_have_value(OBJECTIVE)
             await page.get_by_role('button', name='补充设计依据', exact=True).click()
             intake = page.get_by_role('region', name='执行前需求确认', exact=True)
+            await intake.get_by_role('combobox', name='建模范围').select_option('physical_fit')
             await expect(intake.get_by_role('button', name='按概念外形继续', exact=True)).to_be_disabled()
             await intake.get_by_role('checkbox', name='确认仅生成概念外形', exact=True).check()
             await intake.get_by_role('button', name='按概念外形继续', exact=True).click()

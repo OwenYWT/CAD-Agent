@@ -1,4 +1,4 @@
-import { getDurableTaskSnapshot } from "../services/clients/tasks";
+import { cancelDurableTask, getDurableTaskSnapshot } from "../services/clients/tasks";
 import { EngineeringApiError } from "../services/clients/http";
 import { dispatchSessionMessage } from "../controllers/sessionMessages";
 import type { RequirementBasis } from "../types/requirements";
@@ -54,11 +54,13 @@ export function operationIntentForPanel(
 }
 
 function hasPendingChangeSet(panel: PanelState | undefined): boolean {
+  if (panel?.durable?.changeSetId && panel.durable.changeSetStatus === "pending_review") return true;
   return durableResultNeedsCommit(
     panel?.result,
     panel?.durable?.currentRevisionId,
     panel?.result?.change_set_id === panel?.durable?.changeSetId
       ? panel?.durable?.changeSetStatus : null,
+    panel?.durable?.workflowRunId,
   );
 }
 
@@ -107,6 +109,15 @@ export function useWebSocket() {
     state.panels.find((panel) => panel.id === state.activePanelId)
       ?.durable?.workflowRunId || null
   ));
+  const [refresh, setRefresh] = useState(0);
+  const [issue, setIssue] = useState<{id:string; message:string} | null>(null);
+  const [cancel, setCancel] = useState<{id:string; error?:string} | null>(null);
+  const taskStatus = useSessionStore(state => state.panels.find(p => p.id === activePanelId)?.durable?.taskStatus);
+  const cancellable = !!durableWorkflowRunId && ["running","pending","planning","waiting_confirmation"].includes(taskStatus || "");
+  const reconnect = useCallback(() => {
+    reconnectAttemptRef.current = 0;
+    setRefresh(n => n + 1);
+  }, []);
   const [connectionState, setConnectionState] = useState<ConnectionState>("connecting");
 
   useEffect(() => {
@@ -133,7 +144,7 @@ export function useWebSocket() {
         for (const panel of state.panels) {
           const pending = pendingSubmission(state.ownerId, sessionId, panel.id);
           if (pending) ws.send(JSON.stringify({type:"recover_submission",panel_id:panel.id,idempotency_key:pending.idempotency_key}));
-          if (panel.isGenerating) {
+          if (panel.isGenerating && !pending) {
             ws.send(JSON.stringify({
               type: "restore_task",
               panel_id: panel.id,
@@ -159,6 +170,12 @@ export function useWebSocket() {
       ws.onclose = (event) => {
         if (disposed || wsRef.current !== ws) return;
         wsRef.current = null;
+        const state = useSessionStore.getState();
+        for (const panel of state.panels) {
+          if (panel.submissionPending && pendingSubmission(state.ownerId,sessionId,panel.id)) {
+            setError("连接中断，任务是否受理尚未确认。请查询原请求状态。",panel.id);
+          }
+        }
 
         if (event.code === 1000) {
           setConnectionState("disconnected");
@@ -173,7 +190,6 @@ export function useWebSocket() {
           reconnectTimerRef.current = setTimeout(openSocket, delay);
         } else {
           setConnectionState("disconnected");
-          setError("\u8fde\u63a5\u5df2\u65ad\u5f00\uff0c\u8bf7\u5237\u65b0\u9875\u9762\u540e\u91cd\u8bd5");
         }
       };
     };
@@ -209,10 +225,17 @@ export function useWebSocket() {
       wsRef.current = null;
       ws?.close(1000);
     };
-  }, [sessionId, setRunCreated, setDurableWorkflowStarted, setStep, setAgentStep, addArtifactUpdate, setResult, setError]);
+  }, [refresh, sessionId, setRunCreated, setDurableWorkflowStarted, setStep, setAgentStep, addArtifactUpdate, setResult, setError]);
 
   useEffect(() => {
     if (!durableWorkflowRunId) return;
+    const report = (message:string) => setIssue({id:durableWorkflowRunId,message});
+    const currentPanel = () => {
+      const state = useSessionStore.getState();
+      const panel = state.panels.find(p => p.id === activePanelId);
+      return state.activePanelId === activePanelId && !panel?.submissionPending &&
+        panel?.durable?.workflowRunId === durableWorkflowRunId ? panel : null;
+    };
     let disposed = false;
     let reconnectAttempts = 0;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -237,17 +260,39 @@ export function useWebSocket() {
       );
       durableWsRef.current = socket;
 
-      socket.onopen = () => {
-        if (disposed || durableWsRef.current !== socket) return;
-        reconnectAttempts = 0;
-      };
+      // The watermark describes replay only. It must never advance the event cursor.
+      let replayThrough: number | undefined;
+      let complete = false;
+      const firstSnapshotTimer = window.setTimeout(() => {
+        if (!disposed && durableWsRef.current === socket && replayThrough === undefined) {
+          report("等待任务快照超时，正在重新连接");
+          socket.close(4000);
+        }
+      },15000);
       socket.onmessage = (raw) => {
-        if (disposed || durableWsRef.current !== socket) return;
+        if (disposed || durableWsRef.current !== socket || !currentPanel()) return;
         try {
           const message: DurableWSMessage = JSON.parse(raw.data);
           if (message.type === "task_snapshot") {
             if (message.data.id !== durableWorkflowRunId) return;
-            applyDurableSnapshot(message.data, activePanelId);
+            if (!Number.isSafeInteger(message.data.last_event_sequence) || !message.data.status ||
+                !message.data.request_payload || typeof message.data.kind !== "string") {
+              socket.close(4000);
+              return;
+            }
+            clearTimeout(firstSnapshotTimer);
+            const first = replayThrough === undefined;
+            replayThrough ??= message.data.last_event_sequence;
+            if (message.data.last_event_sequence < (currentPanel()?.durable?.snapshot?.last_event_sequence ?? 0)) {
+              report("任务状态尚未同步，请重新连接");
+            } else {
+              reconnectAttempts = 0;
+              setIssue(null);
+              if (first || ["succeeded","failed","timed_out","cancelled"].includes(message.data.status)) {
+                setCancel(value=>value?.id===durableWorkflowRunId && (value.error || !first) ? null : value);
+              }
+            }
+            applyDurableSnapshot(message.data, activePanelId,first);
             return;
           }
           if (message.type === "task_event") {
@@ -257,11 +302,16 @@ export function useWebSocket() {
             )?.durable?.lastEventSequence || 0;
             if (!shouldApplyDurableEvent(current, message.data)) return;
             applyDurableEvent(message.data, activePanelId);
-            setStep(durableEventStep(message.data), activePanelId);
+            setStep(durableEventStep(message.data, replayThrough ?? Infinity), activePanelId);
             return;
           }
           if (message.type === "task_stream_complete") {
             if (message.data.workflow_run_id !== durableWorkflowRunId) return;
+            const latest = currentPanel()?.durable?.snapshot;
+            complete = !!latest && latest.status === message.data.status &&
+              latest.last_event_sequence === message.data.last_event_sequence &&
+              ["succeeded","failed","cancelled","timed_out"].includes(latest.status);
+            if (!complete) return;
             setDurableTaskStatus(
               message.data.status,
               message.data.last_event_sequence,
@@ -277,32 +327,40 @@ export function useWebSocket() {
             );
           }
         } catch {
-          setError("持久任务事件解析失败", activePanelId);
+          report("任务数据异常，正在重新同步");
+          socket.close(4000);
         }
       };
       socket.onclose = async (event) => {
+        clearTimeout(firstSnapshotTimer);
         if (disposed || durableWsRef.current !== socket) return;
         durableWsRef.current = null;
-        if (event.code === 1000) return;
+        if (complete) return;
+        report("连接中断，正在同步任务状态");
         if (event.code === 4003) {
-          setError("当前登录或工作区无权订阅此任务", activePanelId);
+          report("无法访问任务，请检查登录和工作区权限");
           return;
         }
         // Browsers hide a rejected handshake behind code 1006. The snapshot
         // endpoint distinguishes permission loss from a network interruption.
         if (event.code === 1006) {
-          try { await getDurableTaskSnapshot(durableWorkflowRunId); }
+          try {
+            const snapshot = await getDurableTaskSnapshot(durableWorkflowRunId, AbortSignal.timeout(12000));
+            if (!disposed && !durableWsRef.current && currentPanel() && snapshot.id === durableWorkflowRunId) {
+              applyDurableSnapshot(snapshot,activePanelId);
+            }
+          }
           catch (error) {
             if (disposed || durableWsRef.current) return;
             if (error instanceof EngineeringApiError && [401, 403, 404].includes(error.httpStatus ?? 0)) {
-              setError("当前登录或工作区无权订阅此任务", activePanelId);
+              report("无法访问任务，请检查登录和工作区权限");
               return;
             }
           }
           if (disposed || durableWsRef.current) return;
         }
         if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-          setError("持久任务事件连接已断开，请刷新后重试", activePanelId);
+          report("任务状态同步中断，请重新连接");
           return;
         }
         const delay = BASE_RECONNECT_DELAY_MS * 2 ** reconnectAttempts;
@@ -336,20 +394,28 @@ export function useWebSocket() {
     durableWorkflowRunId,
     resetDurableEventCursor,
     setDurableTaskStatus,
-    setError,
+    refresh,
     setStep,
   ]);
 
   const sendSubmission = useCallback((request: Record<string, unknown> & {panel_id:string;idempotency_key:string}) => {
     const ws = wsRef.current;
     if (ws?.readyState !== WebSocket.OPEN) return false;
-    const state = useSessionStore.getState();
-    if (!rememberSubmission(state.ownerId,state.sessionId,request.panel_id,request)) {
+    const {ownerId,sessionId:sourceSession} = useSessionStore.getState();
+    if (!rememberSubmission(ownerId,sourceSession,request.panel_id,request)) {
       setError("原请求尚待确认，或浏览器无法保存恢复信息。请先查询原请求状态。",request.panel_id);
       return false;
     }
     try { ws.send(JSON.stringify(request)); }
-    catch { setError("发送结果尚未确认，原始请求已保留，请查询原请求状态。",request.panel_id); }
+    catch { setError("发送结果尚未确认，原始请求已保留，请查询原请求状态。",request.panel_id); return false; }
+    window.setTimeout(()=>{
+      const current = useSessionStore.getState();
+      if (ownerId !== current.ownerId || sourceSession !== current.sessionId) return;
+      const pending = pendingSubmission(current.ownerId,current.sessionId,request.panel_id);
+      if (pending?.idempotency_key === request.idempotency_key && current.panels.some(p=>p.id===request.panel_id && p.submissionPending)) {
+        setError("等待受理超时，原始请求已保留。请查询原请求状态。",request.panel_id);
+      }
+    },20000);
     return true;
   },[setError]);
 
@@ -358,9 +424,10 @@ export function useWebSocket() {
     const pending = pendingSubmission(state.ownerId,state.sessionId,state.activePanelId);
     const ws = wsRef.current;
     if (!pending || ws?.readyState !== WebSocket.OPEN) return false;
-    ws.send(JSON.stringify({type:"recover_submission",panel_id:state.activePanelId,idempotency_key:pending.idempotency_key}));
+    try { ws.send(JSON.stringify({type:"recover_submission",panel_id:state.activePanelId,idempotency_key:pending.idempotency_key})); }
+    catch { reconnect(); return false; }
     return true;
-  },[]);
+  },[reconnect]);
 
   const sendMessage = useCallback((
     text: string,
@@ -452,19 +519,23 @@ export function useWebSocket() {
     });
   }, [sendSubmission]);
 
-  const cancelGeneration = useCallback(() => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      const panelId = useSessionStore.getState().activePanelId;
-      const workflowRunId = useSessionStore.getState().panels.find(
-        (panel) => panel.id === panelId,
-      )?.durable?.workflowRunId;
-      wsRef.current.send(JSON.stringify({
-        type: "cancel",
-        panel_id: panelId,
-        workflow_run_id: workflowRunId,
-      }));
+  useEffect(() => {
+    if (!cancellable || !cancel || cancel.id !== durableWorkflowRunId) return;
+    if (cancel.error) return;
+    const timer = setTimeout(() => setCancel({id:cancel.id,error:"取消结果尚未确认，请刷新状态后重试"}), 20000);
+    return () => clearTimeout(timer);
+  }, [cancellable, durableWorkflowRunId, cancel]);
+
+  const cancelGeneration = useCallback(async () => {
+    if (!cancellable || !durableWorkflowRunId || (cancel?.id === durableWorkflowRunId && !cancel.error)) return;
+    const request = {id:durableWorkflowRunId};
+    setCancel(request);
+    try {
+      await cancelDurableTask(request.id);
+    } catch {
+      setCancel(current => current === request ? {...request,error:"未确认取消请求，请刷新任务状态后重试"} : current);
     }
-  }, []);
+  }, [cancel, cancellable, durableWorkflowRunId]);
 
   const modifyPart = useCallback((partName: string, instruction: string, partId?: string | null,
     viewedResult?: Pick<GenerationResult, "revision_id" | "code" | "assembly_parts"> | null) => {
@@ -532,7 +603,10 @@ export function useWebSocket() {
   }, []);
 
   return {
-    connectionState,
+    connectionState, reconnect,
+    cancelPending: !!cancel && cancel.id === durableWorkflowRunId && !cancel.error && cancellable,
+    streamNotice: (issue?.id === durableWorkflowRunId && issue?.message) ||
+      (cancel?.id === durableWorkflowRunId && cancellable && cancel?.error) || "",
     pendingRequest: pendingSubmission(useSessionStore.getState().ownerId,sessionId,activePanelId),
     retryPendingSubmission,
     sendMessage,
