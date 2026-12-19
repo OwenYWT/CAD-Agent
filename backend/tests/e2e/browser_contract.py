@@ -14,14 +14,30 @@ from runtime_fixture import run_native_seed
 
 private = json.loads(Path(os.environ['CAD_NATIVE_E2E_PRIVATE']).read_text())
 out = Path(os.environ['CAD_BROWSER_CONTRACT_REPORT']); out.mkdir(parents=True, exist_ok=False)
-session, panel = str(uuid4()), str(uuid4())
-title = 'Browser contract ' + session[:8]
-result = run_native_seed(SEED, [private['owner']['user']['id'], session, panel, title])
-(out/'seed.log').write_text(result.stdout + result.stderr)
-assert result.returncode == 0, 'native fixture failed'
-fixture = json.loads(next(line.split('=', 1)[1] for line in result.stdout.splitlines() if line.startswith('FIRST_CANDIDATE=')))
+
+
+def seed_candidate(label, log_name):
+    session, panel = str(uuid4()), str(uuid4())
+    title = label + ' ' + session[:8]
+    result = run_native_seed(SEED, [private['owner']['user']['id'], session, panel, title])
+    (out/log_name).write_text(result.stdout + result.stderr)
+    assert result.returncode == 0, f'native fixture failed, see {log_name}'
+    data = next(line.split('=', 1)[1] for line in result.stdout.splitlines() if line.startswith('FIRST_CANDIDATE='))
+    return title, json.loads(data)
+
+
 errors = []
 with httpx.Client(base_url=os.environ['CAD_NATIVE_E2E_URL'], headers={'Authorization': 'Bearer ' + private['owner']['token']}) as api:
+    # The packaged permission and engineering checks need the browser's saved
+    # document intact. Exercise remote rollback on a different native document.
+    rollback_title, rollback = seed_candidate('Rollback contract', 'rollback-seed.log')
+    rollback_path = '/api/change-sets/' + rollback['change_set_id']
+    api.post(rollback_path + '/accept', json={'note': '独立回滚验证'}).raise_for_status()
+    api.post(rollback_path + '/commit').raise_for_status()
+    rollback_revision = api.get('/api/documents/' + rollback['document_id']).raise_for_status().json()['head_revision_id']
+    assert rollback_revision != rollback['base_revision_id']
+    title, fixture = seed_candidate('Browser contract', 'seed.log')
+    assert rollback['document_id'] != fixture['document_id']
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True, args=['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'])
         context = browser.new_context(viewport={'width':1440,'height':1000})
@@ -136,11 +152,19 @@ with httpx.Client(base_url=os.environ['CAD_NATIVE_E2E_URL'], headers={'Authoriza
             assert not errors, errors
             page.screenshot(path=str(out/'saved-mobile.png'), animations='disabled')
             expect(card.locator('.ww-saved-mark')).to_have_count(1)
-            api.post(change_path+'/rollback', json={'note':'跨客户端回滚验证'}).raise_for_status()
+            page.set_viewport_size({'width':1440,'height':1000})
+            page.get_by_role('button', name=rollback_title, exact=False).first.click()
+            expect(card).to_have_attribute('data-task-id', rollback['workflow_id'], timeout=30000)
+            expect(card.locator('.ww-saved-mark')).to_have_count(1)
+            expect(scene).to_have_attribute('data-revision', rollback_revision, timeout=90000)
+            page.set_viewport_size({'width':390,'height':844})
+            api.post(rollback_path+'/rollback', json={'note':'跨客户端回滚验证'}).raise_for_status()
             expect(card).to_contain_text('版本已回滚', timeout=15000)
             expect(card.locator('.ww-saved-mark')).to_have_count(0)
             expect(page.locator('.ww-inline-model-title')).to_have_count(0)
-            assert api.get(change_path).raise_for_status().json()['status']=='rolled_back'
+            assert api.get(rollback_path).raise_for_status().json()['status']=='rolled_back'
+            current = api.get('/api/documents/' + fixture['document_id']).raise_for_status().json()
+            assert current['head_revision_id'] == saved['head_revision_id'] and current['features']
             assert not errors,errors
             page.screenshot(path=str(out/'rolled-back-mobile.png'))
             (out/'report.json').write_text(json.dumps({'passed':True,'fixture':fixture,'saved_revision':saved['head_revision_id'],'real_kernel':True,'real_auth':True,'same_canvas':True,'review_draft_without_write':True,
