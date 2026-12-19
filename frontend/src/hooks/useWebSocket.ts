@@ -31,6 +31,8 @@ import type { SelectionContext } from "../types/document";
 import { pendingSubmission, rememberSubmission } from "../stores/pendingSubmissions";
 
 const MAX_RECONNECT_ATTEMPTS = 5;
+const SILENT_TASK_MS = 25000;
+const isTerminal = (status?: string | null) => ["succeeded","failed","cancelled","timed_out"].includes(status || "");
 const BASE_RECONNECT_DELAY_MS = 1000;
 const PENDING_CHANGE_SET_MESSAGE = "当前有待审阅候选，请先应用或拒绝此候选，再基于已保存版本修改。";
 
@@ -111,6 +113,7 @@ export function useWebSocket() {
   ));
   const [refresh, setRefresh] = useState(0);
   const [issue, setIssue] = useState<{id:string; message:string} | null>(null);
+  const cancelLock = useRef<string | null>(null);
   const [cancel, setCancel] = useState<{id:string; error?:string} | null>(null);
   const taskStatus = useSessionStore(state => state.panels.find(p => p.id === activePanelId)?.durable?.taskStatus);
   const cancellable = !!durableWorkflowRunId && ["running","pending","planning","waiting_confirmation"].includes(taskStatus || "");
@@ -237,6 +240,13 @@ export function useWebSocket() {
         panel?.durable?.workflowRunId === durableWorkflowRunId ? panel : null;
     };
     let disposed = false;
+    const validSnapshot = (snapshot: Awaited<ReturnType<typeof getDurableTaskSnapshot>>) => {
+      const active = currentPanel()?.durable;
+      return !!active && snapshot?.id === durableWorkflowRunId && Number.isSafeInteger(snapshot.last_event_sequence) &&
+        snapshot.last_event_sequence >= 0 && typeof snapshot.kind === "string" && !!snapshot.request_payload && !!snapshot.status &&
+        (!active.projectId || snapshot.project_id === active.projectId) &&
+        (!active.branchId || snapshot.request_payload.branch_id === active.branchId);
+    };
     let reconnectAttempts = 0;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -263,6 +273,52 @@ export function useWebSocket() {
       // The watermark describes replay only. It must never advance the event cursor.
       let replayThrough: number | undefined;
       let complete = false;
+      let silenceTimer: ReturnType<typeof setTimeout> | undefined;
+      let check: AbortController | undefined;
+
+      // The server sends changes only. A silent stream is a reason to read the
+      // same task, never evidence of a timeout or permission to resubmit.
+      const monitorSilence = () => {
+        clearTimeout(silenceTimer);
+        check?.abort();
+        if (complete || replayThrough === undefined || isTerminal(currentPanel()?.durable?.taskStatus)) return;
+        silenceTimer = setTimeout(async () => {
+          if (disposed || durableWsRef.current !== socket || !currentPanel()) return;
+          const probe = new AbortController();
+          check = probe;
+          try {
+            const snapshot = await getDurableTaskSnapshot(durableWorkflowRunId,
+              AbortSignal.any([probe.signal, AbortSignal.timeout(12000)]));
+            const active = currentPanel()?.durable;
+            if (disposed || probe.signal.aborted || durableWsRef.current !== socket || !active) return;
+            if (!validSnapshot(snapshot) || snapshot.last_event_sequence < active.lastEventSequence ||
+                snapshot.last_event_sequence < (active.snapshot?.last_event_sequence ?? 0)) {
+              report("任务状态尚未同步，请重新连接");
+              socket.close(4000);
+              return;
+            }
+            applyDurableSnapshot(snapshot,activePanelId);
+            const applied = currentPanel()?.durable;
+            if (applied?.snapshot?.status !== snapshot.status || applied.snapshot.last_event_sequence !== snapshot.last_event_sequence) {
+              socket.close(4000);
+              return;
+            }
+            setIssue(null);
+            const terminal = isTerminal(snapshot.status);
+            if (terminal) setCancel(null);
+            if (snapshot.last_event_sequence > applied.lastEventSequence) {
+              // Keep the real event cursor. Reconnect to fill the gap without animating replay.
+              socket.close(4000);
+            } else if (terminal) {
+              complete = true;
+              socket.close(1000);
+            } else monitorSilence();
+          } catch (error) {
+            if (disposed || probe.signal.aborted || durableWsRef.current !== socket || !currentPanel()) return;
+            socket.close(error instanceof EngineeringApiError && [401,403,404].includes(error.httpStatus ?? 0) ? 4003 : 4000);
+          }
+        }, SILENT_TASK_MS);
+      };
       const firstSnapshotTimer = window.setTimeout(() => {
         if (!disposed && durableWsRef.current === socket && replayThrough === undefined) {
           report("等待任务快照超时，正在重新连接");
@@ -275,8 +331,7 @@ export function useWebSocket() {
           const message: DurableWSMessage = JSON.parse(raw.data);
           if (message.type === "task_snapshot") {
             if (message.data.id !== durableWorkflowRunId) return;
-            if (!Number.isSafeInteger(message.data.last_event_sequence) || !message.data.status ||
-                !message.data.request_payload || typeof message.data.kind !== "string") {
+            if (!validSnapshot(message.data)) {
               socket.close(4000);
               return;
             }
@@ -293,6 +348,7 @@ export function useWebSocket() {
               }
             }
             applyDurableSnapshot(message.data, activePanelId,first);
+            monitorSilence();
             return;
           }
           if (message.type === "task_event") {
@@ -301,6 +357,7 @@ export function useWebSocket() {
               (candidate) => candidate.id === activePanelId,
             )?.durable?.lastEventSequence || 0;
             if (!shouldApplyDurableEvent(current, message.data)) return;
+            monitorSilence();
             applyDurableEvent(message.data, activePanelId);
             setStep(durableEventStep(message.data, replayThrough ?? Infinity), activePanelId);
             return;
@@ -333,6 +390,8 @@ export function useWebSocket() {
       };
       socket.onclose = async (event) => {
         clearTimeout(firstSnapshotTimer);
+        clearTimeout(silenceTimer);
+        check?.abort();
         if (disposed || durableWsRef.current !== socket) return;
         durableWsRef.current = null;
         if (complete) return;
@@ -346,8 +405,18 @@ export function useWebSocket() {
         if (event.code === 1006) {
           try {
             const snapshot = await getDurableTaskSnapshot(durableWorkflowRunId, AbortSignal.timeout(12000));
-            if (!disposed && !durableWsRef.current && currentPanel() && snapshot.id === durableWorkflowRunId) {
+            if (!disposed && !durableWsRef.current && validSnapshot(snapshot) &&
+                snapshot.last_event_sequence >= (currentPanel()?.durable?.lastEventSequence ?? 0)) {
               applyDurableSnapshot(snapshot,activePanelId);
+              const applied = currentPanel()?.durable;
+              if (isTerminal(snapshot.status) && applied?.taskStatus === snapshot.status &&
+                  applied.snapshot?.last_event_sequence === snapshot.last_event_sequence) {
+                setCancel(null);
+                if (applied.lastEventSequence >= snapshot.last_event_sequence) {
+                  setIssue(null);
+                  return;
+                }
+              }
             }
           }
           catch (error) {
@@ -520,14 +589,21 @@ export function useWebSocket() {
   }, [sendSubmission]);
 
   useEffect(() => {
-    if (!cancellable || !cancel || cancel.id !== durableWorkflowRunId) return;
-    if (cancel.error) return;
+    if (!cancellable || !cancel || cancel.id !== durableWorkflowRunId || cancel.error) {
+      cancelLock.current = null;
+      return;
+    }
     const timer = setTimeout(() => setCancel({id:cancel.id,error:"取消结果尚未确认，请刷新状态后重试"}), 20000);
     return () => clearTimeout(timer);
   }, [cancellable, durableWorkflowRunId, cancel]);
 
   const cancelGeneration = useCallback(async () => {
-    if (!cancellable || !durableWorkflowRunId || (cancel?.id === durableWorkflowRunId && !cancel.error)) return;
+    const active = useSessionStore.getState().getActivePanel();
+    if (!cancellable || !durableWorkflowRunId || active.submissionPending ||
+        active.durable?.workflowRunId !== durableWorkflowRunId ||
+        !["running","pending","planning","waiting_confirmation"].includes(active.durable.taskStatus || "") ||
+        cancelLock.current === durableWorkflowRunId || (cancel?.id === durableWorkflowRunId && !cancel.error)) return;
+    cancelLock.current = durableWorkflowRunId;
     const request = {id:durableWorkflowRunId};
     setCancel(request);
     try {

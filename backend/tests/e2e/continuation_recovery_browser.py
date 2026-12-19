@@ -64,12 +64,12 @@ def main():
             time.sleep(1);original=read('/api/tasks/'+fixture['task']+'/snapshot')
         assert original['status']=='failed',original['status']
         assert 'valid plan' in original['error_message'],original['error_message']
-        denied=client.post('/api/tasks/'+fixture['task']+'/retry',json={'idempotency_key':str(uuid4())})
-        assert denied.status_code==422 and '缺少建模目标' in denied.text,(denied.status_code,denied.text)
         browser=pw.chromium.launch(headless=True,args=['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'])
         context=browser.new_context(viewport={'width':1440,'height':1000});context.tracing.start(screenshots=True,snapshots=True)
         page=context.new_page();page.on('pageerror',lambda e:errors.append(str(e)))
         try:
+            retries=[]
+            page.on('request',lambda r:retries.append(r.url) if r.method=='POST' and r.url.endswith('/retry') else None)
             page.goto(web);page.locator('input[type="text"]').fill(private['owner']['phone']);page.locator('input[type="password"]').fill(private['owner']['password']);page.locator('button[type="submit"]').click()
             page.get_by_role('button',name=fixture['title'],exact=False).first.click()
             card=page.locator('[data-testid="authoritative-task"]:visible')
@@ -86,6 +86,7 @@ def main():
             before=read('/api/documents/'+fixture['document'])
             assert before.get('active_workflow_run_id') in (None,fixture['task'])
             page.screenshot(path=str(out/'restored-requirement.png'))
+            intake.get_by_role('combobox',name='建模范围').select_option('physical_fit')
             intake.get_by_role('checkbox',name='确认仅生成概念外形',exact=True).check()
             intake.get_by_role('button',name='按概念外形继续',exact=True).click()
             expect(card).to_have_attribute('data-task-phase','running',timeout=30000)
@@ -96,6 +97,7 @@ def main():
                 page.wait_for_timeout(200);task=card.get_attribute('data-task-id')
             assert task
             restored=read('/api/tasks/'+task+'/snapshot')
+            assert not retries, 'Selecting a historical objective must not repeat the failed task'
             assert restored['request_payload']['objective']==objective
             assert restored['request_payload']['operation_context']['requirement_basis']['target']==objective
             assert read('/api/tasks/'+fixture['task']+'/snapshot')['request_payload']==original['request_payload']
@@ -107,7 +109,7 @@ def main():
             expect(card).to_have_attribute('data-task-phase','candidate',timeout=30000)
             page.screenshot(path=str(out/'recovered-candidate.png'))
             assert not errors,errors
-            report={'status':'passed','legacy_task':fixture['task'],'restored_task':task,'legacy_retry_http':denied.status_code,'history_confirmed_before_submission':True,'objective_and_basis_preserved':True,'old_task_unchanged':True,'new_task_status':restored['status'],'page_errors':errors}
+            report={'status':'passed','legacy_task':fixture['task'],'restored_task':task,'automatic_retries':len(retries),'history_confirmed_before_submission':True,'objective_and_basis_preserved':True,'old_task_unchanged':True,'new_task_status':restored['status'],'page_errors':errors}
             (out/'report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report))
         finally:
             context.tracing.stop(path=str(out/'trace.zip'));browser.close()

@@ -86,7 +86,9 @@ export default function ChangeSetDialog({
   const [changeSet, setChangeSet] = useState<ChangeSet | null>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "success" | "error">("idle");
   const [error, setError] = useState("");
-  const [restoring, setRestoring] = useState(false);
+  const [busy, setBusy] = useState<"apply" | "accept" | "rollback" | "modify" | null>(null);
+  const actionLock = useRef<number | null>(null);
+  const restoring = !!busy || status !== "success";
   const [reviewNote, setReviewNote] = useState("");
   const noteFromChat = useRef(initialReviewNote);
   const [detail, setDetail] = useState<DurableChangeSetDetail | null>(null);
@@ -94,10 +96,14 @@ export default function ChangeSetDialog({
   const active = useRef(false);
   useEffect(() => {
     active.current = open;
+    actionLock.current = null;
     generation.current += 1;
     return () => { active.current = false; generation.current += 1; };
   }, [open, panelId, changeSetId]);
 
+  // Committing or requesting changes can clear the displayed model. This must
+  // not reset the review or its recovery message for a durable change set.
+  const legacySnapshotId = changeSetId ? null : activeSnapshotId;
   const load = useCallback(async () => {
     if (!open || !active.current) return;
     const requestGeneration = generation.current;
@@ -114,11 +120,11 @@ export default function ChangeSetDialog({
           ? noteFromChat.current : detail.review_note || "");
         noteFromChat.current = undefined;
         setStatus("success");
-        return;
+        return detail;
       }
       const snapshots = await listModelSnapshots(panelId);
-      const target = activeSnapshotId
-        ? snapshots.find((snapshot) => snapshot.id === activeSnapshotId)
+      const target = legacySnapshotId
+        ? snapshots.find((snapshot) => snapshot.id === legacySnapshotId)
         : snapshots[0];
       if (!target) {
         setChangeSet(null);
@@ -141,7 +147,7 @@ export default function ChangeSetDialog({
       setStatus("error");
     }
   }, [
-    activeSnapshotId,
+    legacySnapshotId,
     changeSetId,
     onDurableChangeSet,
     open,
@@ -156,7 +162,7 @@ export default function ChangeSetDialog({
 
   useEffect(() => {
     if (
-      !open
+      !open || restoring
       || changeSet?.source !== "durable"
       || changeSet.reviewStatus !== "accepted"
       || !changeSet.taskId
@@ -166,7 +172,7 @@ export default function ChangeSetDialog({
     ) return;
     const timer = window.setInterval(() => void load(), 2000);
     return () => window.clearInterval(timer);
-  }, [changeSet?.reviewStatus, changeSet?.source, changeSet?.taskId, changeSet?.workflowStatus, load, open]);
+  }, [changeSet?.reviewStatus, changeSet?.source, changeSet?.taskId, changeSet?.workflowStatus, load, open, restoring]);
 
   const acceptanceState = durableChangeSetAcceptanceState(changeSet, reviewNote);
   const acceptanceHint = !changeSet
@@ -194,10 +200,25 @@ export default function ChangeSetDialog({
     && !["failed", "cancelled", "timed_out"].includes(changeSet.workflowStatus || ""),
   );
 
+  const runAction = async (action: () => Promise<void>) => {
+    if (!active.current || restoring || actionLock.current !== null) return;
+    const token = generation.current;
+    actionLock.current = token;
+    setBusy(action === apply ? "apply" : action === rollback ? "rollback" : action === accept ? "accept" : "modify");
+    setError("");
+    try {
+      await action();
+    } finally {
+      if (actionLock.current === token) {
+        actionLock.current = null;
+        if (generation.current === token) setBusy(null);
+      }
+    }
+  };
+
   const rollback = async () => {
     if (!changeSet?.baseRevisionId) return;
     const actionGeneration = generation.current;
-    setRestoring(true);
     setError("");
     try {
       if (changeSet.source === "durable") {
@@ -224,8 +245,6 @@ export default function ChangeSetDialog({
       if (generation.current === actionGeneration) onClose();
     } catch (reason) {
       if (generation.current === actionGeneration) setError(reason instanceof Error ? reason.message : "回滚失败");
-    } finally {
-      if (generation.current === actionGeneration) setRestoring(false);
     }
   };
 
@@ -237,21 +256,32 @@ export default function ChangeSetDialog({
         setError("请求修改前请填写审查意见");
         return;
       }
+      const note = reviewNote.trim();
       try {
-        await requestDurableChangeSetModification(
-          changeSet.id,
-          reviewNote.trim(),
-        );
+        let failure: unknown;
+        if (changeSet.reviewStatus === "pending_review") {
+          try { await requestDurableChangeSetModification(changeSet.id, note); }
+          catch (reason) { failure = reason; }
+        }
+        if (generation.current !== actionGeneration) return;
+        // A lost reply can still mean the note was saved. Verify both the
+        // candidate and the actual review before creating a follow-up draft.
+        const updated = await load();
+        if (generation.current !== actionGeneration || !updated) return;
+        if (updated.status !== "changes_requested" || updated.review_note?.trim() !== note) {
+          if (updated.status === "pending_review") setReviewNote(note);
+          throw failure || new Error("审阅状态或意见已变化，请核对后继续。");
+        }
+        try { await onReviewed?.("changes_requested"); }
+        catch {
+          if (generation.current === actionGeneration) setError("修改意见已保存，文档尚未同步。请重新同步后继续修改。");
+          return;
+        }
+        if (generation.current !== actionGeneration || !updated.base_revision_id) return;
+        onAskAgent?.(note, { candidateRevisionId: updated.candidate_revision_id, baseRevisionId: updated.base_revision_id });
       } catch (reason) {
-        if (generation.current === actionGeneration) setError(reason instanceof Error ? reason.message : "请求修改失败");
-        return;
-      }
-      if (generation.current !== actionGeneration) return;
-      await load();
-      if (generation.current !== actionGeneration) return;
-      await onReviewed?.("changes_requested");
-      if (changeSet.baseRevisionId) {
-        onAskAgent?.(reviewNote.trim(), { candidateRevisionId: changeSet.targetRevisionId, baseRevisionId: changeSet.baseRevisionId });
+        if (generation.current === actionGeneration) setError(reason instanceof TypeError || reason instanceof DOMException
+          ? "请求修改的结果待核对，请刷新审阅状态。" : reason instanceof Error ? reason.message : "请求修改失败");
       }
       return;
     }
@@ -275,7 +305,6 @@ export default function ChangeSetDialog({
       return;
     }
     const actionGeneration = generation.current;
-    setRestoring(true);
     setError("");
     try {
       await acceptDurableChangeSet(changeSet.id, reviewNote.trim());
@@ -283,8 +312,6 @@ export default function ChangeSetDialog({
       await load();
     } catch (reason) {
       if (generation.current === actionGeneration) setError(reason instanceof Error ? reason.message : "接受变更失败");
-    } finally {
-      if (generation.current === actionGeneration) setRestoring(false);
     }
   };
 
@@ -298,7 +325,6 @@ export default function ChangeSetDialog({
       }
       return current;
     };
-    setRestoring(true); setError("");
     try {
       let current = await present();
       if (generation.current !== actionGeneration) return;
@@ -319,8 +345,9 @@ export default function ChangeSetDialog({
         if (generation.current !== actionGeneration) return;
         current = await present();
       }
+      if (generation.current !== actionGeneration) return;
       if (current.status === "accepted") {
-        if (!durableChangeSetCanCommit(adaptDurableChangeSet(current, panelId), canCommit)) {
+        if (!current.can_commit || !current.base_is_current || !durableChangeSetCanCommit(adaptDurableChangeSet(current, panelId), canCommit)) {
           // Acceptance is persisted. Polling resumes the same candidate after
           // the workflow finishes; never claim that it was committed early.
           return;
@@ -340,8 +367,9 @@ export default function ChangeSetDialog({
       // A successful accept is never undone locally when commit or its response
       // fails. Query the same candidate; the next click resumes its actual state.
       try { await present(); } catch { /* keep the last server-confirmed state */ }
-      if (generation.current === actionGeneration) setError(reason instanceof Error ? reason.message : "应用结果尚待核对，请重试同一候选");
-    } finally { if (generation.current === actionGeneration) setRestoring(false); }
+      if (generation.current === actionGeneration) setError(reason instanceof TypeError || reason instanceof DOMException
+        ? "未收到完整回执，请核对审查状态后继续。" : reason instanceof Error ? reason.message : "应用结果尚待核对，请重试同一候选");
+    }
   };
 
   return (
@@ -365,23 +393,15 @@ export default function ChangeSetDialog({
             </span>
           ) : null}
           <button className="workspace-button" onClick={onClose} type="button">关闭</button>
-          <button
-            className="workspace-button"
-            disabled={
-              !changeSet
-              || (changeSet?.source !== "durable" && !onAskAgent)
-              || restoring
-              || (changeSet?.source === "durable" && detail?.can_review !== true)
-              || (
-                changeSet.source === "durable"
-                && changeSet.reviewStatus !== "pending_review"
-              )
-            }
-            onClick={() => void requestModification()}
-            type="button"
-          >
-            请求修改
-          </button>
+          {detail?.status === "changes_requested" && onAskAgent && detail.review_note && detail.can_review ?
+            <button className="workspace-button workspace-button--primary" type="button" disabled={restoring}
+              onClick={() => void runAction(requestModification)}>同步后继续修改</button> : null}
+          {changeSet && (changeSet.source !== "durable" || changeSet.reviewStatus === "pending_review") &&
+            <button className="workspace-button" type="button"
+              disabled={restoring || (changeSet.source === "durable" ? !detail?.can_review : !onAskAgent)}
+              onClick={() => void runAction(requestModification)}>
+              {busy === "modify" ? "正在提交修改意见…" : "请求修改"}
+            </button>}
           <button
             className="workspace-button"
             disabled={
@@ -396,31 +416,31 @@ export default function ChangeSetDialog({
                 )
               )
             }
-            onClick={() => void rollback()}
+            onClick={() => void runAction(rollback)}
             type="button"
           >
-            {restoring
+            {busy === "rollback"
               ? "正在处理"
               : changeSet?.source === "durable"
                 && changeSet.reviewStatus !== "committed"
                 ? "拒绝变更"
                 : "回滚"}
           </button>
-          {detail?.can_review && !(detail.can_commit && canCommit) ? <button
+          {detail?.status === "pending_review" && detail.can_review && !(detail.can_commit && canCommit) ? <button
             aria-describedby={acceptanceHint ? "change-set-acceptance-hint" : undefined}
             className="workspace-button"
             disabled={!acceptanceReady || restoring}
-            onClick={() => void accept()}
+            onClick={() => void runAction(accept)}
             type="button"
           >
-            {changeSet?.validation.status === "warning" ? "接受并确认已审阅风险" : "接受变更"}
+            {busy === "accept" ? "正在接受变更…" : changeSet?.validation.status === "warning" ? "接受并确认已审阅风险" : "接受变更"}
           </button> : null}
-          {detail?.can_commit && canCommit ? <button className="workspace-button workspace-button--primary" type="button"
-            disabled={restoring || !["pending_review", "accepted", "committed"].includes(detail.status)
+          {detail?.can_commit && canCommit && ["pending_review", "accepted", "committed"].includes(detail.status) ? <button className="workspace-button workspace-button--primary" type="button"
+            disabled={restoring
               || (detail.status === "accepted" && !commitReady)
               || (detail.status !== "committed" && (!detail.base_is_current || changeSet?.validation.status === "fail" || changeSet?.validation.status === "unknown"))
               || (detail.status === "pending_review" && (!detail.can_review || (changeSet?.validation.status === "warning" && !reviewNote.trim())))}
-            onClick={() => void apply()}>{restoring ? "正在核对并应用" : detail.status === "committed" ? "同步已提交版本" : "应用修改"}</button> : null}
+            onClick={() => void runAction(apply)}>{busy === "apply" ? "正在核对并应用" : detail.status === "committed" ? "同步已提交版本" : detail.status === "accepted" ? "继续保存" : "应用修改"}</button> : null}
         </div>
       )}
       onClose={onClose}
@@ -431,7 +451,7 @@ export default function ChangeSetDialog({
         {detail ? <div className="rounded border border-[var(--line)] p-3 type-caption" data-testid="candidate-base">
           <details><summary>版本技术详情</summary><p>候选 {detail.candidate_revision_id.slice(0,8)} · 基线 {detail.base_revision_id.slice(0,8)} / {detail.base_state_version === null ? "代次未知" : `v${detail.base_state_version}`}</p>
           <p>当前 Head {detail.head_revision_id?.slice(0,8)} / v{detail.head_state_version}</p></details>
-          {detail.status === "accepted" ? <p role="status">已接受，尚未提交。重试将继续提交同一候选。</p> : null}
+          {detail.status === "accepted" ? <p role="status">{detail.can_commit && canCommit ? "已接受，等待保存。继续保存将提交同一候选。" : "候选已接受，等待有权限的成员保存。"}</p> : null}
           {detail.status === "committed" ? <p role="status">服务器已提交；工作区以同步后的文档 Head 为准。</p> : null}
           {!detail.base_is_current && ["pending_review", "accepted"].includes(detail.status) ? <p role="alert">候选基线或合并来源已过期，请基于当前版本重新确认。</p> : null}
           {detail.merge_source ? <p>合并来源 {detail.merge_source.source_revision_id.slice(0,8)} / v{detail.merge_source.source_state_version}；来源当前 {detail.merge_source.source_head_revision_id.slice(0,8)} / v{detail.merge_source.source_head_state_version}</p> : null}
@@ -446,7 +466,7 @@ export default function ChangeSetDialog({
           <InlineState detail="当前面板还没有真实模型快照。完成一次 CAD 生成或参数执行后再查看变更。" title="暂无可审查版本" />
         ) : null}
         {error && status !== "error" ? (
-          <InlineState detail={error} title="操作失败" tone="error" />
+          <InlineState detail={error} title={detail?.status === "changes_requested" ? "审阅结果待同步" : "操作失败"} tone="error" />
         ) : null}
 
         {changeSet ? (
@@ -518,6 +538,7 @@ export default function ChangeSetDialog({
                   maxLength={4000}
                   onChange={(event) => setReviewNote(event.target.value)}
                   placeholder={changeSet.validation.status === "warning" ? "存在未通过或未能判定项；接受前请填写审阅意见。" : "拒绝或请求修改时必填；接受时可选。"}
+                  disabled={restoring || Boolean(detail && detail.status !== "pending_review" && detail.status !== "committed")}
                   value={reviewNote}
                 />
               </label>

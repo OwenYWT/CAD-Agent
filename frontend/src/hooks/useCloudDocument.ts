@@ -4,6 +4,7 @@ import { webSocketAuthProtocol } from "../adapters/durableTaskAdapter";
 import { applyDocumentEvent } from "../adapters/documentAdapter";
 import { observeDocument, forgetDocument } from "../stores/documentHeads";
 import { getCloudDocument, updateDocumentPresence } from "../services/clients/documents";
+import { EngineeringApiError } from "../services/clients/http";
 import { guardDraft } from "../stores/draftGuard";
 import type { CloudDocument, DocumentCollaboration, DocumentEvent, SelectionContext } from "../types/document";
 import type { DocumentSyncStatus } from '../adapters/workspaceStatus';
@@ -19,6 +20,10 @@ export interface CloudDocumentConnection {
   refresh?: () => Promise<CloudDocument | null>;
 }
 
+function accessLost(reason: unknown) {
+  return reason instanceof EngineeringApiError && [401, 403, 404].includes(reason.httpStatus ?? 0);
+}
+
 export function useCloudDocument(documentId: string | null): CloudDocumentConnection {
   const [snapshot, setSnapshot] = useState<CloudDocument | null>(null);
   const [collaboration, setCollaboration] = useState<DocumentCollaboration | null>(null);
@@ -29,18 +34,22 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
   const [sync, setSync] = useState<{ documentId: string | null; status: DocumentSyncStatus }>({ documentId, status: 'syncing' });
   const current = useRef<CloudDocument | null>(null);
   const selection = useRef<string | null>(null);
+  const revoke = useRef<(() => void) | null>(null);
   const refresh = useCallback(async () => {
     if (!documentId) return null;
+    const access = revoke.current;
     let doc: CloudDocument;
     try {
       doc = await getCloudDocument(documentId);
       if (doc?.document_id !== documentId || !Number.isSafeInteger(doc.event_sequence)) throw new Error("文档身份不匹配");
     }
     catch (reason) {
-      if (current.current?.document_id === documentId) { setError(reason instanceof Error ? reason.message : '文档同步失败'); setSync({ documentId, status: 'failed' }); }
+      if (access !== revoke.current) return null;
+      if (accessLost(reason)) access?.();
+      else if (current.current?.document_id === documentId) { setError(reason instanceof Error ? reason.message : '文档同步失败'); setSync({ documentId, status: 'failed' }); }
       throw reason;
     }
-    if (current.current?.document_id !== documentId) return null;
+    if (access !== revoke.current || current.current?.document_id !== documentId) return null;
     if (doc.event_sequence >= current.current.event_sequence) {
       current.current = doc; observeDocument(doc); setSnapshot(doc); setError(null); setSync({ documentId, status: connected ? 'synced' : 'disconnected' });
     }
@@ -55,10 +64,25 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
     let timer: ReturnType<typeof setTimeout>;
     let firstSnapshot: ReturnType<typeof setTimeout>;
     const clientId = crypto.randomUUID();
+    const denyAccess = () => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timer);
+      clearTimeout(firstSnapshot);
+      socket?.close();
+      current.current = null;
+      setSnapshot(null); setCollaboration(null); setSelectedId(null); setSelectedContext(null);
+      forgetDocument(documentId);
+      setConnected(false); setError("文档访问权限已失效"); setSync({ documentId, status: "failed" });
+    };
+    revoke.current = denyAccess;
     const heartbeat = () => {
       if (!closed && socket?.readyState === WebSocket.OPEN) {
+        const source = socket;
         void updateDocumentPresence(documentId, clientId, selection.current).catch((e: unknown) => {
-          if (!closed) setError(e instanceof Error ? e.message : "在线状态同步失败");
+          if (closed || socket !== source || source.readyState !== WebSocket.OPEN) return;
+          if (accessLost(e)) denyAccess();
+          else setError(e instanceof Error ? e.message : "在线状态同步失败");
         });
       }
     };
@@ -113,19 +137,26 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
         }
       };
       stream.onerror = () => { if (!closed && socket === stream) { setError("文档连接失败，正在重连"); setSync({ documentId, status: 'disconnected' }); } };
-      stream.onclose = (event) => {
+      stream.onclose = async (event) => {
         if (closed || socket !== stream) return;
         clearTimeout(firstSnapshot);
         setConnected(false);
         setSync(previous => ({ documentId, status: previous.documentId === documentId && previous.status === 'failed' ? 'failed' : 'disconnected' }));
-        if (event.code === 4003) {
-          current.current = null; setSnapshot(null); setCollaboration(null); setSelectedId(null); setSelectedContext(null);
-          forgetDocument(documentId); setError("文档访问权限已失效"); setSync({ documentId, status: 'failed' }); return;
+        if (event.code === 4003) return denyAccess();
+        // A rejected WebSocket handshake can hide a permission error behind 1006.
+        if (event.code === 1006 && navigator.onLine) {
+          try {
+            await getCloudDocument(documentId, AbortSignal.timeout(8000));
+          } catch (reason) {
+            if (socket === stream && accessLost(reason)) return denyAccess();
+          }
+          if (closed || socket !== stream) return;
         }
         if (navigator.onLine) timer = setTimeout(open, 2000);
       };
     };
     const offline = () => {
+      if (closed) return;
       clearTimeout(timer); clearTimeout(firstSnapshot); socket?.close();
       setError("网络已断开，等待重新连接");
       setConnected(false); setSync({ documentId, status: 'disconnected' });
@@ -135,6 +166,7 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
       if (socket?.readyState !== WebSocket.OPEN && socket?.readyState !== WebSocket.CONNECTING) open();
     };
     const stopRefreshListener = onSessionRefreshed(() => {
+      if (closed) return;
       clearTimeout(timer);
       const previous = socket;
       socket = null;
@@ -146,7 +178,7 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
     open();
     const interval = setInterval(heartbeat, 15000);
     return () => {
-      closed = true; stopRefreshListener(); clearTimeout(timer); clearTimeout(firstSnapshot); clearInterval(interval); socket?.close(); forgetDocument(documentId);
+      closed = true; revoke.current = null; stopRefreshListener(); clearTimeout(timer); clearTimeout(firstSnapshot); clearInterval(interval); socket?.close(); forgetDocument(documentId);
       window.removeEventListener('offline', offline); window.removeEventListener('online', online);
     };
   }, [documentId]);

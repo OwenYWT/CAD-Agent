@@ -1,9 +1,73 @@
 import type { PanelState } from "../stores/sessionStore";
 import type { CloudDocument } from "../types/document";
 
-export type TaskPhase = "needs_input" | "running" | "failed" | "candidate" | "saved";
+const ERROR_CODE_LABELS: Record<string, string> = {
+  agent_plan_backend_mismatch: "建模计划与执行后端不匹配",
+  invalid_edge_selection_mode: "边选择方式无效",
+  topology_resolution_failed: "拓扑选择无法解析",
+  topology_target_mismatch: "拓扑选择对象不匹配",
+  sketch_malformed_constraint: "草图约束格式无效",
+  sketch_redundant_constraints: "草图约束冗余",
+  sketch_conflicting_constraints: "草图约束冲突",
+  sketch_under_constrained: "草图尚未完全约束",
+  sketch_solver_failed: "草图求解失败",
+  parameter_state_stale: "参数状态已过期",
+  parameter_state_missing: "缺少参数状态",
+  parameter_duplicate_update: "参数修改存在重复项",
+  parameter_not_editable: "参数不可编辑",
+  parameter_value_type_invalid: "参数值类型无效",
+  parameter_property_type_changed: "参数属性类型已变化",
+  parameter_value_out_of_range: "参数值超出有效范围",
+  subtractive_feature_no_effect: "减材特征没有移除材料",
+  bom_input_missing: "BOM 输入缺失",
+  bom_input_ambiguous: "BOM 输入不唯一",
+  bom_input_integrity_failed: "BOM 输入完整性校验失败",
+  bom_input_query_failed: "BOM 输入读取失败",
+  bom_runtime_unsupported: "当前运行时不支持原生 BOM",
+  bom_source_not_assembly: "BOM 来源不是有效装配体",
+  bom_source_hierarchy_lost: "BOM 来源层级已丢失",
+  bom_source_geometry_mismatch: "BOM 部件与装配几何不一致",
+  bom_generation_failed: "BOM 生成失败",
+  bom_empty: "BOM 没有部件行",
+  bom_seal_failed: "BOM 产物封存失败",
+  bom_seal_timed_out: "BOM 产物封存超时",
+  sandbox_protocol_error: "隔离运行时响应无效",
+  freecad_internal_error: "FreeCAD 内部错误",
+};
+
+const configurationCodes = new Set(["ProviderConfigurationError", "ProviderAuthenticationError", "ProviderPermissionError", "provider_configuration"]);
+const quotaCodes = new Set(["ProviderQuotaError", "insufficient_quota", "provider_quota_exhausted"]);
+
+// Earlier workers exposed credential setup failures as RuntimeError. Keep
+// these exact diagnostics readable without inspecting prompts or choosing a provider.
+const missingCredentials = new Set([
+  "DEEPSEEK_API_KEY is required for DeepSeek Flash",
+  "DEEPSEEK_API_KEY is required when LLM_PROVIDER=deepseek",
+  "MOONSHOT_API_KEY is required when LLM_PROVIDER=moonshot",
+  "AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_API_KEY are required for Azure OpenAI operations",
+  "LLM credentials are required: set Azure OpenAI variables when LLM_PROVIDER=azure, MOONSHOT_API_KEY when LLM_PROVIDER=moonshot, or DASHSCOPE_API_KEY when LLM_PROVIDER=openai_compatible",
+]);
+
+export function failurePresentation(code: string, message = "") {
+  const prefix = "RuntimeError: ";
+  const configuration = configurationCodes.has(code) ||
+    (code === "RuntimeError" && missingCredentials.has(message.startsWith(prefix) ? message.slice(prefix.length) : message));
+  const quota = quotaCodes.has(code);
+  const title = quota ? "模型服务额度不足，本次未生成模型"
+    : configuration ? "模型服务配置不可用，请联系管理员"
+    : ["provider_budget_exhausted","agent_work_budget_exhausted","agent_tool_budget_exhausted"].includes(code) ? "本次任务预算已耗尽"
+    : code === "provider_cost_bound_unavailable" ? "当前模型缺少可核验的费用上限"
+    : code === "repair_capability_unsupported" ? "当前操作暂不支持自动修复"
+    : code === "document_operation_in_progress" ? "文档已有任务进行中"
+    : code === "worker_unavailable" ? "建模服务暂未就绪，请稍后重试"
+    : ["ProviderConnectionError","APIConnectionError","ProviderIdleTimeout","APITimeoutError","provider_unavailable"].includes(code) ? "模型服务连接中断，请稍后重试"
+    : ERROR_CODE_LABELS[code] || "本次任务失败";
+  return {title,quota,configuration};
+}
+
+export type TaskPhase = "needs_input" | "running" | "failed" | "cancelled" | "candidate" | "saved";
 export const TASK_PHASE_LABELS: Record<TaskPhase,string> = {
-  needs_input:"等待补充", running:"执行中", failed:"失败", candidate:"候选待确认", saved:"已保存",
+  needs_input:"等待补充", running:"执行中", failed:"失败", cancelled:"已取消", candidate:"候选待确认", saved:"已保存",
 };
 export const isActiveTask = (status?: string | null) => ["pending","planning","running","cancelling"].includes(status || "");
 
@@ -27,7 +91,7 @@ export function taskState(panel: PanelState, document?: CloudDocument | null) {
   const errorCode=panel.submissionPending || isActiveTask(status) ? "" : error && ('code' in error ? error.code : error.type) || snapshot?.error_code || "";
   const errorMessage=panel.submissionPending || isActiveTask(status) ? "" : error?.message || snapshot?.error_message
     || (!taskId || ['failed','timed_out'].includes(status || '') ? panel.lastError : '') || "";
-  const quota=/ProviderQuotaError|insufficient_quota|额度不足/i.test(errorCode+errorMessage);
+  const failure = failurePresentation(errorCode, errorMessage);
   const changeSetId=taskId ? durable?.changeSetId || snapshot?.change_set?.id || result?.change_set_id || null : null;
   const changeStatus=changeSetId ? durable?.changeSetStatus || snapshot?.change_set?.status : undefined;
   const closedChange=changeStatus === "rejected" || changeStatus === "changes_requested" || changeStatus === "rolled_back";
@@ -55,7 +119,8 @@ export function taskState(panel: PanelState, document?: CloudDocument | null) {
   let phase: TaskPhase;
   if (panel.submissionPending || isActiveTask(status) || (!taskId && panel.isGenerating)) phase='running';
   else if (unconfirmed) phase='needs_input';
-  else if (['failed','timed_out','cancelled'].includes(status || '') || errorMessage) phase='failed';
+  else if (status === 'cancelled') phase='cancelled';
+  else if (['failed','timed_out'].includes(status || '') || errorMessage) phase='failed';
   else if (status==='waiting_confirmation' || status!=='succeeded' && result?.needs_confirmation) phase='needs_input';
   else if (status==='succeeded' && changeSetId && changeStatus!=='committed' && !closedChange) phase='candidate';
   else if (savedWithoutReview || changeStatus==='committed') phase='saved';
@@ -63,12 +128,11 @@ export function taskState(panel: PanelState, document?: CloudDocument | null) {
   const currentCommit = snapshot?.change_set?.candidate_revision_id || result?.revision_id;
   const viewingOtherHead = !!currentCommit && !!document && currentCommit !== document.head_revision_id;
   const missingResult = phase==='needs_input' && status==='succeeded' && !closedChange;
-  const title=phase==='failed' ? status==='cancelled' ? '任务已取消' : status==='timed_out' ? '任务执行超时' : quota ? '模型服务额度不足，本次未生成模型'
-    : ['provider_budget_exhausted','agent_work_budget_exhausted','agent_tool_budget_exhausted'].includes(errorCode) ? '本次任务预算已耗尽'
-    : errorCode==='provider_cost_bound_unavailable' ? '当前模型缺少可核验的费用上限'
-    : errorCode==='repair_capability_unsupported' ? '当前操作暂不支持自动修复'
-    : errorCode==='document_operation_in_progress' ? '文档已有任务进行中' : '本次任务失败'
+  const waitingForSave = phase === "candidate" && changeStatus === "accepted";
+  const title=phase==='cancelled' ? '任务已取消'
+    : phase==='failed' ? status==='timed_out' ? '任务执行超时' : rejected ? '请求未被受理' : failure.title
     : phase==='running' ? panel.submissionPending ? '正在提交需求' : status==='cancelling' ? '正在取消任务' : operationLabel
+    : waitingForSave ? '候选已接受，等待保存'
     : phase==='candidate' ? '候选模型已生成，待审阅'
     : changeStatus==='rolled_back' ? '版本已回滚'
     : changeStatus==='rejected' ? '候选已拒绝，未保存'
@@ -83,14 +147,15 @@ export function taskState(panel: PanelState, document?: CloudDocument | null) {
     ['provider_budget_exhausted','agent_work_budget_exhausted','agent_tool_budget_exhausted'].includes(errorCode)
     ? errorMessage : repairFailure?.error_message || (originalModelFailure &&
     /constraint_|repair_/.test(errorCode) && errorMessage!==originalModelFailure.error_message ? errorMessage : '');
-  const label=status==='cancelled' ? '已取消' : status==='timed_out' ? '已超时'
+  const label=waitingForSave ? "已接受，等待保存" : status==='cancelled' ? '已取消' : status==='timed_out' ? '已超时'
     : closedChange ? title : missingResult ? '结果待核对' : TASK_PHASE_LABELS[phase];
   // History is offered for explicit selection. Only the retry control reuses
   // the original task, regardless of what the user types in the composer.
-  const previousRequests = phase === "failed" && (recovery === "request" || recovery === "retry")
+  const canRecover = phase === 'failed' || phase === 'cancelled';
+  const previousRequests = canRecover && (recovery === "request" || recovery === "retry")
     ? [...new Set(panel.messages.filter(m => m.role === "user" && m.content.trim() && m.content !== objective)
         .map(m => m.content).reverse())] : [];
-  return {phase,label,title,closedChange,missingResult,taskId,status,operationLabel,hasSaved,quota,errorCode,errorMessage,error,snapshot,recovery,previousRequests,
+  return {phase,label,title,canRecover,closedChange,missingResult,taskId,status,operationLabel,hasSaved,waitingForSave,quota:failure.quota,configuration:failure.configuration,errorCode,errorMessage,error,snapshot,recovery,previousRequests,
     running:phase==='running',changeSetId,changeStatus,
     objective,originalModelFailure,repairFailureMessage};
 }

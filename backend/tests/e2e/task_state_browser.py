@@ -3,7 +3,8 @@
 The generation case submits a phone-case concept with explicitly missing fit
 sources; it records the actual Provider outcome. The candidate case compiles a
 real plate fixture and executes it in FreeCAD, then reviews/commits/edits it in
-the production UI. No network responses or business results are substituted.
+the production UI. CAD_BROWSER_FAULT_CONTRACTS additionally tests delivery faults
+and a separate browser tab with injected task events, after the real save.
 Credentials and traces belong in a private CAD_TASK_STATE_REPORT_DIR.
 """
 import hashlib
@@ -91,6 +92,7 @@ def generation(page, client):
     page.get_by_role('textbox', name='工程需求', exact=True).fill(objective)
     page.get_by_role('button', name='补充设计依据', exact=True).click()
     intake = page.get_by_role('region', name='执行前需求确认', exact=True)
+    intake.get_by_role('combobox', name='建模范围').select_option('physical_fit')
     expect(intake.get_by_role('button', name='按概念外形继续', exact=True)).to_be_disabled()
     expect(intake).to_contain_text('概念外形，适配未验证')
     save(page, '01-waiting-for-basis')
@@ -104,22 +106,27 @@ def generation(page, client):
     result = terminal(client, page, workflow)
     (OUT/'generation-snapshot.json').write_text(json.dumps(result, ensure_ascii=False, indent=2))
     basis = result['request_payload']['operation_context']['requirement_basis']
-    assert basis['target'] == objective and basis['source_kind'] == 'none' and basis['concept_acknowledged'] is True
+    assert basis['target'] == objective and basis['design_scope'] == 'physical_fit'
+    assert basis['source_kind'] == 'none' and basis['concept_acknowledged'] is True
     report = {'workflow_id':workflow, 'provider_outcome':result['status'], 'basis_persisted':True}
     if result['status'] == 'failed':
         consistent(page, 'failed')
         if result['error_code'] == 'ProviderQuotaError':
             expect(card(page).get_by_role('alert')).to_have_text('模型服务额度不足，本次未生成模型')
             expect(card(page).locator('details').filter(has=page.get_by_text('错误码与调用详情',exact=True))).not_to_have_attribute('open','')
-        expect(card(page).get_by_role('button', name='联系管理员', exact=True)).to_be_enabled()
+            expect(card(page).get_by_role('button', name='联系管理员', exact=True)).to_be_enabled()
+        expect(card(page).get_by_text('错误码与调用详情', exact=True)).to_be_visible()
         save(page, '03-failed')
         assert result['agent']['current_status'] == 'failed'
         report['error_code'] = result['error_code']
         if os.getenv('CAD_TASK_STATE_RETRY_FAILED_GENERATION') != '1':
             return report
         original = result['request_payload']
-        # The production action submits immutable input, rather than “继续”.
-        card(page).get_by_role('button', name='重试本次任务', exact=True).click()
+        retry_button = card(page).get_by_role('button', name='重试本次任务', exact=True)
+        if not retry_button.count():
+            card(page).get_by_role('button', name='联系管理员', exact=True).click()
+            retry_button = card(page).get_by_role('button', name='服务恢复后重试', exact=True)
+        retry_button.click()
         expect(card(page)).not_to_have_attribute('data-task-id', workflow, timeout=30000)
         retry = card(page).get_attribute('data-task-id')
         consistent(page, 'running')
@@ -134,10 +141,13 @@ def generation(page, client):
         report['retry_outcome'] = retried['status']
         (OUT/'retry-snapshot.json').write_text(json.dumps(retried,ensure_ascii=False,indent=2))
         page.reload()
-        consistent(page, 'failed' if retried['status']=='failed' else 'candidate' if retried['status']=='succeeded' else 'needs_input')
+        consistent(page, {'failed':'failed','timed_out':'failed','cancelled':'cancelled',
+                          'succeeded':'candidate','waiting_confirmation':'needs_input'}[retried['status']])
     elif result['status'] == 'succeeded':
         consistent(page,'candidate')
         save(page, 'phone-case-actual-candidate')
+    elif result['status'] in {'timed_out', 'cancelled'}:
+        consistent(page, 'failed' if result['status']=='timed_out' else 'cancelled')
     else:
         consistent(page,'needs_input')
         save(page,'phone-case-server-confirmation')
@@ -331,7 +341,20 @@ def candidate(page, client):
     consistent(page,'saved')
     expect(scene).to_have_attribute('data-revision',final['head_revision_id'],timeout=90000)
     save(page,'05-saved-final')
-    return {'fixture':fixture,'manual_workflow_id':workflow,'original_diameter_mm':6,'final_diameter_mm':6.5,
+    if faults:
+        from task_stream_recovery import check_stream_recovery
+        isolated = page.context.new_page()
+        try:
+            check_stream_recovery(isolated, WEB, fixture, final['head_revision_id'])
+            unchanged = read(client, '/api/documents/'+fixture['document_id'])
+            assert unchanged['state_version'] == final['state_version']
+            assert unchanged['head_revision_id'] == final['head_revision_id']
+        except BaseException:
+            save(isolated, 'stream-recovery-failure')
+            raise
+        finally:
+            isolated.close()
+    return {'fixture':fixture,'injected_stream_checks':faults,'manual_workflow_id':workflow,'original_diameter_mm':6,'final_diameter_mm':6.5,
         'unknown_acceptance_same_request':faults,'panel_scope_and_draft_guard':faults,
         'unchanged_other_parameters':True,'draft_and_selection_survive_collapse':True,'canvas_not_remounted':True,
         'final_generation':final['state_version'],'artifact_sha256':hashes}

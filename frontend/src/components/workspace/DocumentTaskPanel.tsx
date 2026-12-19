@@ -9,7 +9,7 @@ const STATUS: Record<string,string> = {
 };
 const REVIEWS: Record<string,string> = {
   committed:"版本已提交", rejected:"变更已拒绝", rolled_back:"版本已回退", changes_requested:"已要求修改",
-  pending_review:"候选模型已生成，待审阅",
+  pending_review:"候选模型已生成，待审阅", accepted:"候选已接受，等待保存",
 };
 
 function taskTitle(task: DurableTaskSnapshot) {
@@ -24,11 +24,13 @@ function taskTitle(task: DurableTaskSnapshot) {
 interface Props {
   taskId: string;
   documentId: string;
+  headVersion: number;
+  canCommit: boolean;
   projectId: string;
   onReview: (id: string) => void;
 }
 
-export default function DocumentTaskPanel({taskId,documentId,projectId,onReview}: Props) {
+export default function DocumentTaskPanel({taskId,documentId,projectId,headVersion,canCommit,onReview}: Props) {
   const [task,setTask] = useState<DurableTaskSnapshot | null>(null);
   const [error,setError] = useState("");
   const [reload,setReload] = useState(0);
@@ -70,7 +72,7 @@ export default function DocumentTaskPanel({taskId,documentId,projectId,onReview}
     };
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  },[taskId,documentId,projectId,reload]);
+  },[taskId,documentId,projectId,headVersion,reload]);
 
   const confirm = async (accepted: boolean, text?: string) => {
     if (!question || disabled) return;
@@ -99,7 +101,7 @@ export default function DocumentTaskPanel({taskId,documentId,projectId,onReview}
       <p>{confirmation.affected_objects?.map(o => o.label).join("、")}</p>
       <div className="mt-2 flex flex-wrap gap-2"><button className="workspace-button" type="button" disabled={disabled} onClick={() => void confirm(false)}>拒绝</button>
         <button className="workspace-button" type="button" disabled={disabled} onClick={() => void confirm(true)}>确认并继续</button></div></div> : null}
-    {task?.error_message && <p role="alert" className="type-caption text-red-700">{task.error_message}</p>}
-    {task?.status === "succeeded" && task.change_set?.id && <button className="workspace-button mt-2" type="button" disabled={!!error} onClick={() => onReview(task.change_set!.id)}>审阅任务变更</button>}
+    {task?.error_message && task.status !== "cancelled" && <details><summary>错误码与调用详情</summary><p>{task.error_message}</p></details>}
+    {task?.status === "succeeded" && task.change_set?.id && <button className="workspace-button mt-2" type="button" disabled={!!error} onClick={() => onReview(task.change_set!.id)}>{task.change_set.status === "accepted" && canCommit ? "继续保存" : "审阅任务变更"}</button>}
   </section>;
 }

@@ -126,6 +126,15 @@ export interface DurableChangeSetEventState {
   currentStage: "review" | "complete";
 }
 
+/** The event stream, task snapshots and review responses can arrive out of order. */
+export function reviewCanAdvance(previous?: string | null, next?: string | null) {
+  if (!previous || previous === next) return true;
+  if (previous === "committed") return next === "rolled_back";
+  if (["rolled_back", "rejected", "changes_requested"].includes(previous)) return false;
+  if (previous === "accepted") return next === "committed" || next === "rolled_back";
+  return !!next;
+}
+
 export function durableChangeSetEventState(
   event: Pick<DurableTaskEvent, "event_type" | "payload">,
   fallbackCurrentRevisionId: string | null,

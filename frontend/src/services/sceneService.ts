@@ -21,8 +21,9 @@ export async function readDocumentScene(documentId: string, revisionId: string, 
   const url = `${API}/api/documents/${documentId}/scenes/${revisionId}`;
   let retry = retryWorkflowId;
   while (!signal.aborted) {
+    const requestSignal = AbortSignal.any([signal,AbortSignal.timeout(30000)]);
     const response = await authFetch(retry ? url + "/retry" : url, retry
-      ? {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({workflow_run_id:retry}),signal} : {signal});
+      ? {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({workflow_run_id:retry}),signal:requestSignal} : {signal:requestSignal});
     retry = undefined;
     if (!response.ok) throw new Error(`部件场景读取失败 (${response.status})`);
     const result = await response.json();

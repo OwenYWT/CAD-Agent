@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { useSessionStore } from '../src/stores/sessionStore.ts';
-import { taskState } from '../src/adapters/taskState.ts';
+import { failurePresentation, taskState } from '../src/adapters/taskState.ts';
 import type { DurableTaskSnapshot } from '../src/types/index.ts';
 
 import { taskProgress } from '../src/adapters/taskProgress.ts';
@@ -32,7 +32,54 @@ test('V6 timeout and cancellation survive late result messages', () => {
     store.applyDurableSnapshot(snapshot(status));
     store.setResult({workflow_run_id:'task',success:true,files:{stl:'/api/files/task/model.stl'}});
     assert.equal(taskState(store.getActivePanel()).status,status);
-    assert.equal(taskState(store.getActivePanel()).phase,'failed');
+    assert.equal(taskState(store.getActivePanel()).phase,status === 'cancelled' ? 'cancelled' : 'failed');
+  }
+});
+
+test('V6 review transitions ignore stale workflow details and delayed receipts', () => {
+  store.reset();
+  const apply = (status:string, workflow_status = 'succeeded', branch_id = 'doc') =>
+    store.applyDurableChangeSet({...change, status, workflow_status, branch_id,
+      source_workflow_run_id:'task', project_id:'project'} as Parameters<typeof store.applyDurableChangeSet>[0]);
+  const state = () => taskState(store.getActivePanel());
+  store.applyDurableSnapshot({...snapshot('succeeded'), change_set:change});
+  apply('accepted','running');
+  assert.equal(state().status, 'succeeded');
+  assert.equal(state().waitingForSave, true);
+  assert.equal(state().phase, 'candidate');
+  store.applyDurableSnapshot({...snapshot('succeeded'), change_set:change});
+  apply('committed','succeeded','other');
+  assert.equal(state().changeStatus, 'accepted');
+  apply('committed');
+  assert.equal(state().phase, 'saved');
+  apply('rolled_back');
+  apply('committed');
+  store.applyDurableSnapshot({...snapshot('succeeded'),change_set:{...change,status:'committed'}});
+  assert.equal(state().changeStatus, 'rolled_back');
+  assert.notEqual(state().phase, 'saved');
+});
+
+test('V6 distinguishes service setup, account quota and unknown errors without displaying diagnostics', () => {
+  const message = 'DEEPSEEK_API_KEY is required for DeepSeek Flash';
+  for (const text of [message, 'RuntimeError: ' + message,
+    'DEEPSEEK_API_KEY is required when LLM_PROVIDER=deepseek',
+    'RuntimeError: MOONSHOT_API_KEY is required when LLM_PROVIDER=moonshot']) {
+    const ui = failurePresentation('RuntimeError', text);
+    assert.equal(ui.configuration, true);
+    assert.equal(ui.quota, false);
+    assert.doesNotMatch(ui.title, /API_KEY/);
+  }
+  assert.equal(failurePresentation('ProviderQuotaError').quota, true);
+  assert.equal(failurePresentation('ProviderConnectionError').configuration, false);
+  assert.equal(failurePresentation('RuntimeError', '额度不足').title, '本次任务失败');
+});
+
+test('V6 failed structured operations return to their own editors', () => {
+  for (const [operation,target] of [['structured_modification','properties'],['revision_restore','versions']]) {
+    store.reset();
+    const failed = snapshot('failed');
+    store.applyDurableSnapshot({...failed,request_payload:{...failed.request_payload,[operation]:{}}});
+    assert.equal(taskState(store.getActivePanel()).recovery, target);
   }
 });
 

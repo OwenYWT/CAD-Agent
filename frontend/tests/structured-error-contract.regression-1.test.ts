@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { failurePresentation } from "../src/adapters/taskState.ts";
 
 
 // Regression: FUSION-006 — the UI mapped invented aliases instead of the
 // structured codes emitted by the FreeCAD and BOM execution boundaries.
 
 const agent = readFileSync(
-  join(import.meta.dirname, "..", "src/components/agent/AgentPanel.tsx"),
+  join(import.meta.dirname, "..", "src/adapters/taskState.ts"),
   "utf8",
 );
 
@@ -23,7 +24,7 @@ test("Agent UI labels canonical backend FreeCAD and BOM error codes", () => {
     "bom_runtime_unsupported",
     "subtractive_feature_no_effect",
   ]) {
-    assert.match(agent, new RegExp(`\\b${code}:`), code);
+    assert.notEqual(failurePresentation(code).title, "本次任务失败", code);
   }
 });
 

@@ -31,11 +31,11 @@ test("the inspector exposes persisted native BOM states and never fabricates row
 });
 
 test("Agent failures render stable service codes and diagnostic fields", () => {
-  const agent = read("src/components/agent/AgentPanel.tsx");
+  const agent = read("src/adapters/taskState.ts");
 
   assert.match(agent, /ERROR_CODE_LABELS/);
   const card = read("src/components/agent/TaskCard.tsx");
-  assert.match(agent, /structuredErrorLabel\(task.errorCode\)/);
+  assert.match(agent, /failurePresentation\(errorCode, errorMessage\)/);
   assert.match(card, /errorDetails\.operation_id/);
   assert.match(card, /errorDetails\.constraint_status/);
   assert.doesNotMatch(agent, /includes\([^)]*(?:constraint|edge|parameter)/i);

@@ -7,13 +7,23 @@ from app.services.task_retry import retry_input
 @pytest.mark.asyncio
 @pytest.mark.parametrize('objective', ['继续', ' 重试！ ', 'continue.',
     '当前上下文：机械设计。请先限定修改范围，再执行以下请求并验证结果：继续'])
-async def test_continuation_cannot_start_a_workflow_without_a_concrete_objective(objective):
-    from app.services.durable_submission import submit_durable_workflow
-    task=original();task['request_payload']['objective']=objective
-    # Exercise the actual shared submission entry used by retry and new requests.
-    # It must reject before any database, provider or workflow side effect.
-    with pytest.raises(ValueError, match='缺少建模目标'):
-        await submit_durable_workflow(None, idempotency_key='retry-test', **retry_input(task))
+async def test_submission_does_not_reinterpret_free_form_input_as_a_retry(objective, monkeypatch):
+    from app.services import durable_submission as submission
+
+    class ReachedPlannerPayload(Exception):
+        pass
+
+    def capture(**kwargs):
+        assert kwargs['objective'] == objective.strip()
+        raise ReachedPlannerPayload
+
+    monkeypatch.setattr(submission, 'mcad_agent_v2_request_payload', capture)
+    args = retry_input(original())
+    args.update(objective=objective, manufacturing_profile=None)
+    with pytest.raises(ValueError, match='objective must contain'):
+        await submission.submit_durable_workflow(None, idempotency_key='new', **{**args, 'objective': '   '})
+    with pytest.raises(ReachedPlannerPayload):
+        await submission.submit_durable_workflow(None, idempotency_key='new', **args)
 
 
 def original():

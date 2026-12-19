@@ -23,6 +23,7 @@ import {
   durableSnapshotHeadRevision,
   durableSnapshotReplayCursor,
   shouldApplyDurableEvent,
+  reviewCanAdvance,
 } from "../adapters/durableTaskAdapter.ts";
 import type { DurableChangeSetDetail } from "../types/engineering";
 
@@ -252,7 +253,7 @@ function updatePanel(
 function appendResultMessage(messages: ChatMessage[], result: GenerationResult, fromSnapshot = false): ChatMessage[] {
   const cancelled = result.task_status === "cancelled";
   const content = cancelled ? "任务已取消" : result.needs_confirmation ? "设计简报需要确认"
-    : result.success ? "CAD 模型已生成" : `生成失败: ${result.error?.message || "未知错误"}`;
+    : result.success ? "CAD 模型已生成" : "本次任务失败";
   // A WebSocket result and a replayed snapshot can describe the same reply.
   const existing = result.workflow_run_id ? messages.findIndex(message =>
     message.role === "assistant" && message.result?.workflow_run_id === result.workflow_run_id && message.content === content
@@ -572,7 +573,7 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
               currentStep: null,
               generationStartTime: null,
               lastError: result.error?.message || "请求未被受理",
-              messages: [...p.messages, {role: "assistant", content: `请求未被受理：${result.error?.message || "请重新确认需求"}`, result}],
+              messages: [...p.messages, {role: "assistant", content: "请求未被受理", result}],
             };
           }
           if (result.workflow_run_id && p.durable?.workflowRunId && (
@@ -721,9 +722,10 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
               && snapshot.status !== previous.status)
           )) return {};
           const previousReview = panel.durable?.changeSetStatus;
-          if (previousReview && ["committed","rejected","changes_requested","rolled_back"].includes(previousReview)
-              && panel.durable?.changeSetId && snapshot.change_set?.status !== previousReview
-              && !(previousReview === "committed" && snapshot.change_set?.status === "rolled_back")) return {};
+          if (panel.durable?.changeSetId && previousReview && (
+            snapshot.change_set?.id !== panel.durable.changeSetId ||
+            !reviewCanAdvance(previousReview, snapshot.change_set?.status)
+          )) return {};
           const replayed = <T extends StepUpdate>(step:T):T => reconnect && step.detail?.workflow_run_id === snapshot.id &&
             typeof step.detail.sequence === "number" && step.detail.sequence <= snapshot.last_event_sequence
             ? {...step,replayed:true} : step;
@@ -901,8 +903,11 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
             event,
             durable.currentRevisionId,
           );
-          if (changeSetEvent && durable.snapshot?.id === event.workflow_run_id
-            && event.sequence <= durable.snapshot.last_event_sequence) {
+          if (changeSetEvent && (
+            (durable.snapshot?.id === event.workflow_run_id && event.sequence <= durable.snapshot.last_event_sequence) ||
+            (durable.changeSetId && (durable.changeSetId !== changeSetEvent.changeSetId ||
+              !reviewCanAdvance(durable.changeSetStatus, changeSetEvent.status)))
+          )) {
             // The snapshot already includes this review. Consume replay without
             // turning a saved/rejected candidate back into pending review.
             return { durable: { ...durable, lastEventSequence: event.sequence } };
@@ -1007,6 +1012,10 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
           if (panel.submissionPending || (panel.durable?.workflowRunId
             && detail.source_workflow_run_id !== panel.durable.workflowRunId)) return {};
           const durable = panel.durable || emptyDurableContext();
+          if ((durable.changeSetId && durable.changeSetId !== detail.id) ||
+              (durable.branchId && durable.branchId !== detail.branch_id) ||
+              (durable.projectId && durable.projectId !== detail.project_id) ||
+              !reviewCanAdvance(durable.changeSetStatus, detail.status)) return {};
           const sameChangeSet = panel.result?.change_set_id === detail.id
             || durable.changeSetId === detail.id;
           const resultBelongsToCandidate = Boolean(panel.result && (
@@ -1014,6 +1023,10 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
             || panel.result.workflow_run_id === detail.source_workflow_run_id
               && (!panel.result.revision_id || panel.result.revision_id === detail.candidate_revision_id)
           ));
+          // Review status and workflow completion advance independently. An old
+          // detail read can still name the same candidate with a running workflow.
+          const workflowStatus = ["succeeded","failed","cancelled","timed_out"].includes(durable.taskStatus || "")
+            ? durable.taskStatus : detail.workflow_status || durable.taskStatus;
           const synchronizedResult = sameChangeSet && resultBelongsToCandidate && panel.result
             ? {
                 ...panel.result,
@@ -1024,7 +1037,7 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
                 workflow_run_id: detail.source_workflow_run_id
                   || panel.result.workflow_run_id,
                 change_set_id: detail.id,
-                task_status: detail.workflow_status || panel.result.task_status,
+                task_status: workflowStatus || panel.result.task_status,
               }
             : panel.result;
           const currentRevisionId = durableChangeSetHeadRevision(detail);
@@ -1041,9 +1054,7 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
                 || null,
               changeSetId: detail.id,
               changeSetStatus: detail.status,
-              taskStatus: detail.workflow_status
-                || durable.taskStatus
-                || null,
+              taskStatus: workflowStatus || null,
               preparedResult: resultBelongsToCandidate && sameChangeSet
                 ? synchronizedResult
                 : durable.preparedResult,

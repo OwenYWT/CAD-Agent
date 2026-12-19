@@ -69,7 +69,7 @@ function ExtentAnchor({point, label}: {point:Vector3; label: React.RefObject<HTM
   return null;
 }
 
-export default function DocumentSceneViewer({ inline, onFrame, hovered, hoveredSize, highlight, documentId, revisionId, selectedId, onSelect, onOpenProperties, fitRequest = 0, nativeDocument, onSelectTopology, comparison }: InlineStyle & { onFrame?:FrameObserver;
+export default function DocumentSceneViewer({ inline, onPreviewError, onFrame, hovered, hoveredSize, highlight, documentId, revisionId, selectedId, onSelect, onOpenProperties, fitRequest = 0, nativeDocument, onSelectTopology, comparison }: InlineStyle & { onFrame?:FrameObserver; onPreviewError?:(failed:boolean)=>void;
   documentId: string; revisionId: string; selectedId?: string | null; onSelect?: (id: string) => void; onOpenProperties?: () => void; fitRequest?: number; nativeDocument?: CloudDocument | null; onSelectTopology?: (id: string, selector: NonNullable<SelectionContext["topology_selector"]>) => void;
   comparison?:{id:string;pose:CameraPose|null;onPose:(pose:CameraPose)=>void;onBounds:(revision:string,bounds:{min:number[];max:number[]})=>void;bounds:Box3|null};
 }) {
@@ -121,7 +121,7 @@ export default function DocumentSceneViewer({ inline, onFrame, hovered, hoveredS
     async function mesh(item: SceneMesh): Promise<GeometryEntry> {
       const existing = cache.current.get(item.sha256);
       if (existing) return existing;
-      const response = await fetchArtifact(item.url, controller.signal);
+      const response = await fetchArtifact(item.url, AbortSignal.any([controller.signal,AbortSignal.timeout(45000)]));
       if (!response.ok) throw new Error(`部件网格读取失败 (${response.status})`);
       const buffer = await response.arrayBuffer();
       const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", buffer)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -168,6 +168,7 @@ export default function DocumentSceneViewer({ inline, onFrame, hovered, hoveredS
     void load();
     return () => { active = false; controller.abort(); };
   }, [documentId, revisionId, lod, retry]);
+  useEffect(() => { onPreviewError?.(Boolean(error)); }, [error,onPreviewError]);
   const current = loaded?.scene.document_id === documentId ? loaded : null;
   const composition = useMemo(() => {
     const groups = new Map<string, SceneInstance[]>();
@@ -235,9 +236,13 @@ export default function DocumentSceneViewer({ inline, onFrame, hovered, hoveredS
     </div>}
     {selectionNotice ? <p role="status" className="px-3 type-caption">{selectionNotice}</p> : null}
     {pending ? <p role="status" className="absolute bottom-3 left-3 z-10 rounded bg-white/95 p-2 type-caption">{current ? "正在更新几何，暂时显示上一画面 · " : ""}{progress}</p> : null}
-    {error ? <p role="alert" className="absolute bottom-3 left-3 z-10 rounded bg-white/95 p-2 type-caption text-red-700">{error}{current && !matchingRevision ? "；当前保留切换前的画面。" : ""}</p> : null}
-    {error ? <button type="button" className="workspace-button absolute bottom-14 left-3 z-10 bg-white"
-      onClick={() => setRetry(previous => ({workflowId:failedJob || undefined,documentId,revisionId,number:(previous?.number || 0) + 1}))}>{failedJob ? "重新计算场景" : "重新加载模型"}</button> : null}
+    {error ? <div role="alert" className="ww-preview-error">
+      <strong>模型已生成，预览加载失败</strong>
+      <p>{current && !matchingRevision ? "当前保留切换前的画面。" : "重新加载仅更新画面，不会重新建模。"}</p>
+      <button type="button" className="workspace-button"
+        onClick={() => setRetry(previous => ({workflowId:failedJob || undefined,documentId,revisionId,number:(previous?.number || 0) + 1}))}>{failedJob ? "重新计算场景" : "重新加载模型"}</button>
+      <details><summary>错误详情</summary><p data-i18n-skip>{error}</p></details>
+    </div> : null}
     <div className="relative min-h-0 min-w-0 flex-1">
       {extentCenter && <div className="ww-measure" ref={sizeLabel}>外形尺寸 <span data-i18n-skip>{hoveredSize}</span></div>}
       <Canvas frameloop="demand" onCreated={({ gl }) => { gl.localClippingEnabled = true; }} events={canvasEvents} flat shadows="percentage" camera={{ fov: productFov, up: [0,0,1], position: [100, 100, 100] }} fallback={<p role="status">当前浏览器无法创建 3D 画布，请启用硬件加速后重试。</p>}>

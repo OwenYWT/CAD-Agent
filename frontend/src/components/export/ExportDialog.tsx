@@ -27,7 +27,8 @@ export default function ExportDialog({ open, embedded = false, jobs, onClose, vi
     try {
       await downloadEngineeringArtifact(job.artifact.url, job.artifact.name,{signal:AbortSignal.any([request.signal, AbortSignal.timeout(60000)])});
     } catch (reason) {
-      if (!request.signal.aborted) setDownloadError(reason instanceof Error ? reason.message : "文件下载失败");
+      if (!request.signal.aborted) setDownloadError(reason instanceof TypeError || reason instanceof DOMException
+        ? "下载失败，请检查网络和权限后重试" : reason instanceof Error ? reason.message : "文件下载失败");
     } finally {
       pending.current = null;
       setActive(null);

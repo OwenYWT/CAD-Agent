@@ -22,6 +22,7 @@ interface MechanicalWorkspaceProps {
   onRetryView?: () => void;
   quickExport?: QuickExportTarget;
   onFrame?:FrameObserver;
+  onPreviewError?:(failed:boolean)=>void;
   previous?:boolean;
   frameState?: "empty" | "current" | "stale";
   links?:FeatureLinks;
@@ -35,7 +36,7 @@ interface MechanicalWorkspaceProps {
   onCandidate?: () => void;
   viewError?: string;
   nativeDocumentId?: string; nativeDocument?: CloudDocument | null; savedDocument?: CloudDocument | null;
-  taskLabel?:string;taskPhase?:string;hasParameters?:boolean;
+  waitingForSave?:boolean;taskLabel?:string;taskPhase?:string;hasParameters?:boolean;
   result: GenerationResult | null;
   isGenerating: boolean;
   currentStep: StepUpdate | null;
@@ -46,7 +47,7 @@ interface MechanicalWorkspaceProps {
 }
 
 export default function MechanicalWorkspace({
-  previous, frameState, quickExport, onFrame, onRetryView, links,
+  previous, frameState, quickExport, onFrame, onPreviewError, onRetryView, links,
   viewedMeshUrl,
   identity,
   selectedId,
@@ -57,7 +58,7 @@ export default function MechanicalWorkspace({
   nativeDocumentId, nativeDocument, savedDocument,
   result,
   isGenerating,
-  taskLabel,taskPhase,hasParameters=true,
+  waitingForSave,taskLabel,taskPhase,hasParameters=true,
   onBack, onExpand, enlarged, onEdit,
 }: MechanicalWorkspaceProps) {
   const { translate } = useI18n();
@@ -110,7 +111,7 @@ export default function MechanicalWorkspace({
           {identity && identity.mode !== "committed" && onCommitted ? <button className="workspace-button" type="button" onClick={onCommitted}>查看已提交版本</button> : null}
           {onCandidate ? <button className="workspace-button" type="button" onClick={onCandidate}>预览候选变更</button> : null}
           {nativeDocumentId && savedDocument?.fcstd && identity && identity.viewedRevisionId!==identity.headRevisionId ? <button className="workspace-button" type="button" onClick={()=>setCompare(true)}>图形对比保存基线</button> : null}
-          {identity ? <span data-testid="view-identity" data-revision={identity.viewedRevisionId} data-mode={identity.mode} className="workspace-chip bg-white">{result?.success || hasParameters ? identity.mode === "committed" ? `已保存修订${identity.viewedRevisionNumber === undefined ? "" : ` #${identity.viewedRevisionNumber}`} · ${identity.viewedRevisionId.slice(0, 8)}` : identity.mode === "candidate" ? "AI 候选 · 待确认" : "历史版本 · 只读" : "空文档，尚无模型"}</span> : null}
+          {identity ? <span data-testid="view-identity" data-revision={identity.viewedRevisionId} data-mode={identity.mode} className="workspace-chip bg-white">{result?.success || hasParameters ? identity.mode === "committed" ? `已保存修订${identity.viewedRevisionNumber === undefined ? "" : ` #${identity.viewedRevisionNumber}`} · ${identity.viewedRevisionId.slice(0, 8)}` : identity.mode === "candidate" ? waitingForSave ? "AI 候选 · 等待保存" : "AI 候选 · 待确认" : "历史版本 · 只读" : "空文档，尚无模型"}</span> : null}
           <details className="ww-version-source"><summary>版本来源</summary><div><p>{viewLabel(identity || null)}</p><p>任务：<span data-i18n-skip>{result?.request_id || "—"}</span></p></div></details>
           {result?.validation?.is_watertight ? <span className="workspace-chip bg-white text-emerald-700">已闭合</span> : null}
         </div>
@@ -123,8 +124,8 @@ export default function MechanicalWorkspace({
             <Viewer2D key={svgUrl} svgUrl={svgUrl} fitRequest={viewerKey} />
           ) : (
             <Suspense fallback={<div className="grid h-full place-items-center type-body text-[var(--muted)]">{String.fromCharCode(0x6b63, 0x5728, 0x52a0, 0x8f7d, 0x20, 0x33, 0x44, 0x20, 0x6a21, 0x578b, 0x2e, 0x2e, 0x2e)}</div>}>
-              {nativeDocumentId && identity ? <DocumentSceneViewer inline={!!onExpand} onFrame={onFrame} hovered={links?.active} hoveredSize={links?.features.find(f=>f.id===links.active)?.size} highlight={links?.highlight} nativeDocument={nativeDocument} onSelectTopology={onSelectTopology} key={nativeDocumentId} fitRequest={viewerKey} onOpenProperties={onOpenProperties} documentId={nativeDocumentId} revisionId={identity.viewedRevisionId} selectedId={selectedId} onSelect={onSelect} />
-                : <Viewer3D inline={!!onExpand} onFrame={onFrame} fitRequest={viewerKey} stlUrl={stlUrl} />}
+              {nativeDocumentId && identity ? <DocumentSceneViewer onPreviewError={onPreviewError} inline={!!onExpand} onFrame={onFrame} hovered={links?.active} hoveredSize={links?.features.find(f=>f.id===links.active)?.size} highlight={links?.highlight} nativeDocument={nativeDocument} onSelectTopology={onSelectTopology} key={nativeDocumentId} fitRequest={viewerKey} onOpenProperties={onOpenProperties} documentId={nativeDocumentId} revisionId={identity.viewedRevisionId} selectedId={selectedId} onSelect={onSelect} />
+                : <Viewer3D onPreviewError={onPreviewError} inline={!!onExpand} onFrame={onFrame} fitRequest={viewerKey} stlUrl={stlUrl} />}
             </Suspense>
           )}
         </div>

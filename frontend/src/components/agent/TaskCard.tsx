@@ -54,9 +54,9 @@ function ValidationEvidenceDetails({taskId,evidenceId}:{taskId:string;evidenceId
   </div>;
 }
 
-export default function TaskCard({task,currentStep,stepHistory,links,pendingText,cancelPending,onRefresh,onRetry,onRecover,onTakeover,onCancel,onReview,children,composerHasStop=false,isAdmin=false,canModify=true,failureLabel}:ProgressSource & {
+export default function TaskCard({task,currentStep,stepHistory,links,pendingText,cancelPending,onRefresh,onRetry,onRecover,onTakeover,onCancel,onReview,children,composerHasStop=false,isAdmin=false,canModify=true}:ProgressSource & {
   cancelPending?:boolean; links?:FeatureLinks; pendingText?:string; onRefresh?:()=>void;
-  task:ReturnType<typeof taskState>;onRetry?:()=>Promise<void>;onRecover?:(request?:string)=>void;onTakeover?:(featureId?:string)=>void;onCancel?:()=>void;onReview?:()=>void;isAdmin?:boolean;canModify?:boolean;failureLabel?:string;composerHasStop?:boolean;children?:ReactNode;
+  task:ReturnType<typeof taskState>;onRetry?:()=>Promise<void>;onRecover?:(request?:string)=>void;onTakeover?:(featureId?:string)=>void;onCancel?:()=>void;onReview?:()=>void;isAdmin?:boolean;canModify?:boolean;composerHasStop?:boolean;children?:ReactNode;
 }) {
   const [retrying,setRetrying]=useState(false);const [error,setError]=useState('');const [contact,setContact]=useState(false);const [copied,setCopied]=useState(false);
   const retry=async()=>{if(!onRetry || retrying)return;setRetrying(true);setError('');try{await onRetry();}catch(e){setError(e instanceof Error?e.message:'重试提交失败');}finally{setRetrying(false);}};
@@ -66,20 +66,19 @@ export default function TaskCard({task,currentStep,stepHistory,links,pendingText
   const action = task.error && 'action' in task.error ? task.error.action : errorDetails.action;
   const copy=async()=>{try{await navigator.clipboard.writeText(`CAD 任务故障\n任务：${task.taskId}\n需求：${task.objective}\n错误：${task.errorCode}\n${task.errorMessage}`);setCopied(true);}catch{setError('无法访问剪贴板，请展开错误详情后手动复制。');}};
   const step = task.status === 'running' ? snapshot?.agent?.current_step_kind : null;
-  const title = step ? STEP_NAMES[step] || engineeringTaskEventLabel(step)
-    : task.phase==='failed' && !task.quota && task.status!=='cancelled' && failureLabel ? failureLabel : task.title;
+  const needsAdmin = task.quota || task.configuration;
   const {line,recent} = taskProgress(task,currentStep,stepHistory);
   const risks = snapshot?.agent?.risk_summary?.issue_count;
   const checks = new Map(snapshot?.agent?.validations?.map(check => [check.gate,check]));
   const unresolved = [...checks.values()].filter(check => ["failed","indeterminate"].includes(check.outcome));
   const progress = pendingText && task.running && task.status!=="submitting" && task.status!=="cancelling"
     ? {text:pendingText,sequence:0,animate:false}
-    : task.phase==="failed" && task.status!=="timed_out" ? {...line,text:title} : line;
+    : line;
   return <section className={`ww-task-card ww-task-card--${task.phase}`} data-testid="authoritative-task" data-task-phase={task.phase} data-task-id={task.taskId || ''}>
     <TaskProgressLine task={task} line={progress} links={links}/>
     {!composerHasStop && task.running && !step && task.title === task.operationLabel ? <p className="type-caption">等待服务端执行进度</p> : null}
-    {task.phase==='failed' ? <p className="type-caption">{task.hasSaved && children?'仍显示上一版。':task.hasSaved?'上一个有效版本保持不变。':'本次没有保存新模型。'}{task.objective ? '原需求已保留。' : ''}{task.quota?'恢复模型服务额度后，可重试本次任务。':''}</p>:null}
-    {task.phase==='candidate' && !children ? <p className="type-caption">审核并保存后，候选模型将成为当前版本。</p>:null}
+    {task.canRecover ? <p className="type-caption">{task.hasSaved && children?'仍显示上一版。':task.hasSaved?'上一个有效版本保持不变。':'本次没有保存新模型。'}{task.objective ? '原需求已保留。' : ''}{task.quota?'恢复模型服务额度后，可重试本次任务。':''}</p>:null}
+    {task.phase==='candidate' && !task.waitingForSave && !children ? <p className="type-caption">审核并保存后，候选模型将成为当前版本。</p>:null}
     {task.phase==='needs_input' && !task.missingResult && !task.closedChange && !snapshot?.confirmation?.question_id ? <p className="type-caption">{task.status==='unconfirmed'?'尚未收到明确的受理结果。请查询原请求状态，系统会沿用原请求标识，避免重复建模。':'等待必要信息或计划确认，此时没有执行建模。'}</p>:null}
     {task.missingResult && onRefresh && <button className="workspace-button" onClick={onRefresh}>刷新任务状态</button>}
     {(typeof risks === "number" && risks > 0 || unresolved.length > 0) &&
@@ -88,10 +87,10 @@ export default function TaskCard({task,currentStep,stepHistory,links,pendingText
     {children}
     <div className="ww-task-actions">
       {task.running && onCancel && !composerHasStop ? <button className="workspace-button" type="button" disabled={!canModify || !task.taskId || task.status==='cancelling' || cancelPending} onClick={onCancel}>取消任务</button>:null}
-      {task.phase==='candidate' && onReview ? <button className="workspace-button workspace-button--primary" type="button" onClick={onReview} aria-label="审阅候选与参数变化">{children ? "审阅候选模型" : "审阅候选与参数变化"}</button>:null}
-      {task.phase==='failed' && !snapshot?.recovery_question && task.recovery==='retry' && onRetry ? <button className="workspace-button workspace-button--primary" type="button" disabled={!canModify || retrying} onClick={()=>void retry()}>{retrying?'正在确认重试请求…':'重试本次任务'}</button>:null}
-      {task.phase==='failed' && !snapshot?.recovery_question && task.recovery!=='retry' && onRecover ? <button className="workspace-button workspace-button--primary" type="button" disabled={!canModify} onClick={()=>onRecover()}>{task.recovery==='properties'?'返回属性修正参数':task.recovery==='versions'?'返回版本重新确认':task.objective ? '修改保留的需求' : '补充建模目标'}</button>:null}
-      {task.phase==='failed' && (task.quota || /provider|configuration|worker_unavailable|sandbox_protocol|internal_error/.test(task.errorCode || '')) ? <button className="workspace-button" type="button" onClick={()=>setContact(!contact)}>{isAdmin?'管理员处理说明':'联系管理员'}</button>:null}
+      {task.phase==='candidate' && onReview ? <button className="workspace-button workspace-button--primary" type="button" onClick={onReview} aria-label={task.waitingForSave ? "继续保存" : "审阅候选与参数变化"}>{task.waitingForSave ? "继续保存" : children ? "审阅候选模型" : "审阅候选与参数变化"}</button>:null}
+      {task.canRecover && !snapshot?.recovery_question && task.recovery==='retry' && onRetry && (!needsAdmin || contact) ? <button className={needsAdmin ? "workspace-button" : "workspace-button workspace-button--primary"} type="button" disabled={!canModify || retrying} onClick={()=>void retry()}>{retrying?'正在确认重试请求…':needsAdmin?'服务恢复后重试':'重试本次任务'}</button>:null}
+      {task.canRecover && !snapshot?.recovery_question && task.recovery!=='retry' && onRecover ? <button className="workspace-button workspace-button--primary" type="button" disabled={!canModify} onClick={()=>onRecover()}>{task.recovery==='properties'?'返回属性修正参数':task.recovery==='versions'?'返回版本重新确认':task.objective ? '修改保留的需求' : '补充建模目标'}</button>:null}
+      {task.phase==='failed' && (needsAdmin || /provider|configuration|worker_unavailable|sandbox_protocol|internal_error/.test(task.errorCode || '')) ? <button className={needsAdmin ? "workspace-button workspace-button--primary" : "workspace-button"} aria-expanded={contact} type="button" onClick={()=>setContact(!contact)}>{isAdmin?'管理员处理说明':'联系管理员'}</button>:null}
     </div>
     {task.phase==='failed' && task.originalModelFailure && task.repairFailureMessage ? <div data-testid="repair-failure-chain">
       <details><summary>原始建模错误 · 自动修复未完成</summary>
@@ -105,14 +104,14 @@ export default function TaskCard({task,currentStep,stepHistory,links,pendingText
           disabled={!canModify || retrying} onClick={() => onRecover(request)}>{request}</button>)}
       </details>}
     {task.taskId && task.phase === 'failed' && snapshot?.diagnostic_kind === 'constraint' ? <FailureDiagnostic taskId={task.taskId} canModify={canModify} onRecover={onTakeover} /> : null}
-    {snapshot?.diagnostic_kind === 'planning' && <details><summary>查看规划拒绝原因</summary><p>{snapshot.error_message || task.errorCode}</p></details>}
+    {task.phase === "failed" && snapshot?.diagnostic_kind === 'planning' && <details><summary>查看规划拒绝原因</summary><p>{snapshot.error_message || task.errorCode}</p></details>}
     {task.taskId || planned.length || snapshot?.steps?.length ? <details className="ww-run-record"><summary>执行记录</summary>
       {recent.length > 0 && <ol className="ww-recent-steps" aria-label="最近步骤">
         {recent.map(item => <li key={item.sequence}>{item.text}{item.description && <span data-i18n-skip> · {item.description}</span>}</li>)}</ol>}
       <dl className="ww-run-meta"><div><dt>任务状态</dt><dd>{task.label}</dd></div><div><dt>操作</dt><dd>{task.operationLabel}</dd></div>
         {task.taskId ? <div><dt>任务编号</dt><dd><code>{task.taskId}</code></dd></div> : null}</dl>
       {planned.length ? <details className="ww-task-plan"><summary>本次计划（{planned.length} 步）</summary><ol>{planned.map((step,i)=><li key={String(step.step_key || i)}><details><summary>{step.description ? <span data-i18n-skip>{String(step.description)}</span> : '建模步骤'}</summary><dl><div><dt>操作</dt><dd>{String(step.kind || '未提供')}</dd></div><div><dt>任务需求</dt><dd data-i18n-skip>{task.objective}</dd></div><div><dt>影响对象</dt><dd>{Array.isArray(step.affected_object_ids)?step.affected_object_ids.join('、'):'未提供'}</dd></div></dl></details></li>)}</ol></details>:null}
-      {snapshot?.steps?.length ? <details className="ww-task-steps"><summary>已记录步骤与结果（{snapshot.steps.length}）</summary><ol>{snapshot.steps.map(step=><li key={step.id}><details><summary>{STEP_NAMES[step.kind] || engineeringTaskEventLabel(step.kind)} · {task.phase==='failed' && ['pending','ready','running'].includes(step.status)?'已停止':STATUS[step.status] || '尚未完成'}</summary>
+      {snapshot?.steps?.length ? <details className="ww-task-steps"><summary>已记录步骤与结果（{snapshot.steps.length}）</summary><ol>{snapshot.steps.map(step=><li key={step.id}><details><summary>{STEP_NAMES[step.kind] || engineeringTaskEventLabel(step.kind)} · {task.canRecover && ['pending','ready','running'].includes(step.status)?'已停止':STATUS[step.status] || '尚未完成'}</summary>
         <p>操作标识：{step.step_key}；执行尝试：{step.attempt_count}</p><p>任务需求：<span data-i18n-skip>{task.objective}</span></p>{step.error_message?<p>{step.error_message}</p>:<p>结果：{STATUS[step.status] || '未提供'}</p>}</details></li>)}</ol></details>:null}
     </details> : null}
     {snapshot?.agent?.validations?.length ? <details className="ww-check-record"><summary>检查结果（{snapshot.agent.validations.length}）</summary>{snapshot.agent.validations.map(check=><div key={check.evidence_id}><strong>{GATES[check.gate] || check.gate} · {check.outcome==='passed'?'通过':check.outcome==='failed'?'未通过':'未验证'}</strong><p>{check.mode==='required'?'必需检查':'参考检查'}；{check.issues.join('；') || '没有附加问题说明'}</p><ValidationEvidenceDetails taskId={snapshot.id} evidenceId={check.evidence_id}/></div>)}</details>:null}

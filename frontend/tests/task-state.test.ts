@@ -145,8 +145,9 @@ test('the chat records one reply per workflow across replay and preserves the ou
   s.applyDurableSnapshot(failure, p.id);
   assert.deepEqual(s.getActivePanel().messages.map(({role, content}) => [role, content]), [
     ['user', '制作底板'], ['assistant', 'CAD 模型已生成'],
-    ['user', '扩大中心孔'], ['assistant', '生成失败: 模型服务额度不足'],
+    ['user', '扩大中心孔'], ['assistant', '本次任务失败'],
   ]);
+  assert.equal(s.getActivePanel().messages.at(-1)?.result?.error?.message, '模型服务额度不足');
 });
 
 test('a detailed result arriving after a terminal snapshot is retained in the thread', () => {
@@ -227,7 +228,7 @@ test('terminal workflow status supersedes an earlier prepared confirmation', () 
     s.applyDurableSnapshot({...snapshot('legacy', status), change_set: status === 'succeeded'
       ? {id: 'candidate', status: 'pending_review'} : undefined} as DurableTaskSnapshot, p.id);
     assert.equal(s.getActivePanel().result?.needs_confirmation, false);
-    assert.equal(taskState(s.getActivePanel()).phase, status === 'succeeded' ? 'candidate' : 'failed');
+    assert.equal(taskState(s.getActivePanel()).phase, status === 'succeeded' ? 'candidate' : status === 'cancelled' ? 'cancelled' : 'failed');
   }
 });
 
