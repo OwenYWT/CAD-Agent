@@ -9,7 +9,7 @@ import ssl
 import time
 from typing import Any
 
-from openai import AsyncAzureOpenAI, AsyncOpenAI, DefaultAsyncHttpxClient, OpenAIError, RateLimitError
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient, OpenAIError, RateLimitError
 from openai.types.chat import ChatCompletion
 
 from app.config import Settings, settings
@@ -187,6 +187,8 @@ def find_provider_exception(exc: BaseException) -> OpenAIError | None:
 
 def is_provider_quota_error(exc: BaseException) -> bool:
     provider_error = find_provider_exception(exc)
+    if getattr(provider_error, "status_code", None) == 402:
+        return True
     if not isinstance(provider_error, RateLimitError):
         return False
     body = getattr(provider_error, "body", None)
@@ -204,14 +206,6 @@ def is_nonretryable_provider_error(exc: BaseException) -> bool:
         return True
     status_code = getattr(provider_error, "status_code", None)
     return status_code in {400, 401, 403, 404, 422}
-
-
-def _is_gpt5_model(model: str) -> bool:
-    return model.lower().startswith("gpt-5")
-
-
-def _is_moonshot_provider(llm_settings: Settings) -> bool:
-    return llm_settings.normalized_llm_provider == "moonshot"
 
 
 def build_chat_params(
@@ -232,15 +226,11 @@ def build_chat_params(
         params["extra_body"] = {key: value for key, value in params["extra_body"].items()
                                 if key not in {"max_tokens", "max_completion_tokens", "max_output_tokens"}}
 
-    if _is_gpt5_model(model) or _is_moonshot_provider(llm_settings):
-        if _is_gpt5_model(model) and llm_settings.llm_reasoning_effort and "reasoning_effort" not in params:
-            params["reasoning_effort"] = llm_settings.llm_reasoning_effort
-        params.pop("max_tokens", None)
-        params.pop("temperature", None)
-        return params
-
-    if temperature is not None and not _is_moonshot_provider(llm_settings):
-        params["temperature"] = temperature
+    if model != llm_settings.llm_model or "model" in (params.get("extra_body") or {}):
+        raise ValueError("All CAD calls must use deepseek-flash")
+    # Flash uses thinking mode by default. Sampling temperature is not supported.
+    if llm_settings.llm_reasoning_effort:
+        params.setdefault("reasoning_effort", llm_settings.llm_reasoning_effort)
     return params
 
 
@@ -412,7 +402,7 @@ async def _complete_stream(stream, record_progress: Callable[[], None]) -> ChatC
                 if choice.delta.refusal:
                     refusal.append(choice.delta.refusal)
                 # Provider-owned context is round-tripped only to the model.
-                # Kimi thinking tool conversations require this field on the
+                # DeepSeek thinking tool conversations require this field on the
                 # next assistant message; it is not user-facing task progress.
                 reasoning_delta = getattr(choice.delta, "reasoning_content", None)
                 made_progress = bool(delta or choice.delta.refusal or reasoning_delta or choice.finish_reason)
@@ -517,24 +507,12 @@ def create_llm_client(llm_settings: Settings = settings, *, sink: UsageSink):
         raise RuntimeError(llm_settings.llm_credentials_error)
 
     http_client = DefaultAsyncHttpxClient(timeout=None, event_hooks={'request': [_observe_provider_request]})
-    if llm_settings.normalized_llm_provider == "azure":
-        raw_client = AsyncAzureOpenAI(
-            azure_endpoint=llm_settings.azure_openai_endpoint,
-            api_key=llm_settings.azure_openai_api_key,
-            api_version=llm_settings.azure_openai_api_version,
-            timeout=None,
-            # The adapter owns retries so quota/auth/config failures can be
-            # rejected immediately instead of being retried blindly by the SDK.
-            max_retries=0,
-            http_client=http_client,
-        )
-    else:
-        raw_client = AsyncOpenAI(
-            api_key=llm_settings.llm_api_key,
-            base_url=llm_settings.llm_base_url,
-            timeout=None,
-            max_retries=0,
-            http_client=http_client,
-        )
-
+    raw_client = AsyncOpenAI(
+        api_key=llm_settings.llm_api_key,
+        base_url=llm_settings.llm_base_url,
+        timeout=None,
+        # Only the adapter can retry with a corresponding budget reservation.
+        max_retries=0,
+        http_client=http_client,
+    )
     return LLMClientAdapter(raw_client, llm_settings, sink=sink)

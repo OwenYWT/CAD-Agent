@@ -43,7 +43,7 @@ def test_bom_request_is_strict_and_rejects_duplicate_components():
         })
 
 
-@pytest.mark.parametrize('version', ['1.1.3', '1.1.4'])
+@pytest.mark.parametrize('version', ['1.1.3', '1.1.4', '26.3.0'])
 def test_bom_document_reads_current_and_saved_native_versions(version):
     source = {
         "candidate_build_id": str(uuid4()),

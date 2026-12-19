@@ -13,7 +13,7 @@ from sqlalchemy import text
 from app.db import tenant_transaction
 from app.domain.identity import PrincipalContext
 from app.domain.projects import Permission
-from app.domain.requirement_basis import RequirementBasisV1, generation_formats
+from app.domain.requirement_basis import RequirementBasisV1
 from app.models.schemas import GenerateResponse, ManufacturingProfile
 from app.execution.canonical import canonical_sha256
 from app.repositories.projects import principal_has_permission
@@ -27,7 +27,7 @@ from app.models.workflow_requests import (FreeCADRevisionRestoreV1, McadExecutio
 from app.workflows.temporal import (FreeCADStructuredModificationV1, mcad_workflow_request_payload, mcad_agent_v2_request_payload, start_mcad_agent_v2_workflow, start_mcad_workflow)
 from app.services.run_state import IdempotencyConflict
 from app.services.cloud_documents import revision_design_context
-from app.freecad.selection import SelectionContextV1, SelectionError, needs_selection, freeze_selection
+from app.freecad.selection import SelectionContextV1, SelectionError, freeze_selection
 from app.evaluation.integration import ensure_live_session
 
 
@@ -515,20 +515,15 @@ async def submit_durable_workflow(
                 },
             )
         ).mappings().one_or_none()
-        # Re-delivery of a persisted key must use the original frozen formats.
-        if operation == "generate" and modeling_backend == "auto" and set(output_formats) == {"step", "stl"}:
-            resolved = generation_formats(output_formats, normalized_objective, clarifications or ())
-            if resolved == ("dxf",) and (existing is None or existing["request_payload"]["output_formats"] == ["dxf"]):
-                output_formats = list(resolved)
-                request_payload["output_formats"] = output_formats
-                payload_hash = canonical_sha256(request_payload)
-        if operation == "generate" and (
-            existing is None or existing["request_payload_hash"] != payload_hash
-        ):
-            # Preserve a pre-existing request's original explicit inputs on retry.
-            # New admissions derive process/tool settings before recording the hash.
-            normalized_profile = ManufacturingProfile.generation_profile(normalized_objective, normalized_profile)
-            request_payload["manufacturing_profile"] = normalized_profile.model_dump(mode="json") if normalized_profile else None
+        # Old admissions may have resolved automatic defaults before hashing.
+        # Reproduce their hash only on redelivery of an existing immutable key.
+        if operation == "generate" and existing is not None and existing["request_payload_hash"] != payload_hash:
+            frozen = existing.get("request_payload") or {}
+            if (modeling_backend == "auto" and set(output_formats) == {"step", "stl"}
+                    and frozen.get("output_formats") == ["dxf"]):
+                request_payload["output_formats"] = ["dxf"]
+            if normalized_profile is None:
+                request_payload["manufacturing_profile"] = frozen.get("manufacturing_profile")
             payload_hash = canonical_sha256(request_payload)
         if operation == "modify" and manufacturing_profile is None:
             # A retry uses its frozen request, including historical requests
@@ -669,8 +664,6 @@ async def submit_durable_workflow(
         expected_base_revision_id=expected_base_revision_id,
     )
     if operation == "modify" and modeling_backend == "freecad" and not structured_modification and not revision_restore:
-        if selection_context is None and not operation_context.source_candidate_revision_id and needs_selection(normalized_objective):
-            raise SelectionError("请先选择目标特征；这条指令的指代无法唯一确认")
         if selection_context is not None:
             from app.services.cloud_documents import checkpoint, authorized_document, freeze_checkpoint_selection
             projection = await checkpoint(principal, branch_id, expected_base_revision_id)

@@ -97,6 +97,8 @@ def bore_inventory(shape, passages, tolerance, exterior, through_passage, *, pro
         closed_end = (sum(open_ends) == 1 and not proof['blocking_solids']
                       and max(blocked) >= math.pi * (hole['diameter']/2 - tolerance)**2)
         bores.append(dict(center=hole['origin'][:2], axis=hole['axis'], diameter=hole['diameter'], depth=hole['depth'],
+                          edge_distances=[min(value-low, high-value) for value, low, high in zip(
+                              hole['origin'][:2], (bounds.xmin, bounds.ymin), (bounds.xmax, bounds.ymax))],
                           origin=origin, through=True if clear else False if closed_end else None,
                           entrance=('+z' if open_ends[1] else '-z') if closed_end and abs(hole['axis'][2]-1) <= tolerance else None,
                           interval=proof['passage_interval_mm'], blocked_end_area=blocked))

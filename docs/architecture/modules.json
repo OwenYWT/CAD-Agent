@@ -557,6 +557,7 @@
     "backend/app/agent/multi_step.py": "M05",
     "backend/app/agent/orchestrator.py": "M05",
     "backend/app/agent/planner.py": "M05",
+    "backend/app/agent/requirements.py": "M05",
     "backend/app/agent/prompts.py": "M05",
     "backend/app/agent/recovery.py": "M05",
     "backend/app/agent/recovery_actions.py": "M05",
@@ -609,6 +610,7 @@
     "backend/app/domain/audit.py": "P00",
     "backend/app/domain/identity.py": "P00",
     "backend/app/domain/projects.py": "P00",
+    "backend/app/domain/design_state.py": "P00",
     "backend/app/domain/requirement_basis.py": "P00",
     "backend/app/domain/revisions.py": "P00",
     "backend/app/domain/runs.py": "P00",
@@ -958,6 +960,7 @@
     "backend/app/contracts/provider_budget.py": "P00",
     "backend/app/freecad/repair_capabilities.py": "M04",
     "backend/app/validation/requirement_binding.py": "M06",
+    "backend/app/validation/feature_requirements.py": "M06",
     "backend/app/workflows/work_accounting.py": "M03",
     "backend/app/services/provider_budgets.py": "M03",
     "backend/app/contracts/measurement_binding.py": "P00",
@@ -1273,7 +1276,7 @@
     "build-images/runtime-probe.json": {
       "job": "build-images",
       "kind": "runtime-probe",
-      "freecad": "1.1.4",
+      "freecad": "26.3.0",
       "operations": [
         "freecad.create_save_reopen_modify",
         "freecad.transaction_abort",

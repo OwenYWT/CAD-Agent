@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator, model_serializer
 
 from app.config import make_llm_client, settings
 from app.contracts.acceptance import AcceptanceContract, acceptance_outcome, measurement_feedback
@@ -38,6 +38,14 @@ class VisualJudgment(BaseModel):
     confidence: float = Field(ge=0, le=1)
     issues: tuple[str, ...] = ()
     suggestions: tuple[str, ...] = ()
+    coverage: dict[str, Literal["passed", "failed", "indeterminate"]] | None = None
+
+    @model_serializer(mode="wrap")
+    def preserve_evidence(self, handler):
+        result = handler(self)
+        if self.coverage is None:
+            result.pop('coverage', None)
+        return result
 
     @model_validator(mode="after")
     def match_has_sufficient_confidence(self):
@@ -101,6 +109,7 @@ def brief_with_verified_geometry(brief, geometry_record, manifest_id):
     """Only same-manifest, same-contract measured facts may inform the vision gate."""
     result=dict(brief)
     result.pop('verified_geometry',None)
+    result.pop('verified_artifacts', None)
     if not geometry_record or not brief.get('acceptance'):
         return result
     if str(geometry_record['staging_manifest_id']) != str(manifest_id):
@@ -111,6 +120,12 @@ def brief_with_verified_geometry(brief, geometry_record, manifest_id):
     if report.acceptance is None or report.acceptance.contract_sha256 != contract.digest():
         raise ValueError('visual geometry evidence belongs to another requirement contract')
     if report.outcome=='passed' and acceptance_outcome(contract,report.acceptance.evidence)=='passed':
+        if brief.get('design_state'):
+            # The same-manifest measurement lists files actually opened by the kernel.
+            # Publication and byte-for-byte selection are checked again at the seal.
+            result['verified_artifacts'] = [
+                dict(format=f.format, sha256=f.sha256) for f in report.artifacts
+            ]
         result['verified_geometry']={'evidence_id':str(geometry_record['id']),
             'staging_manifest_id':str(manifest_id),**report.acceptance.model_dump(mode='json')}
     return result
@@ -125,7 +140,7 @@ Judge visible design agreement. Exact millimeter dimensions, named property valu
 solver validity, and whether files were exported belong to kernel/artifact checks;
 do not infer them from unscaled pictures or mark a visual mismatch because pictures
 lack dimensions or export evidence. A visual pass does not certify those facts.
-The user objective and confirmed requirements are authoritative. Design-brief
+Use the objective and confirmed inputs. Explicit revisions supersede only the affected requirements. Design-brief
 assumptions are not additional requirements: never fail a model because it differs
 from an unconfirmed assumption (for example, which side an unspecified bottom hole
 opens onto). Report genuinely ambiguous requirements as uncertainty, without
@@ -140,9 +155,39 @@ replaced by one central hole. Never excuse a visible missing or extra feature.
 If the requested visible feature cannot be assessed because views are occluded or
 insufficient, return is_match:null and explain the uncertainty in issues. Do not
 turn inability to observe a feature into either a confirmed mismatch or a pass.
-Ignore cosmetic styling. Return exactly one JSON object with these keys:
-is_match (true, false, or null), confidence (0..1), issues (string array), and
-suggestions (string array). A pass requires confidence >= 0.7. Do not use markdown."""
+Ignore cosmetic styling. Below 0.7 confidence return null. Do not use markdown.
+Return a single JSON object with is_match (true, false, or null), confidence (0..1),
+issues (string array), suggestions (string array) and any required coverage."""
+
+
+_COVERAGE_PROMPT = """
+Independently audit the ordered user inputs against the current active design, obligations,
+same-artifact kernel results and rendered views. Look for omissions, local edits applied to
+the wrong component, or stale dimensions. Compare measurements to the user's actual intent.
+Do not adopt historical values, assumptions or withdrawn conditions. Add a coverage JSON object
+mapping EVERY design_state.active id to "passed", "failed" or "indeterminate". Use the matching
+obligation ids in design_state.coverage to read the measured facts. For file obligations compare
+the required formats against verified_artifacts, the files actually opened for this measurement.
+Only check presence in this candidate. Publication is a later step. For numeric conditions use
+verified_geometry with the corresponding obligation_id. A missing probe is not proof. Never infer exact dimensions
+from pixels. If coverage is incomplete, uncertain, or the latest user intent and inspection
+disagree, return is_match:null with issues. An observable contradiction must fail."""
+
+
+class ReviewEvidenceError(ValueError):
+    """Safe diagnostic code. Do not persist raw provider output as an error."""
+
+
+def verify_visual_coverage(state, judgment):
+    ids = {row['id'] for row in state['active']}
+    coverage = judgment.coverage or {}
+    if set(coverage) != ids or not ids:
+        raise ReviewEvidenceError('incomplete_coverage')
+    if judgment.is_match and any(value != 'passed' for value in coverage.values()):
+        conflicts = sorted(f'{key}={status}' for key, status in coverage.items() if status != 'passed')
+        raise ReviewEvidenceError('conflicting_coverage:' + ','.join(conflicts)[:480])
+    if judgment.is_match and any(row['evidence'] == 'unverified' for row in state['obligations'].values()):
+        raise ReviewEvidenceError('unverified_requirement')
 
 
 class DurableVisualValidator:
@@ -176,9 +221,28 @@ class DurableVisualValidator:
     ) -> tuple[VisualJudgment, dict[str, Any]]:
         if len(render_paths) != 4 or any(not path.is_file() for path in render_paths):
             raise ValueError("visual judgment requires four materialized renders")
-        if design_brief.get('verified_geometry') and (contract := design_brief.get('acceptance')):
+        state = design_brief.get('design_state')
+        if state:
+            if not design_brief.get('verified_geometry'):
+                raise ReviewEvidenceError('missing_geometry')
+            design_brief = {**design_brief, 'design_state': {k: v for k, v in state.items() if k != 'retired'}}
+        if contract := design_brief.get('acceptance'):
+            objective = contract.get('objective') or objective
             design_brief = {k: v for k, v in design_brief.items() if v and k != 'acceptance'}
-            design_brief['verified_geometry'] = measurement_feedback(contract, design_brief['verified_geometry'])
+            if design_brief.get('verified_geometry'):
+                facts = design_brief['verified_geometry']
+                feedback = measurement_feedback(contract, facts)
+                if state:
+                    evidence = {row['check_id']: row for row in facts['evidence']}
+                    for check, item in zip(contract['checks'], feedback, strict=True):
+                        row = evidence[check['check_id']]
+                        item['obligation_id'] = check['binding_ref']
+                        item['measured'] = row['measured']
+                        if check.get('pattern'):
+                            item['observations'] = row.get('details', {}).get('observations', [])[:64]
+                design_brief['verified_geometry'] = feedback
+            else:
+                design_brief['acceptance'] = {k: v for k, v in contract.items() if k != 'objective'}
         content: list[dict[str, Any]] = [
             {
                 "type": "text",
@@ -197,16 +261,46 @@ class DurableVisualValidator:
                     "image_url": {"url": f"data:image/png;base64,{encoded}"},
                 }
             )
+        system = _SYSTEM_PROMPT
+        if state:
+            keys = [item['id'] for item in state['active']]
+            schema = VisualJudgment.model_json_schema()
+            schema['properties']['coverage'] = {
+                'type': 'object', 'required': keys, 'additionalProperties': False,
+                'properties': {key: {'enum': ['passed', 'failed', 'indeterminate']} for key in keys},
+            }
+            schema['required'].append('coverage')
+            system += _COVERAGE_PROMPT + "\nReturn ONLY the JSON instance matching this schema. " \
+                "Use scalar coverage values, keep explanations in issues.\n" + json.dumps(schema)
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
+        judgment, raw = await self._read_judgment(messages)
+        if state:
+            try:
+                verify_visual_coverage(state, judgment)
+            except ReviewEvidenceError as exc:
+                if str(exc) != 'incomplete_coverage' or judgment.is_match is not True:
+                    raise
+                # A format retry cannot override an earlier negative or uncertain finding.
+                if any(status != 'passed' for status in (judgment.coverage or {}).values()):
+                    raise
+                judgment, _ = await self._read_judgment([*messages,
+                    {'role': 'assistant', 'content': raw},
+                    {'role': 'user', 'content': 'Incomplete coverage keys. Return the complete JSON with a coverage '
+                     'object keyed by ' + json.dumps(keys) + '. Check each item. Return null for any uncertainty.'}])
+                verify_visual_coverage(state, judgment)
+        if judgment.is_match is False and judgment.confidence < 0.7:
+            judgment = VisualJudgment(is_match=None, confidence=judgment.confidence,
+                                      issues=judgment.issues or ("视觉证据置信度不足",))
+        provenance = self.provenance_reader()
+        if provenance is None:
+            raise RuntimeError("vision judgment completed without provenance")
+        return judgment, provenance
+
+    async def _read_judgment(self, messages):
         reset_chat_completion_provenance()
         response = await self.client.chat.completions.create(
-            stream=True,
-            model=settings.effective_vision_model,
-            temperature=0.1,
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": _SYSTEM_PROMPT},
-                {"role": "user", "content": content},
-            ],
+            stream=True, model=settings.effective_vision_model, temperature=0.1,
+            response_format={"type": "json_object"}, messages=messages,
         )
         choices = list(getattr(response, "choices", ()) or ())
         if not choices:
@@ -218,12 +312,16 @@ class DurableVisualValidator:
             raw = raw.split("\n", 1)[-1]
             if raw.endswith("```"):
                 raw = raw[:-3].strip()
-        parsed = json.loads(raw)
-        judgment = VisualJudgment.model_validate(parsed)
-        provenance = self.provenance_reader()
-        if provenance is None:
-            raise RuntimeError("vision judgment completed without provenance")
-        return judgment, provenance
+        try:
+            return VisualJudgment.model_validate(json.loads(raw)), raw
+        except ValidationError as exc:
+            # Never persist generated values, arbitrary provider keys or raw messages.
+            codes = set()
+            for error in exc.errors(include_input=False, include_context=False, include_url=False):
+                name = next(iter(error['loc']), 'judgment')
+                field = name if name in VisualJudgment.model_fields else 'judgment'
+                codes.add(f"{field}.{error['type']}")
+            raise ReviewEvidenceError('invalid_response:' + ','.join(sorted(codes))) from exc
 
     async def report(
         self,
@@ -243,6 +341,9 @@ class DurableVisualValidator:
             )
         except asyncio.CancelledError:
             raise
+        except ReviewEvidenceError as exc:
+            return indeterminate_visual_report(
+                issue=f"visual_evidence:{exc}", renders=renders, runtime_provenance=runtime_provenance)
         except Exception as exc:
             return indeterminate_visual_report(
                 issue=f"vision_provider_unavailable:{type(exc).__name__}",
@@ -265,6 +366,7 @@ class DurableVisualValidator:
         source_code: str,
         issues: tuple[str, ...],
         suggestions: tuple[str, ...],
+        design_context: str = "",
     ) -> tuple[str, dict[str, Any]]:
         """Apply the existing targeted visual-repair prompt with provenance."""
         reset_chat_completion_provenance()
@@ -272,6 +374,7 @@ class DurableVisualValidator:
             source_code,
             list(issues),
             list(suggestions),
+            **({"design_context": design_context} if design_context else {}),
         )
         if not repaired.strip() or repaired.strip() == source_code.strip():
             raise ValueError("visual repair returned empty or unchanged source")

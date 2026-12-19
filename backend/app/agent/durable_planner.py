@@ -19,7 +19,9 @@ from app.agent.durable_plan import (
 )
 from app.agent.multi_step import BuildPhase, BuildPlan, BuildStep, PlanDecomposer
 from app.agent.planner import Planner
-from app.domain.requirement_basis import blocking_design_question, has_2d_output_intent, requested_features
+from app.domain.requirement_basis import (
+    blocking_design_question, check_drawing_proposal, has_2d_output_intent, requested_features, stated_drawing_spans,
+)
 from app.models.schemas import CADPlan, DesignBrief, DesignQuestion, ModificationPlan, ManufacturingProfile
 from app.validation.requirement_binding import extract_requirements
 
@@ -196,8 +198,12 @@ def _normalize_generation_requirements(
 
 def _drawing_dimensions(plan: CADPlan, objective: str) -> DesignQuestion | None:
     """Freeze drawing extents in model mm. Named views share one DXF, with independent axes."""
-    objective = requested_features(objective)
     dims = plan.dimensions
+    try:
+        check_drawing_proposal(objective.splitlines(), dims)
+    except ValueError:
+        return DesignQuestion(question='方案中的图纸尺寸与已确认要求冲突，请明确要保留的尺寸。')
+    objective = requested_features(objective)
 
     def value(*names):
         return next((dims[key] for name in names for key in (name, name + '_mm') if dims.get(key, 0) > 0), None)
@@ -224,6 +230,14 @@ def _drawing_dimensions(plan: CADPlan, objective: str) -> DesignQuestion | None:
                     '请明确保留外形还是净空，并说明侧壁、隔板及其他分区如何占位。'))
         dims.update(front_x=x, front_y=z, top_x=x, top_y=y, side_x=y, side_y=z)
     else:
+        stated = stated_drawing_spans(objective)
+
+        def use_span(label, *aliases):
+            if label not in stated:
+                return
+            # Only add a missing canonical alias. Conflicts require a new proposal.
+            dims.setdefault(aliases[0], stated[label])
+
         groups = re.findall(r'((?:[一二三四五六七八九\d]+层?\s*[、和与及,，]\s*)*[一二三四五六七八九\d]+)层平面图', objective)
         floors = [level for group in groups for level in re.findall(r'[一二三四五六七八九\d]+',group)]
         views = ['site'] if '总平面图' in objective else []
@@ -232,6 +246,9 @@ def _drawing_dimensions(plan: CADPlan, objective: str) -> DesignQuestion | None:
                 label = str('一二三四五六七八九'.index(label) + 1)
             views.append('floor_' + label)
         if len(set(views)) > 1:
+            if 'site' in views and '南北' in stated and '东西' in stated:
+                use_span('东西', 'site_x', 'site_width', 'site_width_mm')
+                use_span('南北', 'site_y', 'site_depth', 'site_depth_mm')
             for name in dict.fromkeys(views):
                 for axis, alias in (('x', 'width'), ('y', 'depth')):
                     mm = value(f'{name}_{axis}', f'{name}_{alias}', f'{name}_{alias}_mm')
@@ -239,6 +256,9 @@ def _drawing_dimensions(plan: CADPlan, objective: str) -> DesignQuestion | None:
                         return DesignQuestion(question=f'请明确 {name} 的面宽和进深，或说明可采用哪些概念尺寸。')
                     dims[f'{name}_{axis}'] = mm
         else:
+            if '平面图' in objective or '户型图' in objective:
+                use_span('面宽', 'envelope_width_mm', 'envelope_width', 'overall_width_mm', 'overall_width')
+                use_span('进深', 'envelope_depth_mm', 'envelope_depth', 'overall_depth_mm', 'overall_depth')
             x = value('envelope_width_mm', 'overall_width_mm', 'overall_width', 'envelope_width')
             y = value('envelope_depth_mm', 'overall_depth_mm', 'overall_depth', 'envelope_depth')
             if x or y or '平面图' in objective or '户型图' in objective:
@@ -247,12 +267,22 @@ def _drawing_dimensions(plan: CADPlan, objective: str) -> DesignQuestion | None:
                 if not x or not y:
                     return DesignQuestion(question='请补充平面图的面宽和进深及单位，或说明可采用哪些概念尺寸。')
                 dims.update(x=x, y=y)
+            else:
+                # Only bind the axes the user actually named. Unoriented profiles can rotate.
+                axes = dict(re.findall(r'(?<![a-z])([xy])\s*(?:轴|方向)?\s*(长|宽)', objective.lower()))
+                if set(axes.values()) == {'长', '宽'} and value('length') and value('width'):
+                    for axis, name in axes.items():
+                        dims.setdefault(axis, value('length' if name == '长' else 'width'))
     scales = re.findall(r'(?<!\d)1\s*[:：∶]\s*(\d+(?:\.\d+)?)', objective)
     if scales:
         dims['scale_denominator'] = float(scales[-1])
     units = re.findall(r'单位[为是用：: ]*(毫米|厘米|米|mm\b|cm\b|m\b)', objective)
     if units:
         dims['dimension_unit_mm'] = {'毫米':1,'mm':1,'厘米':10,'cm':10,'米':1000,'m':1000}[units[-1]]
+    if plan.design_brief:
+        for item in plan.design_brief.critical_dimensions:
+            if item.name in dims and item.unit == "mm":
+                item.value = dims[item.name]
     return None
 
 
@@ -284,6 +314,9 @@ class DurableAgentPlanner:
 
     @staticmethod
     def _confirmation(brief: DesignBrief) -> tuple[ConfirmationPolicy, str | None]:
+        # Versioned requirements handle clarification through the explicit question tool.
+        if brief.design_state is not None:
+            return ConfirmationPolicy.NONE, None
         question = blocking_design_question(brief.open_questions)
         if not question:
             return ConfirmationPolicy.NONE, None
@@ -334,7 +367,7 @@ class DurableAgentPlanner:
         # Preferences are context, not additional geometry source assertions.
         messages = ([{"role": "user", "content": profile.prompt_context()}] if profile else [])
         if part_references:
-            messages.append({"role": "system", "content": "此前查到的零件设计参考资料：" + json.dumps(part_references, ensure_ascii=False)})
+            messages.append({"role": "user", "content": "目录参考资料，仅供设计参考，具体配合以用户确认为准。\n" + json.dumps(part_references, ensure_ascii=False)})
         messages.append({"role": "user", "content": objective})
         result = await self.planner.plan_new(
             messages,
@@ -359,21 +392,18 @@ class DurableAgentPlanner:
             ),
             None,
         )
-        normalized = _normalize_generation_requirements(
-            result,
-            objective,
-            output_formats,
-            source_objective=source_objective,
-        )
-        normalized = _normalize_cube_requirements(
-            normalized,
-            objective,
-            source_objective=source_objective,
-        )
+        # V2 accepts a validated, source-bound proposal. A primitive keyword
+        # cannot authorize changing its topology or discarding its features.
+        if require_acceptance and acceptance_version == 'engineering-acceptance.v2':
+            normalized = result
+        else:
+            normalized = _normalize_generation_requirements(
+                result, objective, output_formats, source_objective=source_objective)
+            normalized = _normalize_cube_requirements(
+                normalized, objective, source_objective=source_objective)
         if normalized.part_type == 'profile_2d':
             supplements = [row['text'] for row in requirement_sources or () if row['source_kind']=='confirmed']
-            if supplements:
-                normalized.constraints = [*normalized.constraints, *supplements]
+            ensure_design_brief(normalized).confirmed_inputs = supplements
             question = _drawing_dimensions(normalized, '\n'.join([source_objective or objective, *supplements]))
             if question:
                 return question
@@ -654,7 +684,7 @@ class DurableAgentPlanner:
         profile = ManufacturingProfile.model_validate(manufacturing_profile) if manufacturing_profile is not None else None
         messages = ([{"role": "user", "content": profile.prompt_context()}] if profile else [])
         if part_references:
-            messages.append({"role": "system", "content": "此前查到的零件设计参考资料：" + json.dumps(part_references, ensure_ascii=False)})
+            messages.append({"role": "user", "content": "目录参考资料，仅供设计参考，具体配合以用户确认为准。\n" + json.dumps(part_references, ensure_ascii=False)})
         messages.append({"role": "user", "content": objective})
         result = await self.planner.plan_modification(
             messages,
@@ -668,6 +698,8 @@ class DurableAgentPlanner:
             return result
         if require_acceptance and (result.acceptance is None or result.acceptance.objective != objective):
             raise ValueError('modification must retain its submitted acceptance contract')
+        if not result.acceptance:
+            result.confirmed_inputs = [row['text'] for row in requirement_sources or () if row['source_kind'] == 'confirmed']
         return result
 
     def compose_modification(
@@ -678,25 +710,34 @@ class DurableAgentPlanner:
         expected_base_revision_id: UUID,
         output_formats: tuple[str, ...] = ("step", "stl"),
     ) -> AgentPlan:
+        drawing = bool(output_formats) and set(output_formats) <= {'dxf', 'svg'}
+        choices = modification.design_choices if modification.design_state else None
         brief = DesignBrief(
             intent_summary=modification.description,
-            artifact_type="custom",
-            functional_requirements=[
+            artifact_type="profile_2d" if drawing else "custom",
+            manufacturing_posture="二维图纸" if drawing else "工艺未指定" if modification.design_state else "printable",
+            assumptions=list(choices.assumptions) if choices else [],
+            functional_requirements=[r.condition for r in modification.design_state.active] if modification.design_state else [
                 *modification.new_features,
                 *(
                     f"{name}={value:g} mm"
                     for name, value in modification.target_params.items()
                 ),
             ],
-            acceptance_criteria=["修改后代码可执行并导出请求的工程文件"],
+            acceptance_criteria=([item.condition for item in modification.design_state.obligations.values()]
+                                 if modification.design_state else ["修改后代码可执行并导出请求的工程文件"]),
+            design_state=modification.design_state,
             acceptance=modification.acceptance,
+            confirmed_inputs=modification.confirmed_inputs,
             part_references=modification.part_references,
             open_questions=['必须确认：'+item for item in modification.acceptance.unresolved] if modification.acceptance else [],
         )
+        if modification.design_state:
+            apply_manufacturing_profile_to_brief(brief, modification.manufacturing_profile)
         return AgentPlan(
             objective=objective,
             operation="modify",
-            model_kind="simple",
+            model_kind="profile_2d" if drawing and modification.design_state else "simple",
             modeling_strategy=modification.modification_type,
             design_brief=brief,
             expected_base_revision_id=expected_base_revision_id,

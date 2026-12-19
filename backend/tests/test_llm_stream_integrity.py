@@ -52,7 +52,7 @@ async def adapter_response(parts):
         return stream
     adapter = ChatCompletionAdapter(SimpleNamespace(create=create), Settings(app_environment="test", llm_max_retries=0), sink=llm_usage)
     reset_chat_completion_provenance()
-    result = await adapter.create(model="requested-model", messages=[], stream=True)
+    result = await adapter.create(model="deepseek-flash", messages=[], stream=True)
     assert stream.closed
     return result
 

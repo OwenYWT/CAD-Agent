@@ -166,7 +166,7 @@ def test_receipt_queue_upgrade_preserves_legacy_holds_and_blocks_lossy_downgrade
             await model_jobs.submit(request)
             job = await model_jobs.claim()
             port = PgProviderBudget(job)
-            await port.prepare_request({'model':'kimi-k2.7-code', 'messages':[]}, provider='moonshot')
+            await port.prepare_request({'model':'deepseek-flash', 'messages':[]}, provider='deepseek')
             # Materialize the historical 0031 row contract directly. The current
             # dispatcher requires 0033 customer admission and cannot run against
             # an old schema; no provider call is involved in this migration test.
@@ -177,8 +177,8 @@ def test_receipt_queue_upgrade_preserves_legacy_holds_and_blocks_lossy_downgrade
                 row = dict((await conn.execute(text('''INSERT INTO provider_budget_reservations
                     (id,tenant_id,workflow_run_id,model_job_id,generation,logical_call_id,attempt,
                      request_digest,provider,model,policy,reserved_amount,status)
-                    VALUES(:id,:tenant,:run,:job,:generation,'legacy',1,'legacy-digest','moonshot',
-                           'kimi-k2.7-code',CAST(:policy AS jsonb),:amount,'reserved') RETURNING *'''),
+                    VALUES(:id,:tenant,:run,:job,:generation,'legacy',1,'legacy-digest','deepseek',
+                           'deepseek-flash',CAST(:policy AS jsonb),:amount,'reserved') RETURNING *'''),
                     dict(id=identity,tenant=owner.tenant_id,run=run.workflow_id,job=job['id'],
                          generation=job['generation'],policy=json.dumps(policy),amount=amount))).mappings().one())
                 month = await conn.scalar(text("SELECT to_char(now() AT TIME ZONE 'UTC','YYYY-MM')"))
@@ -207,15 +207,15 @@ def test_receipt_queue_upgrade_preserves_legacy_holds_and_blocks_lossy_downgrade
                 assert pending['status']=='dispatch_claimed' and pending['response'] is None
                 assert pending['settlement_attempts']==0 and pending['settlement_next_attempt_at'] is None
                 accounts = (await conn.execute(text('SELECT held,settled FROM provider_budget_accounts'))).mappings().all()
-                assert len(accounts)==2 and all(a['held']==Decimal('2.588672') and a['settled']==0 for a in accounts)
+                assert len(accounts)==2 and all(a['held']==Decimal('2.62144') and a['settled']==0 for a in accounts)
                 from app.services.customer_billing import account_summary
                 summary = await account_summary(conn, job['tenant_id'], job['principal_id'])
                 assert summary['plan']['monthly_provider_requests'] is None
                 assert summary['usage']['provider_requests'] == 1
                 assert summary['wallet']['balance_minor'] == 0
             assert not await recover_next_settlement()  # An absent receipt cannot be invented by migration.
-            await PgProviderBudget(job).record_receipt(row, provenance={'provider':'moonshot','request_model':'kimi-k2.7-code',
-                'model':'kimi-k2.7-code','request_hash':'legacy-digest','usage':{'prompt_tokens':1,'completion_tokens':1}},
+            await PgProviderBudget(job).record_receipt(row, provenance={'provider':'deepseek','request_model':'deepseek-flash',
+                'model':'deepseek-flash','request_hash':'legacy-digest','usage':{'prompt_tokens':1,'completion_tokens':1}},
                 response={'legacy_response':True})
             await close_database()
         asyncio.run(record_late_receipt())
@@ -229,7 +229,7 @@ def test_receipt_queue_upgrade_preserves_legacy_holds_and_blocks_lossy_downgrade
                 assert settled['response']=={'legacy_response':True}
                 assert await conn.scalar(text('SELECT status FROM model_jobs WHERE id=:id'), job)=='succeeded'
                 accounts = (await conn.execute(text('SELECT held,settled FROM provider_budget_accounts'))).mappings().all()
-                assert all(a['held']==0 and a['settled']==Decimal('0.0000335') for a in accounts)
+                assert all(a['held']==0 and a['settled']==Decimal('0.000010') for a in accounts)
             await close_database()
         asyncio.run(recover())
         command.downgrade(config, '0031_provider_budgets')

@@ -6,7 +6,7 @@ import pytest
 
 from app.api.documents import OperationRequest
 from app.freecad.contracts import FreeCADOperationPlan
-from app.freecad.selection import SelectionContextV1, SelectionError, freeze_selection, needs_selection, validate_selected_operations
+from app.freecad.selection import SelectionContextV1, SelectionError, freeze_selection, validate_selected_operations
 from app.freecad.semantic_state import project_semantic_state, bounded_agent_context
 from app.workflows.temporal import OperationContextV1
 
@@ -23,7 +23,7 @@ def example():
     return state, projection, selection
 
 
-def test_versioned_selection_rejects_foreign_stale_and_single_hole_guess():
+def test_versioned_selection_rejects_foreign_stale_and_leaves_text_to_review():
     _, projection, selection = example()
     args = {"revision_id": selection.revision_id, "state_version": 2, "objective": "修改整个孔特征的直径"}
     frozen = freeze_selection(projection, selection, **args)
@@ -31,11 +31,8 @@ def test_versioned_selection_rejects_foreign_stale_and_single_hole_guess():
     for changed in ({"state_version": 4}, {"revision_id": uuid4()}, {"feature_ids": (uuid4(),)}):
         with pytest.raises(SelectionError):
             freeze_selection(projection, selection.model_copy(update=changed), **args)
-    with pytest.raises(SelectionError, match="单孔"):
-        freeze_selection(projection, selection, **{**args, "objective": "把这个孔改成 8mm"})
-    with pytest.raises(SelectionError, match="边或面"):
-        freeze_selection(projection, selection, **{**args, "objective": "把这条边倒圆角"})
-    assert needs_selection("将这个孔扩大") and not needs_selection("将 Hole 特征的孔径改成 8mm")
+    for objective in ("把这个孔改成 8mm", "不要把这条边倒圆角，保留孔"):
+        assert freeze_selection(projection, selection, **{**args, "objective": objective}) == frozen
 
 
 def test_frozen_context_is_in_bounded_provider_input_and_blocks_wrong_feature():
@@ -110,8 +107,6 @@ def test_unique_edge_does_not_authorize_resizing_an_entire_multi_hole_feature():
         'geometry':'circular','axis':'z','extreme':'max','radius_mm':3,'center':{'x':10,'y':10,'z':6}}
     projection['features'][1]['topology_bindings']=[selector]
     selected=SelectionContextV1.model_validate({**selection.model_dump(),'topology_selector':selector})
-    with pytest.raises(SelectionError,match='子元素'):
-        freeze_selection(projection,selected,revision_id=selection.revision_id,state_version=2,objective='把这个孔的直径改成 8 mm')
     state['selection_context']=freeze_selection(projection,selected,revision_id=selection.revision_id,
         state_version=2,objective='将这个孔的边缘倒圆角')
     plan=FreeCADOperationPlan.model_validate({'document_name':'Model','operations':[

@@ -39,19 +39,19 @@ def test_prompt_has_manufacture_realistic_contract():
 
 
 def test_prompt_numeric_clarity_target_vs_hard_limit():
-    """1.2mm/250mm are design TARGETS; 0.8mm/256mm are the hard limits — both stated,
-    explicitly reconciled so the LLM doesn't see a contradiction."""
+    """Match GeometryValidator's advisory wall check and upper build-volume limit."""
     s = CODEGEN_SYSTEM_PROMPT.format(examples="")
-    assert "设计目标" in s
-    assert "硬下限 0.8mm" in s
-    assert "硬下限 256mm" in s
+    assert "设计目标为壁厚 1.2mm、最大边长 250mm" in s
+    assert "壁厚警告阈值为 0.8mm" in s
+    assert "成型空间上限为 256mm" in s
+    assert "不得为通过检查改动指定尺寸" in s
 
 
 def test_prompt_hard_limits_match_config():
-    """The hard-limit numbers quoted in the prompt must match the actual gate config."""
+    """The thresholds quoted in the prompt must match the actual gate config."""
     s = CODEGEN_SYSTEM_PROMPT.format(examples="")
-    assert f"硬下限 {settings.min_wall_mm:.1f}mm" in s        # 0.8mm
-    assert f"硬下限 {settings.build_volume_mm:.0f}mm" in s     # 256mm
+    assert f"壁厚警告阈值为 {settings.min_wall_mm:.1f}mm" in s
+    assert f"成型空间上限为 {settings.build_volume_mm:.0f}mm" in s
 
 
 # ============================================================================

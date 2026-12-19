@@ -32,6 +32,23 @@ def acceptance(objective):
     ]})
 
 
+def historical_planner_protocol():
+    """Scope a recorded submit_cad_plan fixture to its original workflow protocol."""
+    from temporalio import workflow
+    from unittest.mock import patch
+
+    original = workflow.patched
+    return patch.object(workflow, 'patched',
+                        lambda key: False if key == 'agent-v2-design-state-v1' else original(key))
+
+
+def run_historical_planner_fixture(coroutine):
+    """Only for isolated historical browser workers, never a live-model benchmark."""
+    import asyncio
+    with historical_planner_protocol():
+        return asyncio.run(coroutine)
+
+
 class IncidentRequirements(DurableAgentPlanner):
     async def requirements_generation(self, objective, **kwargs):
         return CADPlan(description=objective, part_type='custom', dimensions={}, features=[], constraints=[],

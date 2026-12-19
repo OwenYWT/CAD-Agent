@@ -17,7 +17,7 @@ from app.validation.design_analyzer import DFMGeometryResult
 @pytest.fixture(autouse=True)
 def _no_api_key(monkeypatch):
     """Hard guarantee: DFM must work with no LLM credentials at all."""
-    monkeypatch.setattr(settings, "dashscope_api_key", None)
+    monkeypatch.setattr(settings, "deepseek_api_key", None)
 
 
 @pytest_asyncio.fixture(autouse=True)

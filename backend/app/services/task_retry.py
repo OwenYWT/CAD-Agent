@@ -5,6 +5,7 @@ from sqlalchemy import text
 
 from app.db import tenant_transaction
 
+from app.domain.design_state import confirmed_design_answers
 from app.domain.projects import Permission
 from app.services.event_relay import get_task_snapshot, workflow_project_id
 from app.services.durable_submission import submit_durable_workflow
@@ -21,16 +22,7 @@ def retry_input(snapshot: dict, events=()) -> dict:
         raise ValueError('参数和恢复任务需要重新确认租约与版本，请回到属性或版本入口')
     context = OperationContextV1.model_validate(payload['operation_context']) if payload.get('operation_context') else None
     answers = list(payload.get('clarifications') or [])
-    # Only pair design questions with their accepted replies. A subsequent
-    # plan approval note must never become a design constraint.
-    question = None
-    for event_type, event in events:
-        if event_type == 'agent.requirements.question':
-            question = event
-        elif event_type == 'workflow.confirmed' and question is not None:
-            answers.append({'question': question['question'], 'answer': event['note'].strip(),
-                            **({'part_references': question['part_references']} if question.get('part_references') else {})})
-            question = None
+    answers.extend(confirmed_design_answers(events))
     return dict(
         **({'clarifications': answers} if answers else {}),
         project_id=UUID(str(snapshot['project_id'])),

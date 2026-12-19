@@ -5,10 +5,22 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+# Python bindings in sandbox/freecad_api.py. Document type namespaces (App::,
+# Part::, ...) are stored verbatim and must not be rewritten as Python imports.
+_API_ALIASES = {'App': 'FreeCAD', 'Gui': 'FreeCADGui'}
+
+
+class ModuleNotMeasured(ValueError):
+    """A valid lookup missed a module in an otherwise available catalog."""
+
+
 class CapabilityQuery(BaseModel):
     model_config=ConfigDict(extra='forbid',frozen=True)
     category: Literal['api', 'command', 'workbench', 'object_type'] = 'api'
-    module: str | None = Field(default=None, description="API module or object type namespace, e.g. PartDesign.")
+    module: str | None = Field(default=None, description=(
+        "For api, use a Python module such as FreeCAD (App) or Part. Omit to list modules. "
+        "For object_type, use the namespace before ::, such as App or PartDesign."
+    ))
     symbol: str | None = None
     offset: int = Field(default=0,ge=0)
     limit: int = Field(default=8,ge=1,le=32)
@@ -19,8 +31,9 @@ def query_capabilities(query: CapabilityQuery):
     if not path.is_file():
         raise ValueError('native API catalog has not been generated for this release')
     catalog=json.loads(path.read_text(encoding='utf-8'))
-    if catalog['freecad']!='1.1.4':
+    if catalog['freecad']!='26.3.0':
         raise ValueError('native API catalog runtime version mismatch')
+    details = {}
     if query.category != 'api':
         if query.module is not None and query.category != 'object_type':
             raise ValueError('module filter applies only to API and object type queries')
@@ -36,15 +49,27 @@ def query_capabilities(query: CapabilityQuery):
     elif query.module is None:
         entries=[{k:v for k,v in m.items() if k!='symbols'} for m in catalog['modules']]
     else:
-        modules=[m for m in catalog['modules'] if m['module']==query.module]
-        if not modules:
-            raise ValueError('module is absent from the measured native catalog')
-        if modules[0]['status']!='importable_unverified':
-            return {**modules[0],'freecad':catalog['freecad']}
-        entries=modules[0]['symbols']
+        name = _API_ALIASES.get(query.module, query.module)
+        module = next((m for m in catalog['modules'] if m['module'] == name), None)
+        if module is None:
+            raise ModuleNotMeasured('module is absent from the measured native catalog')
+        if name != query.module:
+            details['resolved_module'] = name
+        if module['status'] != 'importable_unverified':
+            return {**module, **details, 'freecad': catalog['freecad']}
+        entries = module['symbols']
         if query.symbol:
-            entries=[e for e in entries if query.symbol.casefold() in e['name'].casefold()]
-    return {'category':query.category, 'offset':query.offset,
+            symbol = query.symbol
+            if name != query.module and symbol.startswith(query.module + '.'):
+                symbol = name + symbol[len(query.module):]
+            entries = [e for e in entries if symbol.casefold() in e['name'].casefold()]
+            if not entries and query.offset == 0:
+                # A registered document type is not a callable Python symbol.
+                namespace = 'App' if name == 'FreeCAD' else name
+                qualified = f"{namespace}::{query.symbol.removeprefix(namespace + '::')}"
+                if qualified in catalog.get('registered_object_types', ()):
+                    details['related_object_types'] = [{'name': qualified, 'status': 'registered_unverified'}]
+    return {**details, 'category':query.category, 'offset':query.offset,
         'freecad':catalog['freecad'],'environment':'gui' if catalog['gui'] else 'headless',
         'functional_coverage':catalog['functional_coverage'],'total':len(entries),
         'entries':entries[query.offset:query.offset+query.limit],

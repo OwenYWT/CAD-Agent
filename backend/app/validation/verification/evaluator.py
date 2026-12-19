@@ -114,6 +114,10 @@ def _advisory_sources(plan_data: Mapping[str, Any]) -> list[tuple[str, Verificat
 
 def build_verification_targets(plan_like: Any) -> tuple[VerificationTarget, ...]:
     plan_data = _mapping_view(plan_like)
+    if _mapping_view(plan_data.get("design_brief")).get("design_state") or plan_data.get("design_state"):
+        # The authoritative probes and observations live in report.acceptance.
+        # The legacy projection only supports label-derived scalar targets.
+        return ()
     candidates = feature_candidates(plan_data)
     targets: list[VerificationTarget] = []
     seen_ids: set[str] = set()

@@ -135,11 +135,11 @@ FAILURE_CLASSES: list[FailureClass] = [
         retry_budget=0,
         gates=("ExecutionCancelled",),
     ),
-    # --- timeout: recoverable by simplifying the model ---
+    # --- timeout: optimize the construction without changing the part ---
     FailureClass(
         key="exec_timeout", label="Timeout / 超时",
-        cause="计算过于复杂导致超时", fix_hint="简化模型：减少 fillet 数量、减少布尔运算层数",
-        fix_scope="只精简最耗时的部分（减少 fillet/布尔层数），不改变整体设计意图。",
+        cause="计算过于复杂导致超时", fix_hint="优化重复计算和布尔运算顺序，保留要求的几何特征",
+        fix_scope="只调整耗时的构造，保留尺寸和特征数量。",
         retry_budget=1,
         gates=("ExecutionTimeout", "TimeoutError"),
         substrings=("Timeout", "超时"),
@@ -148,7 +148,7 @@ FAILURE_CLASSES: list[FailureClass] = [
         key="exec_oom",
         label="ExecutionOOM",
         cause="模型计算超过内存上限",
-        fix_hint="简化模型：减少高密度网格、复杂布尔和一次性特征数量",
+        fix_hint="分批构造并复用中间结果，保留指定精度及特征数量",
         fix_scope="只精简造成内存峰值的网格或布尔步骤，不改变关键尺寸和设计意图。",
         retry_budget=1,
         gates=("ExecutionOOM", "MemoryError", "OOMError", "OutOfMemoryError"),
@@ -194,8 +194,8 @@ FAILURE_CLASSES: list[FailureClass] = [
     ),
     FailureClass(
         key="fillet_too_large", label="BRep_API: not done",
-        cause="fillet/chamfer 半径过大", fix_hint="减小到最短边的 25%，或直接删掉 .fillet() 调用",
-        fix_scope="只改 .fillet()/.chamfer() 这一行：删除该调用或把半径降到最短边的 25%。不要重写其它部分。",
+        cause="内核操作失败，需定位具体步骤", fix_hint="核对失败操作。fillet/chamfer 检查选边、邻面和构造顺序",
+        fix_scope="换用等效构造，保留指定的圆角、倒角和尺寸。",
         substrings=("BRep_API: not done",),
     ),
     FailureClass(

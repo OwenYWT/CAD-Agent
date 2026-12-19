@@ -72,10 +72,10 @@ def validate_modification_dimension_targets(
     """Require changed source dimensions to reach the same semantic parameter."""
     if modification is None:
         return
-    if not re.search(r"改(?:为|成)|修改|调整|change|set|increase|decrease|make", objective, re.I):
-        return
-    from app.validation.requirement_binding import extract_source_requirements
+    from app.validation.requirement_binding import extract_source_requirements, is_dimension_edit
 
+    if not is_dimension_edit(objective):
+        return
     extracted = extract_source_requirements(
         objective,
         verified_state=verified_state,
@@ -97,7 +97,8 @@ def validate_modification_dimension_targets(
             continue
         if not is_whole_world_scope(row['scope']):
             continue
-        if row.get("source_input_id", "objective") != "objective":
+        if (row.get("source_input_id", "objective") != "objective"
+                and row["requirement_id"] not in extracted.get("revised_ids", ())):
             continue
         if (row.get("derivation") or {}).get("rule") == "sealed_independent_measurement.v1":
             continue
@@ -150,6 +151,23 @@ def validate_new_acceptance(contract) -> None:
                 'Do not list a supported STEP/STL/FCStd format as unavailable solely because '
                 'it is outside geometry measurements. Retain the requested outputs in the plan; '
                 'a specific unsupported export feature must be described explicitly.')
+    validate_measurement_geometry(contract)
+    for check in contract.checks:
+        scope = check.scope
+        if check.kind == 'planar_gap':
+            quote = check.source_quote
+            context = getattr(contract, 'source_context', None)
+            external = context and any(ref.source_quote == quote for ref in context.external_references)
+            material = re.search(r'壁厚|板厚|底厚|(?:底板|上盖).*厚|wall\s+thickness|plate\s+thickness', quote, re.I)
+            air = re.search(r'间隙|夹口|开口|腔体|空腔|gap|opening|cavity', quote, re.I)
+            if material and not air and not external:
+                raise ValueError(f'{check.check_id}: planar_gap measures empty space, not material '
+                    'thickness. Retain the wall requirement and use a supported wall_thickness '
+                    'measurement; do not change the model or downgrade coverage to pass.')
+
+
+def validate_measurement_geometry(contract) -> None:
+    """Validate numeric probes without interpreting any design text."""
     for check in contract.checks:
         scope = check.scope
         if check.kind == 'void_connected':
@@ -161,13 +179,3 @@ def validate_new_acceptance(contract) -> None:
                 raise ValueError(f'{check.check_id}: connectivity probes must be distinct and strictly '
                     'inside the region, never on its boundary; extend the declared region beyond '
                     'an exterior probe. Correct the measurement instruction before freezing it.')
-        if check.kind == 'planar_gap':
-            quote = check.source_quote
-            context = getattr(contract, 'source_context', None)
-            external = context and any(ref.source_quote == quote for ref in context.external_references)
-            material = re.search(r'壁厚|板厚|底厚|(?:底板|上盖).*厚|wall\s+thickness|plate\s+thickness', quote, re.I)
-            air = re.search(r'间隙|夹口|开口|腔体|空腔|gap|opening|cavity', quote, re.I)
-            if material and not air and not external:
-                raise ValueError(f'{check.check_id}: planar_gap measures empty space, not material '
-                    'thickness. Retain the wall requirement and use a supported wall_thickness '
-                    'measurement; do not change the model or downgrade coverage to pass.')

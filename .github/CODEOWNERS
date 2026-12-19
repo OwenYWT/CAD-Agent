@@ -4,5 +4,5 @@
 /scripts/ci/ @OwenYWT
 /scripts/release/ @OwenYWT
 /docs/architecture/ @OwenYWT
-/.agents/skills/cad-agent-review/ @OwenYWT
+/docs/qa/code-review/references/ @OwenYWT
 /backend/tests/fixtures/released-histories/ @OwenYWT

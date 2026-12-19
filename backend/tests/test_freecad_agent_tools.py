@@ -66,6 +66,82 @@ async def test_discover_describe_and_dispatch_actual_api_operation_contract():
 
 
 @pytest.mark.asyncio
+async def test_repeated_app_varset_discovery_can_still_dispatch_a_native_program():
+    # Both reads occurred before the first CAD attempt in the reported workflow.
+    query = {"category": "api", "module": "App", "symbol": "VarSet", "limit": 5}
+    program = {
+        "source": "drivers = document.addObject('App::VarSet', 'Drivers')\n"
+                  "drivers.addProperty('App::PropertyLength', 'SizeZ', 'Variables')\n"
+                  "drivers.SizeZ = 10\n"
+                  "block = document.addObject('Part::Box', 'Block')\n"
+                  "block.setExpression('Height', 'Drivers.SizeZ')",
+        "objects": ["Block"], "formats": ["fcstd", "step", "stl"],
+    }
+    provider = ProviderTurns(
+        [call("freecad_discover", query, "first")],
+        [call("freecad_discover", query, "second")],
+        [call("freecad_execute_api", program, "build")],
+    )
+    result = await generate(provider)
+    messages = provider.requests[-1]["messages"]
+    replies = [m for m in messages if m["role"] == "tool"]
+    assert [m["tool_call_id"] for m in replies] == ["first", "second"]
+    first, second = [json.loads(m["content"])["capability_result"] for m in replies]
+    assert first["category"] == "api" and first["entries"] == []
+    assert first["resolved_module"] == "FreeCAD"
+    assert first["related_object_types"] == [{"name": "App::VarSet", "status": "registered_unverified"}]
+    assert first["functional_coverage"] == "not_certified_by_discovery"
+    assert second["repeated"] and second["related_object_types"] == first["related_object_types"]
+    assert result.provenance["capability_calls"][0]["request"]["module"] == "App"
+    assert result.provenance["execution_tool_call"]["id"] == "build"
+    assert result.operation_plan.operations[0].args["source"] == program["source"]
+
+
+@pytest.mark.asyncio
+async def test_absent_modules_are_read_misses_without_spending_plan_rejections():
+    provider = ProviderTurns(
+        [call("freecad_discover", {"module": "UnknownModule"}, "a")],
+        [call("freecad_discover", {"module": "AnotherUnknown"}, "b")],
+        [call("freecad_execute", {**_valid_plan(), "confirmed": True}, "invalid")],
+        [call("freecad_execute", _valid_plan(), "build")],
+    )
+    result = await generate(provider)
+    replies = [json.loads(m["content"]) for m in provider.requests[-1]["messages"] if m["role"] == "tool"]
+    for reply in replies[:2]:
+        assert reply["capability_result"]["status"] == "module_not_found"
+        assert reply["capability_result"]["entries"] == []
+    assert replies[2]["status"] == "rejected" and replies[2]["executed"] is False
+    assert result.provenance["execution_tool_call"]["id"] == "build"
+
+
+@pytest.mark.asyncio
+async def test_unknown_module_lookup_still_obeys_the_call_budget():
+    from app.freecad.contracts import FreeCADPlanningError
+
+    provider = ProviderTurns(*[
+        [call("freecad_discover", {"module": f"Unknown{i}"}, f"lookup-{i}")] for i in range(3)
+    ])
+    with pytest.raises(FreeCADPlanningError) as stopped:
+        await FreeCADOperationGenerator(client=provider, provenance_reader=_provenance)._complete(
+            user_payload={"task": "generate"}, generator_kind="freecad_operations",
+            output_formats=("step",), max_tool_calls=2)
+    assert stopped.value.code == "agent_tool_budget_exhausted" and len(provider.requests) == 2
+
+
+def test_discovery_only_recovers_from_a_missing_module(tmp_path, monkeypatch):
+    from app.freecad import api_catalog
+
+    args = {"module": "UnknownModule"}
+    assert read_tool("freecad_discover", args, state=None)["status"] == "module_not_found"
+    monkeypatch.setattr(api_catalog, "__file__", str(tmp_path / "api_catalog.py"))
+    with pytest.raises(ValueError, match="has not been generated"):
+        read_tool("freecad_discover", args, state=None)
+    (tmp_path / "api_catalog.json").write_text(json.dumps({"freecad": "old"}))
+    with pytest.raises(ValueError, match="version mismatch"):
+        read_tool("freecad_discover", args, state=None)
+
+
+@pytest.mark.asyncio
 async def test_inspection_can_page_beyond_three_calls_without_losing_measured_values():
     provider = ProviderTurns(*[
         [call("freecad_inspect", {"objects": ["Pad"], "fields": ["properties"], "offset": i, "limit": 1}, f"read_{i}")]

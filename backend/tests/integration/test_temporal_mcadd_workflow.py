@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import math
 import os
 import signal
 import socket
@@ -97,8 +96,7 @@ def provider_credentials_are_scoped_to_live_cases(request, monkeypatch):
     if request.node.originalname not in live:
         # The same invocation may include live-provider and controlled cases.
         # Credentials must not silently change assertions in controlled cases.
-        for name in ("moonshot_api_key", "dashscope_api_key", "azure_openai_api_key"):
-            monkeypatch.setattr(settings, name, None)
+        monkeypatch.setattr(settings, "deepseek_api_key", None)
 
 
 @pytest.fixture(autouse=True)
@@ -177,9 +175,7 @@ async def external_lifecycle(migrated_database):
         "sandbox_runtime": settings.sandbox_runtime,
         "sandbox_command": settings.sandbox_command,
         "sandbox_image": settings.sandbox_image,
-        "moonshot_api_key": settings.moonshot_api_key,
-        "dashscope_api_key": settings.dashscope_api_key,
-        "azure_openai_api_key": settings.azure_openai_api_key,
+        "deepseek_api_key": settings.deepseek_api_key,
         "vision_model": settings.vision_model,
     }
     settings.database_url = TEST_DATABASE_URL
@@ -196,9 +192,9 @@ async def external_lifecycle(migrated_database):
         or os.environ.get("CAD_AGENT_TEST_REAL_VISION") == "1"
     )
     if real_provider:
-        settings.moonshot_api_key = os.environ.get(
-            "MOONSHOT_API_KEY",
-            settings.moonshot_api_key,
+        settings.deepseek_api_key = os.environ.get(
+            "DEEPSEEK_API_KEY",
+            settings.deepseek_api_key,
         )
         settings.vision_model = os.environ.get(
             "VISION_MODEL",
@@ -208,9 +204,7 @@ async def external_lifecycle(migrated_database):
         # These tests intentionally cover durable orchestration without external
         # provider calls. Keep them hermetic regardless of the pytest cwd or a
         # developer's local backend/.env.
-        settings.moonshot_api_key = None
-        settings.dashscope_api_key = None
-        settings.azure_openai_api_key = None
+        settings.deepseek_api_key = None
     reset_temporal_client()
     reset_object_store_client()
     get_execution_backend.cache_clear()
@@ -486,22 +480,13 @@ async def test_agent_v2_real_freecad_generation_validation_seal_and_commit(scope
     from app.services.cloud_documents import document_snapshot, document_events, DocumentConflict
     from app.services.feature_annotations import save_annotation
     semantic = await document_snapshot(owner, initial.branch_id)
-    # Both a native Hole and a circular through-all Pocket represent the user's
-    # requested geometry. Names and that modeling choice are not requirements.
-    holes = [f for f in semantic['features'] if f['type'] in {'PartDesign::Hole', 'PartDesign::Pocket'}]
-    assert len(holes) == 1, [(f['type'], f['kernel_name']) for f in semantic['features']]
-    hole_feature = holes[0]
-    def assert_centered_cut(feature, radius):
-        shape = feature['shape']
-        low, high = shape['bounds_mm']['min'], shape['bounds_mm']['max']
-        assert [b-a for a,b in zip(low, high)] == pytest.approx([100,60,10])
-        assert shape['volume'] == pytest.approx(100*60*10 - math.pi*radius**2*10)
-        circular = [b for b in feature['topology_bindings'] if b['geometry'] == 'circular']
-        assert len(circular) == 2
-        for binding in circular:
-            assert binding['radius_mm'] == pytest.approx(radius)
-            assert [binding['center']['x']-low[0], binding['center']['y']-low[1]] == pytest.approx([50,30])
-        assert sorted(b['center']['z'] for b in circular) == pytest.approx([low[2], high[2]])
+    # Annotate only the actual delivered component. A named pocket or cylinder
+    # elsewhere in the document cannot prove the existence of the requested cut.
+    native = json.loads(await get_object(artifacts['state']['object_key']))
+    exported = [o['name'] for o in native['objects'] if o.get('release_component')]
+    assert len(exported) == 1, exported
+    hole_feature = next(f for f in semantic['features'] if f['kernel_name'] == exported[0])
+    from tests.plate_geometry import assert_centered_cut
     assert_centered_cut(hole_feature, 3)
     annotation = dict(revision_id=generated_revision_id, expected_version=0,
         annotation_id=uuid4(), role='定位孔', intent='保持同心，适配定位销直径')
@@ -606,10 +591,10 @@ async def test_agent_v2_real_freecad_generation_validation_seal_and_commit(scope
     modified_state = json.loads(modified_state_bytes)
     objects = {item["name"]: item for item in modified_state["objects"]}
     assert hole_feature['kernel_name'] in objects
-    chamfers = [obj for obj in objects.values() if obj['type_id'] == 'PartDesign::Chamfer']
-    assert len(chamfers) == 1 and chamfers[0]['properties']['Size'].startswith('1.00 mm')
+    assert sum(bool(obj.get('release_component')) for obj in objects.values()) == 1
 
-    # Verify final artifacts, not the upstream Hole feature hidden by Chamfer.
+    # The independent oracle below requires the exact 1 mm chamfer on all
+    # twelve outer edges and unchanged mouths in both final solids.
     import tempfile
     from pathlib import Path
     with tempfile.TemporaryDirectory(prefix='chamfer-final-') as directory:
@@ -1186,6 +1171,7 @@ class _NativeNegativeVisual:
     pytest.param('required','failed',1, None, id='required-failed-1'),
     pytest.param('required','indeterminate',0, None, id='required-indeterminate-0'),
 ])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_native_visual_negative_budget_with_real_kernel(mode, outcome, expected_repairs, history, monkeypatch):
     """T10: real PG/Temporal/FreeCAD/render/S3; controlled provider negatives."""
     from temporalio import workflow
@@ -3692,6 +3678,7 @@ class _RequirementsToolFixture:
 
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('wrong_dimension', [False, True])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_unsupported_measurement_reaches_native_execution_but_cannot_certify_success(wrong_dimension):
     from app.services.workflow_admission import create_document_workflow
     class UnsupportedMeasurement(DurableAgentPlanner):
@@ -3844,6 +3831,7 @@ class _CurvedPanelToolFixture:
     (2,'advisory',False),(2,'required',False),(3,'advisory',False),
     (2,'advisory',True),(2,'required',True)], ids=[
         '2-advisory', '2-required', '3-advisory', '2-advisory-invalid-repair', '2-required-invalid-repair'])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_curved_panel_tool_requires_whole_material_thickness_before_commit(required_thickness,dfm_mode,invalid_repair):
     from app.services.workflow_admission import create_document_workflow
     from app.workflows.agent_v2 import McadAgentWorkflowV2
@@ -4079,6 +4067,7 @@ class _SlowCheckpointFixture(_CheckpointToolFixture):
 
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('interruption',['generation','execution','cancel'])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_freecad_checkpoint_survives_worker_restart_without_rebuilding_base(interruption,monkeypatch):
     from app.services.workflow_admission import create_document_workflow
     from tests.native_runtime import native_execution_active
@@ -4156,12 +4145,14 @@ async def test_freecad_checkpoint_survives_worker_restart_without_rebuilding_bas
 
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.skipif(not REAL_FREECAD_AGENT, reason='paid FreeCAD tool provider explicitly enabled')
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_agent_v2_live_freecad_tools_contract():
     await test_native_engineering_acceptance_gates_commit(6, 'live_tools')
 
 
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.skipif(not REAL_FREECAD_AGENT, reason='paid checkpoint provider explicitly enabled')
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_agent_v2_live_freecad_checkpoint_contract():
     await test_native_engineering_acceptance_gates_commit(6, 'live_checkpoints')
 
@@ -4169,6 +4160,7 @@ async def test_agent_v2_live_freecad_checkpoint_contract():
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('required_diameter',[6,7])
 @pytest.mark.parametrize('execution_path',['typed','api','api_named_document','api_export_repair','tools','tool_repair','checkpoint','checkpoint_repair','requirements_tool'])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_native_engineering_acceptance_gates_commit(required_diameter,execution_path,output_formats=('step','stl')):
     """Real Temporal→FreeCAD→STEP→S3→DB→seal/commit, controlled requirements/vision.
 
@@ -4193,7 +4185,10 @@ async def test_native_engineering_acceptance_gates_commit(required_diameter,exec
         _LiveToolProvider() if execution_path=='live_tools' else
         _CheckpointToolFixture(fail_first=execution_path=='checkpoint_repair') if execution_path.startswith('checkpoint') else
         _NativeAPIProgramFixture(document_name='BEFORE_AFTER_PROGRAM_STATUS_INVOCATION_MODULES_GUI') if execution_path=='api_named_document' else
-        _NativeAPIProgramFixture(missing_export=execution_path=='api_export_repair') if execution_path in {'api','api_export_repair'} else
+        # The requirement fixture answers only planning calls. Use the same independent
+        # 6 mm native program for both the matching and mismatching measurement targets.
+        _NativeAPIProgramFixture(missing_export=execution_path=='api_export_repair')
+        if execution_path in {'api','api_export_repair','requirements_tool'} else
         _NativeToolProgramFixture(fail_first=execution_path=='tool_repair') if execution_path in {'tools','tool_repair'} else None)
     durable_planner=_EngineeringAcceptancePlanner(required_diameter)
     requirements_provider=None
@@ -4330,12 +4325,14 @@ async def test_native_engineering_acceptance_gates_commit(required_diameter,exec
 
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('required_diameter',[6,7])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_native_stl_only_delivery_keeps_exact_acceptance(required_diameter):
     await test_native_engineering_acceptance_gates_commit(required_diameter,'typed',output_formats=('stl',))
 
 
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('gap', [24, 25, 26])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_original_hook_intake_binds_external_input_and_gates_persisted_candidate(gap):
     from app.models.workflow_requests import OperationContextV1
     from app.domain.requirement_basis import RequirementBasisV1
@@ -4399,6 +4396,7 @@ async def test_original_hook_intake_binds_external_input_and_gates_persisted_can
                                  'source_global','source_global_split','source_global_reverse','source_design_global',
                                  'motor_bracket', 'draped_vase'])
 @pytest.mark.parametrize('valid', [True,False], ids=['correct','wrong-geometry'])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_intake_semantics_admission_native_measurement_and_commit(name, valid):
     from app.models.workflow_requests import OperationContextV1
     from app.workflows.temporal import start_mcad_agent_v2_workflow
@@ -4474,6 +4472,7 @@ async def test_intake_semantics_admission_native_measurement_and_commit(name, va
 
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('variant',['good','wrong_groove','off_center_hole','unknown_missing_material'])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_complete_assembly_geometry_controls_review_commit_and_replay(variant):
     from app.models.workflow_requests import OperationContextV1
     from app.workflows.temporal import start_mcad_agent_v2_workflow
@@ -4635,6 +4634,7 @@ async def test_quantity_punctuation_reaches_model_admission_and_preserves_head(c
 
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('explicit_two', [True, False], ids=['explicit-two', 'default-one'])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_v2_requirements_multi_solid_binding_and_commit(explicit_two, *, return_context=False):
     """Controlled proposals; all execution, independent gates and persistence are real."""
     from tests.constraint_incident import IncidentRequirements, fixture_provenance
@@ -4727,6 +4727,7 @@ async def test_v2_requirements_multi_solid_binding_and_commit(explicit_two, *, r
 
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('required_height',[3,4])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_selected_local_measurement_survives_native_edit_and_gates_commit(required_height):
     from app.agent.durable_plan import ValidationGatePolicy,GateMode
     from app.models.schemas import ModificationPlan
@@ -4768,7 +4769,9 @@ async def test_selected_local_measurement_survives_native_edit_and_gates_commit(
             from app.services import llm_usage
             from tests.test_llm_stream_integrity import Stream
             async def create(**request):
-                assert str(selected['id']) in request['messages'][0]['content']
+                # Selected features belong to the document data, outside system instructions.
+                assert any(str(selected['id']) in message['content']
+                           for message in request['messages'] if message['role'] == 'user')
                 assert request['stream']
                 return Stream([ChatCompletionChunk(id='controlled-local-selection',
                     object='chat.completion.chunk',created=1,model='controlled-proposals',choices=[{
@@ -4827,6 +4830,7 @@ async def test_selected_local_measurement_survives_native_edit_and_gates_commit(
 
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('connected_fixture', [True, False], ids=['valid-baseline', 'original-self-intersecting-baseline'])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_constraint_patch_incident_full_chain_and_owned_evidence(connected_fixture):
     from tests.constraint_incident import IncidentRequirements, IncidentGenerator
     from app.services.workflow_admission import create_document_workflow
@@ -4959,6 +4963,7 @@ async def test_constraint_patch_incident_full_chain_and_owned_evidence(connected
 
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('scenario', ['success', 'wrong-gap', 'budget', 'crossed-incident', 'constraint-handoff'])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_profile_replan_full_chain_preserves_acceptance_and_checkpoints(scenario):
     from tests.profile_replan_scenario import ProfileRequirements, ProfileGenerator
     from tests.e2e.profile_replan_fixture import acceptance
@@ -5045,6 +5050,7 @@ async def test_profile_replan_full_chain_preserves_acceptance_and_checkpoints(sc
 
 
 @pytest.mark.asyncio(loop_scope='module')
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_two_failed_cuts_repair_locally_then_measure_and_commit():
     from tests.cut_repair_scenario import CutRequirements, CutGenerator, acceptance
     from app.services.workflow_admission import create_document_workflow
@@ -5097,6 +5103,7 @@ async def test_two_failed_cuts_repair_locally_then_measure_and_commit():
 
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('repair_budget', [2, 8])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_multiple_cuts_and_constraints_repair_from_retained_plan_then_commit(repair_budget, monkeypatch, geometry_failure=False):
     from tests.multiple_cut_scenario import MultipleCutRequirements, MultipleCutGenerator, FIXTURE
     from app.services.workflow_admission import create_document_workflow
@@ -5202,6 +5209,7 @@ async def test_multiple_cuts_and_constraints_repair_from_retained_plan_then_comm
 
 
 @pytest.mark.asyncio(loop_scope='module')
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_geometry_repair_after_five_native_repairs_uses_own_budget(monkeypatch):
     await test_multiple_cuts_and_constraints_repair_from_retained_plan_then_commit(8, monkeypatch, geometry_failure=True)
 
@@ -5355,6 +5363,7 @@ async def test_live_durable_three_edit_trajectory():
      '上盖坐标范围为 X=90 至 170 mm、Y=0 至 55 mm、Z=0 至 3 mm。'
      '盒体或上盖各有4个直径6mm的通孔。两个独立实体。', 12, 6, False, 'model_contract_only'),
 ])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_native_model_contract_drives_geometry_and_review(objective, depth, diameter, omit_through, expected):
     await _native_source_semantics_candidate_contract(objective, depth, diameter, omit_through, expected)
 
@@ -5368,6 +5377,7 @@ async def test_native_model_contract_drives_geometry_and_review(objective, depth
     pytest.param('贯穿圆孔直径4.6mm', 12, True, 'model_contract_only', id='omitted-predicate-review-rejected'),
     pytest.param('孔径4.6mm，孔沿曲折路径贯穿', 12, False, 'agent_geometry_validation_failed', id='unknown-path-rejected'),
 ])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_predicate_proposals_are_frozen_and_measured(objective, depth, omit_through, expected):
     await _native_source_semantics_candidate_contract(objective, depth, 4.6, omit_through, expected,
         commit=expected == 'passed', require_passage_evidence=True)
@@ -5378,6 +5388,7 @@ async def test_predicate_proposals_are_frozen_and_measured(objective, depth, omi
     pytest.param('2个直径4mm的通孔。', id='confirmed-second-group'),
     pytest.param('孔径4mm。', id='confirmed-conflicting-diameter'),
 ])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_cross_source_hole_proposals_remain_model_owned(dimensions):
     await _native_source_semantics_candidate_contract('板80×40×8mm，2个直径6mm的通孔。',
         8, 6, False, 'model_contract_only', basis_dimensions=dimensions)
@@ -5393,12 +5404,14 @@ async def test_cross_source_hole_proposals_remain_model_owned(dimensions):
     pytest.param([6, 6, 4, 4], 2, 'agent_geometry_validation_failed', id='blind'),
     pytest.param([], None, 'agent_geometry_validation_failed', id='zero'),
 ])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_mixed_hole_populations_gate_review_and_commit(diameters, blind, expected):
     await _native_source_semantics_candidate_contract('板80×40×8mm，2个直径6mm的通孔，2个直径4mm的通孔。',
         8, 6, False, expected, mixed_holes=diameters, blind_index=blind, commit=expected == 'passed')
 
 
 @pytest.mark.asyncio(loop_scope='module')
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_additive_cross_source_hole_populations_reach_commit():
     await _native_source_semantics_candidate_contract('板80×40×8mm，2个直径6mm的通孔。',
         8, 6, False, 'passed', basis_dimensions='另有2个直径4mm的通孔。',
@@ -5407,6 +5420,7 @@ async def test_additive_cross_source_hole_populations_reach_commit():
 
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('extra_cut', ['conical', 'square'])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_unenumerated_through_holes_cannot_create_candidates(extra_cut):
     await _native_source_semantics_candidate_contract('板80×40×8mm，2个直径6mm通孔+2个直径4mm通孔。',
         8, 6, False, 'agent_geometry_validation_failed', mixed_holes=[6, 6, 4, 4], extra_cut=extra_cut)
@@ -5414,6 +5428,7 @@ async def test_unenumerated_through_holes_cannot_create_candidates(extra_cut):
 
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('grouped', [True, False], ids=['grouped', 'ordinary'])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_nurbs_blind_bore_cannot_create_candidates(grouped):
     objective = '板80×40×8mm，' + ('2个直径6mm通孔+2个直径4mm通孔。' if grouped else '4个孔。')
     await _native_source_semantics_candidate_contract(objective, 8, 6, False,
@@ -5421,6 +5436,7 @@ async def test_nurbs_blind_bore_cannot_create_candidates(grouped):
 
 
 @pytest.mark.asyncio(loop_scope='module')
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_plus_joined_hole_groups_reach_review_and_commit():
     await _native_source_semantics_candidate_contract('板80×40×8mm，2个直径6mm通孔+2个直径4mm通孔。',
         8, 6, False, 'passed', mixed_holes=[6, 6, 4, 4], commit=True)
@@ -5437,6 +5453,7 @@ async def test_plus_joined_hole_groups_reach_review_and_commit():
     pytest.param('孔钻到另一个零件里', 6, False, 'model_contract_only', id='unknown-action'),
     pytest.param('孔要穿过未知对象', 6, False, 'model_contract_only', id='unknown-target'),
 ])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_f01_passage_proposals_preserve_contract_and_geometry_gate(clause, depth, omit_through, expected):
     await _native_source_semantics_candidate_contract(f'板40×30×12mm，孔径6mm，{clause}。',
         depth, 6, omit_through, expected, commit=expected == 'passed', require_passage_evidence=True)
@@ -5451,6 +5468,7 @@ async def test_f01_passage_proposals_preserve_contract_and_geometry_gate(clause,
     pytest.param('沿未知路径的圆孔直径6mm', 6, False, 'model_contract_only', id='unknown-prefix'),
     pytest.param('请创建一个沿未知路径的圆孔直径6mm', 6, False, 'model_contract_only', id='request-unknown-prefix'),
 ])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_f02_nominal_proposals_preserve_contract_and_geometry_gate(clause, depth, omit_through, expected):
     await _native_source_semantics_candidate_contract(f'板40×30×12mm，{clause}。',
         depth, 6, omit_through, expected, commit=expected == 'passed', require_passage_evidence=True)
@@ -5465,6 +5483,7 @@ async def test_f02_nominal_proposals_preserve_contract_and_geometry_gate(clause,
     pytest.param('两端开口的圆孔直径6mm。', '板40×30×12mm', 6, False, 'agent_geometry_validation_failed', id='nominal-split-blind'),
     pytest.param('盖板孔径6mm，孔要穿过整块板。', '板40×30×12mm', 12, False, 'model_contract_only', id='different-owner'),
 ])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_f03_cross_field_proposals_preserve_contract_and_geometry_gate(objective, dimensions, depth, omit_through, expected):
     await _native_source_semantics_candidate_contract(objective, depth, 6, omit_through, expected,
         basis_dimensions=dimensions, commit=expected == 'passed', require_passage_evidence=True)
@@ -5705,6 +5724,7 @@ async def _native_source_semantics_candidate_contract(objective, depth, diameter
 
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('lid_diameter', [3.4, 4.0])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_component_source_scopes_gate_review_and_commit(lid_diameter):
     objective = ('盒体外部长方体坐标范围为 X=0 至 80 mm、Y=0 至 55 mm、Z=0 至 32 mm。'
         '4个直径4.5mm的通孔。'
@@ -5724,6 +5744,7 @@ async def test_component_source_scopes_gate_review_and_commit(lid_diameter):
     pytest.param('各有', 4, 4, 5, 6, False, id='box-wrong-diameter'),
     pytest.param('均有', 4, 4, 6, 5, False, id='lid-wrong-diameter'),
 ])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_distributed_components_gate_review_and_commit(phrase, box_count, lid_count,
                                                             box_diameter, lid_diameter, passed):
     objective = ('盒体坐标范围为 X=0 至 80 mm、Y=0 至 55 mm、Z=0 至 32 mm。'
@@ -5835,6 +5856,7 @@ async def _component_source_candidate_contract(objective, box_count, lid_count, 
 
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('proposal', ['valid', 'wrong-diameter', 'missing-contract'])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_cadquery_modification_requires_semantic_acceptance(proposal):
     from app.agent.durable_plan import ValidationGatePolicy, GateMode
     from app.contracts.acceptance_v2 import AcceptanceContractV2
@@ -5919,6 +5941,7 @@ async def test_cadquery_modification_requires_semantic_acceptance(proposal):
 
 
 @pytest.mark.asyncio(loop_scope='module')
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_native_reference_survives_checkpoint_commit_reload_and_selected_modify(tmp_path):
     """Fixed provider plans; real Temporal, object store, reference authority and FreeCAD."""
     from app.agent.durable_plan import ValidationGatePolicy, GateMode
@@ -6105,3 +6128,85 @@ print('CAD_NATIVE_REFERENCE_SERVICE_READBACK=passed')
             assert process.returncode==0 and b'CAD_NATIVE_REFERENCE_SERVICE_READBACK=passed' in output,output.decode()
         await Replayer(workflows=[McadAgentWorkflowV2]).replay_workflow(await handle.fetch_history())
     assert operations.calls==3
+
+
+@pytest.mark.asyncio(loop_scope='module')
+async def test_reviewed_design_state_survives_native_delivery_and_reload():
+    await _reviewed_native_delivery(correct_attribution=False)
+
+
+@pytest.mark.asyncio(loop_scope='module')
+async def test_corrected_attribution_survives_native_delivery_and_reload():
+    await _reviewed_native_delivery(correct_attribution=True)
+
+
+async def _reviewed_native_delivery(*, correct_attribution):
+    """New protocol, including the real measurement, evidence, seal and reload boundaries."""
+    from app.agent.planner import Planner
+    from app.services.revision_validation import revision_design_history, revision_geometry_baseline
+    from app.workflows.temporal import start_mcad_agent_v2_workflow
+    from tests.test_freecad_agent_tools import ProviderTurns, call
+
+    class Review(_V2PassingVisualStub):
+        async def judge(self, *, design_brief, **kwargs):
+            assert design_brief['verified_geometry']['evidence']
+            assert {row['format'] for row in design_brief['verified_artifacts']} == {'step', 'stl'}
+            if correct_attribution:
+                assert design_brief['assumptions'] == ['从上表面进刀']
+                assert '从上表面进刀' not in design_brief['functional_requirements']
+            judgment, provenance = await super().judge(**kwargs)
+            coverage = {row['id']: 'passed' for row in design_brief['design_state']['active']}
+            return judgment.model_copy(update=dict(coverage=coverage)), provenance
+
+    owner, project_id, initial = await _seed_project('native-design-state')
+    objective = '长60宽40厚8毫米的平板，居中开一个直径6毫米的通孔。'
+    turns = [dict(question='修改什么？', answer=a) for a in ('宽度再加一厘米', '撤销加宽，孔不变')]
+    active, obligations = [], []
+    for name, axis, value in (('length', [1,0,0], 60), ('width', [0,1,0], 40),
+                              ('thickness', [0,0,1], 8), ('bore', None, 6)):
+        ref = dict(id=name, source_id='t1', quote=objective, condition=f'{name} {value} mm')
+        active.append(dict(**ref, part_id='plate', feature_id=name, values_mm={name: value}))
+        measurement = (dict(kind='overall_dimension', scope=dict(axis=axis),
+                            comparison=dict(op='eq', value=value, unit='mm')) if axis else
+                       dict(kind='feature_pattern', pattern=dict(feature='bore', count=1, diameter=value,
+                            centered=True, through=True, total_bores=1), comparison=dict(op='eq', value=1, unit='count')))
+        obligations.append(dict(**ref, evidence='geometry', measurements=[measurement]))
+    proposed = list(active)
+    revisions = []
+    if correct_attribution:
+        proposed.append({**active[-1], 'id': 'approach', 'condition': '从上表面进刀', 'values_mm': {}})
+        revisions = [
+            [call('review_design', dict(decision='reconsider_attribution', explanation='用户没有指定进刀方向'))],
+            [call('correct_attribution', dict(active=active, moved_assumptions=['从上表面进刀']))],
+        ]
+    planner = Planner()
+    planner._client = ProviderTurns(
+        [call('submit_inspection', dict(obligations=obligations))],
+        [call('submit_design', dict(description=objective, part_type='plate', active=proposed))],
+        *revisions,
+        [call('review_design', dict(coverage={i['id']: [i['id']] for i in active},
+                                     decision='agree', explanation='撤回加宽，保留居中孔'))])
+    client = await get_temporal_client()
+    async with build_agent_v2_workflow_worker(client, backend=get_execution_backend(),
+            durable_planner=DurableAgentPlanner(planner=planner), freecad_operations=_NativeAPIProgramFixture(),
+            durable_visual=Review()):
+        run_id, handle = await start_mcad_agent_v2_workflow(tenant_id=owner.tenant_id, project_id=project_id,
+            principal_id=owner.principal_id, branch_id=initial.branch_id, expected_base_revision_id=initial.revision_id,
+            operation='generate', modeling_backend='auto', objective=objective, clarifications=turns,
+            kind='mcad.agent.v2.generate', idempotency_key='reviewed-' + str(project_id), require_worker_ready=False)
+        result = await asyncio.wait_for(handle.result(), timeout=300)
+    assert result['status'] == 'succeeded' and len(planner._client.requests) == 3 + len(revisions)
+    change_set = UUID(result['change_set_id'])
+    await accept_change_set(tenant_id=owner.tenant_id, reviewer_principal_id=owner.principal_id, change_set_id=change_set)
+    await commit_change_set(tenant_id=owner.tenant_id, reviewer_principal_id=owner.principal_id, change_set_id=change_set)
+    async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+        revision = await conn.scalar(text('SELECT candidate_revision_id FROM change_sets WHERE source_workflow_run_id=:id'),
+                                     {'id': run_id})
+        prior, edits, formats = await revision_design_history(conn, owner.tenant_id, project_id, revision)
+        assert [row['text'] for row in prior['inputs']] == [objective, *[t['answer'] for t in turns]]
+        assert prior['active'][1]['values_mm'] == {'width': 40}
+        assert [row['id'] for row in prior['active']] == ['length', 'width', 'thickness', 'bore']
+        assert 'approach' not in prior['coverage'] and not prior['retired']
+        assert not edits and {'step', 'stl'} <= formats
+        baseline = await revision_geometry_baseline(conn, initial.branch_id, revision)
+        assert len(baseline['measurements']) == 4

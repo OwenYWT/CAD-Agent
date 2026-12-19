@@ -78,9 +78,9 @@ Python／npm 缓存按锁文件失效；BuildKit 分镜像缓存，缓存写入�
 
 独立 `cad-evaluation` GitHub environment 配置以下变量和测试凭据，未配置则在模型调用前失败。
 
-- 变量：`CAD_EVAL_CURRENCY`（CNY／USD）、`CAD_EVAL_RUN_LIMIT`、`CAD_EVAL_MONTH_LIMIT`、`CAD_EVAL_MAX_CALLS`、`CAD_EVAL_MODEL`、`CAD_EVAL_CONTEXT_TOKENS`、`CAD_EVAL_OUTPUT_TOKENS`、输入／输出每百万 token 单价 `CAD_EVAL_INPUT_PRICE_PER_MILLION`／`CAD_EVAL_OUTPUT_PRICE_PER_MILLION`。
-- 地址：HTTPS `CAD_EVAL_PROVIDER_URL`（含 `/v1` 的 OpenAI 兼容地址）；持久月度账本的 `CAD_EVAL_LEDGER_ENDPOINT`、`CAD_EVAL_LEDGER_BUCKET`。
-- 独立 secrets：`CAD_EVAL_PROVIDER_KEY`、`CAD_EVAL_LEDGER_ACCESS_KEY`、`CAD_EVAL_LEDGER_SECRET_KEY`。账本使用专用前缀和允许条件写入的 S3 凭据，与 CAD 用户产物分开。
+- 授权上限由 `CAD_EVAL_RUN_LIMIT`、`CAD_EVAL_MONTH_LIMIT`、`CAD_EVAL_MAX_CALLS` 和 `CAD_EVAL_OUTPUT_TOKENS` 指定。输出上界须在 65536 至 393216 之间。原授权不足时预检会阻止执行。
+- 工作流固定 `CAD_EVAL_MODEL=deepseek-flash`、`CAD_EVAL_PROVIDER_URL=https://api.deepseek.com`、`CAD_EVAL_CONTEXT_TOKENS=1048576` 和 `CAD_EVAL_CURRENCY=CNY`。输入和输出的高峰单价 `CAD_EVAL_INPUT_PRICE_PER_MILLION` 和 `CAD_EVAL_OUTPUT_PRICE_PER_MILLION` 分别为 2 和 8。
+- 配置月度账本 `CAD_EVAL_LEDGER_ENDPOINT` 和 `CAD_EVAL_LEDGER_BUCKET`。独立凭据为 `DEEPSEEK_API_KEY`、`CAD_EVAL_LEDGER_ACCESS_KEY`、`CAD_EVAL_LEDGER_SECRET_KEY`。账本与用户产物分开。
 
 网关在每次请求前按最大上下文／输出及配置单价预留费用，核对模型、调用次数和每次运行上限；实际 usage 完整时才释放未用预留。月度 S3 账本用条件写入避免并发超支；中断、缺少 usage 或账本结算失败都保留预留。单价是管理员配置，不等于供应商账单。
 
@@ -99,7 +99,7 @@ python scripts/ci/require_live_evidence.py <解压后的证据目录> \
 
 ### 单项 C10 需求修订验收
 
-`scripts/ci/requirement_revision_live.py` 是另一个明确授权后使用的单项入口，未接入自动运行。它要求隔离的 PostgreSQL、Temporal、对象存储、真实 FreeCAD 镜像、前端依赖及 Playwright；`CAD_CI_SCOPE` 必须以 `cad-ci-c10-` 开头，数据库名以 `cad_live_c10_` 开头。还需配置上面的模型、单价与费用变量、`MOONSHOT_API_KEY`、`SANDBOX_IMAGE`、`RUNNER_TEMP`，并显式设置 `CAD_C10_LIVE_AUTHORIZED=1`。
+`scripts/ci/requirement_revision_live.py` 是另一个明确授权后使用的单项入口，未接入自动运行。它要求隔离的 PostgreSQL、Temporal、对象存储、真实 FreeCAD 镜像、前端依赖及 Playwright；`CAD_CI_SCOPE` 必须以 `cad-ci-c10-` 开头，数据库名以 `cad_live_c10_` 开头。还需配置上面的模型、单价与费用变量、`DEEPSEEK_API_KEY`、`SANDBOX_IMAGE`、`RUNNER_TEMP`，并显式设置 `CAD_C10_LIVE_AUTHORIZED=1`。
 
 ```bash
 # 仅在获得本次付费授权并准备好隔离环境后执行。

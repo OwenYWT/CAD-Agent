@@ -9,56 +9,10 @@ from app.config import settings, make_llm_client
 
 logger = logging.getLogger(__name__)
 
-VISION_VALIDATION_PROMPT = """你是一个 CAD 质量检验专家。
-你会看到一个 3D 模型的 4 张渲染图（前视/右视/顶视/等轴测），用户的原始描述，以及生成的代码摘要。
-
-## 检查项
-
-1. **形状类型**: 模型的整体形状是否匹配描述？
-   - "盒子" 应该是六面体
-   - "圆柱" 应该是圆柱形
-   - "支架" 应该有明显的 L/U/T 形态
-   - "壳体/外壳" 应该有内腔
-
-2. **比例合理性**: 从视觉上看比例是否合理？
-   - 100x60x40 的盒子不应该看起来像正方体
-   - 壁厚 2mm 的壳体应该看起来有明显的空腔
-
-3. **特征完整性**:
-   - 描述中的孔是否可见？
-   - 圆角/倒角是否明显？
-   - 壳体是否有开口？
-   - 散热筋、安装耳、凸台等是否都在？
-
-4. **实体完整性** (非常重要):
-   - 所有子特征是否都与主体物理相连？
-   - 是否有游离/分离/悬浮的独立部分？（这是严重错误）
-   - 附加特征应从主体表面生长出来，而不是独立悬浮在附近
-
-5. **明显错误**:
-   - 零件是否退化为一条线或一个面？
-   - 是否有明显的几何撕裂或自交？
-   - 是否有不应该存在的突出物？
-   - 特征位置是否合理（不在壳体外部游离）？
-
-## 输出 JSON
-
-{
-    "is_match": true/false,
-    "confidence": 0.0-1.0,
-    "issues": [
-        "具体问题描述"
-    ],
-    "suggestions": [
-        "修复建议，给出具体 CadQuery 修改方向"
-    ]
-}
-
-规则:
-- confidence < 0.7 时，设置 is_match = false
-- 存在分离/游离的独立部分时，必须设 is_match = false，并在 suggestions 中说明哪些部分需要与主体合并
-- 关注功能性问题（孔缺失、形状错误、分离实体），忽略美观问题
-- 只输出 JSON，不要输出其他文字"""
+VISION_VALIDATION_PROMPT = """依据用户最终要求核对可见形态、比例、位置、特征和连接关系。
+源码摘要只供定位，独立装配件可分离。仅将有清晰图像证据的矛盾判为不符。
+不从无标尺图片推测精确尺寸。遮挡、证据不足或置信度低于 0.7 时返回 null 并说明原因。
+只输出 JSON，包含 is_match (true/false/null)、confidence (0..1)、issues 和 suggestions（字符串数组）。"""
 
 
 @dataclass
@@ -129,8 +83,6 @@ class VisionValidator:
             {"type": "text", "text": f"用户描述: {user_description}{code_summary}\n\n以下 4 张图是前/右/顶/等轴测 4 个角度:"},
         ]
         content.extend(image_blocks)
-        content.append({"type": "text", "text": "仔细检查所有特征是否与主体相连（不能有分离的部分）。评估是否匹配。输出 JSON。"})
-
         try:
             response = await self.client.chat.completions.create(
                 stream=True,
@@ -151,11 +103,18 @@ class VisionValidator:
                 text = text.strip()
 
             parsed = json.loads(text)
+            match = parsed.get("is_match")
+            confidence = parsed.get("confidence")
+            if type(confidence) not in (float, int) or not 0 <= confidence <= 1:
+                raise ValueError("invalid visual confidence")
+            if not isinstance(match, bool) or confidence < 0.7:
+                return VisionValidationResult(
+                    is_match=None, confidence=confidence,
+                    issues=parsed.get("issues") or ["视觉证据不足，无法确定是否匹配"],
+                )
             return VisionValidationResult(
-                is_match=parsed.get("is_match", True),
-                confidence=parsed.get("confidence", 0.5),
-                issues=parsed.get("issues", []),
-                suggestions=parsed.get("suggestions", []),
+                is_match=match, confidence=confidence,
+                issues=parsed.get("issues", []), suggestions=parsed.get("suggestions", []),
             )
         except Exception as e:
             logger.warning(f"Vision validation failed: {e}")

@@ -49,6 +49,40 @@ def geometry_facts(shape):
     return facts
 
 
+def _source_units(path):
+    # Run only under the sandbox's pinned OCP Python. FreeCAD 26.3 no longer
+    # bundles pythonocc, and its own OCCT ABI must remain isolated.
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.STEPControl import STEPControl_Reader
+    from OCP.TColStd import TColStd_SequenceOfAsciiString
+
+    reader = STEPControl_Reader()
+    if reader.ReadFile(str(path)) != IFSelect_RetDone:
+        return None
+    lengths = TColStd_SequenceOfAsciiString()
+    reader.FileUnits(lengths, TColStd_SequenceOfAsciiString(), TColStd_SequenceOfAsciiString())
+    return [lengths.Value(i).ToCString().strip().lower() for i in range(1, lengths.Length() + 1)]
+
+
+def step_length_unit(path):
+    try:
+        result = subprocess.run(
+            ['/usr/local/bin/python', '-I', str(Path(__file__).resolve()), '--units', str(path)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, timeout=30, check=True)
+        # OCCT may write reader diagnostics to stdout before the JSON line.
+        values = json.loads(result.stdout.rstrip().split('\n')[-1])
+        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+            raise ValueError('STEP unit reader failed')
+    except (subprocess.SubprocessError, OSError, ValueError) as error:
+        raise StepNormalizationError('STEP 文件无法解析', code='native_import_invalid') from error
+    units = set(values)
+    if len(units) != 1 or not units <= {'millimetre', 'centimetre', 'metre', 'micrometre', 'inch', 'foot'}:
+        raise StepNormalizationError('无法确定唯一且受支持的 STEP 长度单位，请在原软件确认单位后重新导出',
+                                     code='native_import_unit_unknown')
+    return units.pop()
+
+
 def _measure(path):
     """Read-only exact OCCT diagnostics, run in the existing product runtime."""
     from OCP import __version__
@@ -184,4 +218,5 @@ def verify_saved_import(path):
 
 if __name__ == '__main__':
     import sys
-    print(json.dumps(_measure(Path(sys.argv[1])), allow_nan=False))
+    data = _source_units(Path(sys.argv[2])) if sys.argv[1] == '--units' else _measure(Path(sys.argv[1]))
+    print(json.dumps(data, allow_nan=False))

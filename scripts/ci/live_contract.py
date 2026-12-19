@@ -25,12 +25,12 @@ def main():
     args = parser.parse_args()
     limits = Limits.environment()
     bounded_payload({'model':limits.model}, limits)
-    for key in ('MOONSHOT_API_KEY', 'CAD_EVAL_PROVIDER_URL', 'CAD_EVAL_LEDGER_ENDPOINT',
+    for key in ('DEEPSEEK_API_KEY', 'CAD_EVAL_PROVIDER_URL', 'CAD_EVAL_LEDGER_ENDPOINT',
                 'CAD_EVAL_LEDGER_BUCKET', 'CAD_EVAL_LEDGER_ACCESS_KEY', 'CAD_EVAL_LEDGER_SECRET_KEY'):
         if not os.environ.get(key):
             raise ValueError('live evaluation is unconfigured: ' + key)
-    if not os.environ['CAD_EVAL_PROVIDER_URL'].startswith('https://'):
-        raise ValueError('HTTPS provider endpoint required')
+    if os.environ['CAD_EVAL_PROVIDER_URL'].rstrip('/') not in {'https://api.deepseek.com', 'https://api.deepseek.com/v1'}:
+        raise ValueError('DeepSeek HTTPS provider endpoint required')
     if limits.reservation > limits.run:
         raise BudgetExceeded('one conservative model call exceeds the run limit')
     if args.mode == 'preflight':
@@ -48,7 +48,7 @@ def main():
     passed = False
     import uvicorn
     failures = []
-    app = create_app(budget, os.environ['CAD_EVAL_PROVIDER_URL'], os.environ['MOONSHOT_API_KEY'], failures)
+    app = create_app(budget, os.environ['CAD_EVAL_PROVIDER_URL'], os.environ['DEEPSEEK_API_KEY'], failures)
     server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=18777, log_level='warning', access_log=False))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -61,7 +61,8 @@ def main():
             threading.Event().wait(.05)
         if not server.started:
             raise RuntimeError('budget gateway did not start')
-        env = dict(os.environ, LLM_BASE_URL='http://127.0.0.1:18777/v1', LLM_PROVIDER='moonshot',
+        env = dict(os.environ, APP_ENVIRONMENT='test', DEEPSEEK_API_KEY='local-budget-gateway',
+            LLM_BASE_URL='http://127.0.0.1:18777/v1', LLM_PROVIDER='deepseek',
             LLM_MODEL=limits.model, VISION_MODEL=limits.model, CAD_AGENT_TEST_REAL_FREECAD_AGENT='1',
             CAD_CONSTRAINT_LIVE_REPAIR='1', RUN_REAL_FREECAD_AGENT='1', RUN_REAL_FREECAD='1',
             DASHSCOPE_API_KEY='', AZURE_OPENAI_API_KEY='', CAD_CONSTRAINT_REPORT=str(args.report/'constraint-chain'),

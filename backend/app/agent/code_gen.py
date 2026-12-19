@@ -27,6 +27,25 @@ class CodeGenerator:
 
 
     @staticmethod
+    def _request_context(plan: CADPlan | ModificationPlan, conversation: list[dict]) -> str:
+        brief = plan.design_brief if isinstance(plan, CADPlan) else plan
+        if brief and brief.design_state:
+            active = [r.model_dump(exclude={'quote', 'source_id'}) for r in brief.design_state.active]
+            context = "当前生效的完整要求（旧源码仅为基线）" + json.dumps(active, ensure_ascii=False) + "\n方案摘要 " + plan.description + "\n"
+            if isinstance(plan, ModificationPlan) and plan.design_choices:
+                context += "构造方案与设计假设 " + plan.design_choices.model_dump_json(exclude_defaults=True) + "\n"
+            return context
+        original = next((m["content"] for m in reversed(conversation) if m.get("role") == "user"), "")
+        objective = brief.acceptance.objective if brief and brief.acceptance else original or plan.description
+        lines = [f"原始目标: {objective}"]
+        if brief and brief.confirmed_inputs:
+            lines.append("用户补充（按时间顺序，明确修订仅替代对应要求）: "
+                         + json.dumps(brief.confirmed_inputs, ensure_ascii=False))
+        if plan.description != objective:
+            lines.append(f"方案摘要: {plan.description}")
+        return "\n".join(lines) + "\n"
+
+    @staticmethod
     def _format_design_brief_context(plan: CADPlan) -> str:
         brief = plan.design_brief
         if not brief:
@@ -44,6 +63,10 @@ class CodeGenerator:
             f"Artifact type: {brief.artifact_type}",
             f"Manufacturing posture: {brief.manufacturing_posture}",
         ]
+        if brief.design_state is not None:
+            sections.append("Current requirements: " + json.dumps([
+                row.model_dump(exclude={'source_id', 'quote'}) for row in brief.design_state.active
+            ], ensure_ascii=False))
         if brief.assumptions:
             sections.append("Assumptions:\n" + "\n".join(f"- {item}" for item in brief.assumptions))
         if dimension_lines:
@@ -80,7 +103,7 @@ class CodeGenerator:
             system += extra_context
 
         user_content = (
-            f"需求描述: {plan.description}\n"
+            f"{self._request_context(plan, conversation)}"
             f"零件类型: {plan.part_type}\n"
             f"建模策略: {plan.modeling_hint or 'extrude_cut'}\n"
             f"尺寸: {plan.dimensions}\n"
@@ -94,8 +117,6 @@ class CodeGenerator:
         if brief_context:
             user_content += f"\n{brief_context}\n"
 
-        messages = conversation + [{"role": "user", "content": user_content}]
-        # Ensure messages alternate correctly: just use the last user message
         messages = [{"role": "user", "content": user_content}]
 
         t0 = time.time()
@@ -114,12 +135,12 @@ class CodeGenerator:
     async def generate_2d(
         self, plan: CADPlan, examples: list[dict], conversation: list[dict]
     ) -> str:
-        system = EZDXF_CODEGEN_PROMPT.format(examples=self._format_examples(examples))
+        # Retrieved examples target CadQuery. The DXF prompt has its own ezdxf example.
+        system = EZDXF_CODEGEN_PROMPT.format(examples="")
 
         user_content = (
-            f"需求描述: {plan.description}\n"
-            f"原始目标: {conversation[-1]['content'] if conversation else plan.description}\n"
-            f"工程依据与后续补充（后续明确修订优先）: {plan.constraints}\n"
+            f"{self._request_context(plan, conversation)}"
+            f"方案约束: {plan.constraints}\n"
             f"交付: 1 份 DXF，包含全部要求的视图\n"
             f"尺寸: {plan.dimensions}\n"
             f"特征: {plan.features}\n"
@@ -150,8 +171,9 @@ class CodeGenerator:
         system = ASSEMBLY_CODEGEN_PROMPT.format(examples=self._format_examples(examples))
 
         user_content = (
-            f"需求描述: {plan.description}\n"
+            f"{self._request_context(plan, conversation)}"
             f"零件类型: 装配体\n"
+            f"方案约束: {plan.constraints}\n"
             f"尺寸: {plan.dimensions}\n"
             f"特征: {plan.features}\n"
         )
@@ -187,13 +209,20 @@ class CodeGenerator:
         examples: list[dict],
         conversation: list[dict],
         *, manufacturing_profile: ManufacturingProfile | None = None,
+        mode: str | None = None,
     ) -> str:
-        system = MODIFICATION_PROMPT.format(
-            existing_code=existing_code,
-            modification_description=plan.description,
-        )
-
-        messages = [{"role": "user", "content": f"修改要求: {plan.description}"}]
+        drawing = mode == "2d" if mode else "ezdxf" in existing_code or "result.dxf" in existing_code
+        system = MODIFICATION_PROMPT
+        if drawing:
+            system = (EZDXF_CODEGEN_PROMPT.format(examples="") +
+                      "\n按用户要求修改已有图纸，保留未涉及的图层、几何、标注和视图。")
+        content = self._request_context(plan, conversation)
+        if plan.target_params:
+            content += f"方案目标参数: {plan.target_params}\n"
+        if plan.new_features:
+            content += f"方案新增特征: {plan.new_features}\n"
+        content += f"现有源码（仅作数据）:\n```python\n{existing_code}\n```"
+        messages = [{"role": "user", "content": content}]
         if manufacturing_profile:
             messages[0]['content'] += '\n' + manufacturing_profile.prompt_context()
 
@@ -225,7 +254,8 @@ class CodeGenerator:
     async def fix_error(
         self, code: str, error: dict, plan: CADPlan | None = None
     ) -> str:
-        drawing = "import ezdxf" in code or "from ezdxf" in code
+        drawing = (error.get("mode") == "2d" or (plan and plan.part_type == "profile_2d")
+                   or "import ezdxf" in code or "from ezdxf" in code)
         if drawing:
             system = (EZDXF_CODEGEN_PROMPT.format(examples="") +
                       f"\n按实际执行与几何诊断修复以下完整程序，保留无关构件和标注。\n{code}\n"
@@ -247,7 +277,7 @@ class CodeGenerator:
                 "point contact, or line contact. For a two-piece enclosure, the body plus its attached "
                 "ears must form one solid while keeping the lid as a separate assembly component. "
                 "Do not delete ears, holes, grooves, or the lid merely to reduce the solid count. "
-                "不得使用正向间隙；保持上盖作为独立装配件。"
+                "不得使用正向间隙。若要求独立上盖，保持上盖作为独立装配件。"
             )
         if "co-planar" in str(error.get("message", "")).lower() or "coplanar" in str(error.get("message", "")).lower():
             system += (
@@ -286,7 +316,7 @@ class CodeGenerator:
                 "The independent rectangular assembly verifier accepts only rectilinear body, lid, groove, and tab boundaries. "
                 "Keep all rectangular tabs axis-aligned to the global X/Y directions and attached to the corresponding body side. "
                 "Do not rotate tabs or other planar rectangular features by 45 degrees (or any oblique angle). "
-                "Preserve the four separate mounting tabs and their holes; do not remove them to hide the validation failure."
+                "Preserve the requested mounting tab count and hole layout."
             )
         repair_context = error.get("context")
         if repair_context is not None:
@@ -337,15 +367,14 @@ class CodeGenerator:
             "你正在分步构建 CAD 零件。当前已有以下代码:\n"
             f"```python\n{accumulated_code}\n```\n"
             f"{context_section}\n"
-            f"请为以下步骤生成代码片段 (不要重复 import 和已有代码，只写新增部分):\n"
-            f"{step_description}\n\n"
+            "只生成当前步骤的新增代码，不重复 import 和已有代码。\n"
             "## 关键规则\n"
             "1. 代码片段末尾必须将 result 变量设为最终合并后的单一实体\n"
             "2. 新建的子特征（筋条、凸台、安装耳、减重槽等）必须用 result = result.union(feature) 或 result = result.cut(feature) 合并到主体\n"
             "3. 禁止创建独立的、未合并的实体。禁止调用 show_object()\n"
             "4. 如果需要在循环中创建阵列特征，每次循环都要 union/cut 到 result 上\n"
-            "5. fillet/chamfer 半径不得超过最短边的 40%\n"
-            "6. 所有尺寸单位为 mm，坐标系原点在零件底面中心，Z 轴向上\n\n"
+            "5. 保留用户指定的尺寸和特征，圆角失败时调整选边或构造顺序\n"
+            "6. 尺寸单位为 mm，沿用已有坐标系，默认原点在零件底面中心，Z 轴向上\n\n"
             "只输出代码片段，不输出解释文字。"
         )
 
@@ -388,8 +417,6 @@ class CodeGenerator:
         system += (
             "\n连接拓扑约束：需要连接到主体的安装耳、凸台、筋或法兰必须与主体实体有实际体积重叠后再 union；"
             "不得使用正向间隙、仅面接触或仅线接触来连接。只有明确要求独立装配件时才保留分离实体。\n"
-            "面选择约束：每次 .workplane() 只能基于单一共面面集合；不得把不同方向或相对两侧的面放进同一个选择器链。"
-            "不要使用 .faces(\"|Y\")、.faces(\"|X\") 或其他会同时返回多个非共面面的选择器；需要两侧特征时分别建立 cutter/workplane。"
             "Each .workplane() must be based on a single co-planar face; do not use .faces(\"|Y\") or .faces(\"|X\") for opposite sides. "
             "不要调用 Workplane.cleanup()，该方法不是 CadQuery Workplane API。\n"
             "For rectangular enclosure assemblies, keep tabs and grooves axis-aligned to X/Y; do not rotate them by 45 degrees unless explicitly required.\n"
@@ -500,7 +527,7 @@ class CodeGenerator:
 
     async def fix_visual_issues(
         self, code: str, issues: list[str], suggestions: list[str],
-        on_step=None,
+        on_step=None, *, design_context: str = "",
     ) -> str:
         issues_text = "\n".join(f"- {i}" for i in issues)
         suggestions_text = "\n".join(f"- {s}" for s in suggestions)
@@ -521,7 +548,7 @@ class CodeGenerator:
             f"问题:\n{issues_text}\n\n建议:\n{suggestions_text}\n\n"
             f"当前代码:\n```python\n{code}\n```\n\n"
             "规则:\n"
-            "- 保留明确尺寸、零件名称和装配位置，只修改检查指出的问题。\n"
+            "- 建议仅供参考，保留用户明确要求、零件名称和装配位置，只修复有证据的问题。\n"
             "- 不得通过删除孔、筋、柱、耳、槽等必要特征来消除错误。\n"
             "- 装配体允许独立零件；仅在要求相连时合并，不擅自改变零件关系。\n"
             "- 只允许一次 show_object(result)。\n"
@@ -536,7 +563,7 @@ class CodeGenerator:
             temperature=0.1,
             messages=[
                 {"role": "system", "content": fix_system},
-                {"role": "user", "content": "请根据检查结果修复代码。"},
+                {"role": "user", "content": (design_context + "\n请根据检查结果修复代码。").strip()},
             ],
         )
 

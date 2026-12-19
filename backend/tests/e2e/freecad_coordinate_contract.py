@@ -8,8 +8,10 @@ from pathlib import Path
 if len(sys.argv) == 3 and sys.argv[1] == '--verify':
     from app.freecad.inspection import InspectionRequest, inspect_state
     from app.freecad.semantic_state import bounded_agent_context
-    report = json.loads(next(line.split('=', 1)[1] for line in Path(sys.argv[2]).read_text().splitlines()
-                             if line.startswith('CAD_COORDINATE_CONTRACT=')))
+    # OCCT can flush STEP progress indicators immediately before the JSON marker.
+    marker = 'CAD_COORDINATE_CONTRACT='
+    report = json.loads(next(line.partition(marker)[2] for line in Path(sys.argv[2]).read_text().splitlines()
+                             if marker in line))
     for probe in report['inspection_probes']:
         state = probe['state']
         name = state['objects'][0]['name']

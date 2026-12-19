@@ -67,7 +67,8 @@ async def main():
     print('HOLE_POPULATION_SEED='+json.dumps(dict(document_id=str(workspace.branch_id),
         base_revision_id=str(workspace.head_revision_id),workflow_id=str(workflow),change_set_id=result['change_set_id'])))
     await close_database()
-asyncio.run(main())
+from tests.constraint_incident import run_historical_planner_fixture
+run_historical_planner_fixture(main())
 '''
 
 

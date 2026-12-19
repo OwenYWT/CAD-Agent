@@ -54,9 +54,7 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 必须先把随机值写入 `AUTH_TOKEN_SECRET`。然后选择一种模型配置：
 
-- 默认 Moonshot：填写 `MOONSHOT_API_KEY`。
-- Azure OpenAI：设置 `LLM_PROVIDER=azure`、endpoint、key、API version 和部署名。
-- 其他 OpenAI-compatible：设置 `LLM_PROVIDER=openai_compatible`、base URL、key 和 model。
+- 设置 `DEEPSEEK_API_KEY`。所有模型调用均使用 `https://api.deepseek.com` 和 `deepseek-flash`，包括图像输入。该别名当前对应 [DeepSeek-V4.1-Flash-1214](https://api-docs.deepseek.com/zh-cn/news/news261214/)，会随官方服务升级。
 
 应用不再向模型服务传入 `max_tokens`、`max_completion_tokens` 或 `max_output_tokens`，包括规划、装配拆解、代码生成、修改、修复和视觉检查。旧 `PLANNER_MAX_TOKENS` 环境变量不再生效。服务自身仍有上下文、输出和网络时限；`finish_reason=length` 必须如实判定为截断，不把缺失代码补成成功。流式调用保留真实终止标记检查，无应用字符数截断。
 

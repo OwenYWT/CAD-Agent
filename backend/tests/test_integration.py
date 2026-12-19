@@ -1,6 +1,6 @@
 """
 集成测试: 验证完整的生成流程
-需要: Docker 运行中, ANTHROPIC_API_KEY 环境变量
+需要: 容器沙箱已运行, DeepSeek Flash 和显式实测开关
 """
 import os
 
@@ -9,13 +9,11 @@ import pytest
 from app.agent.orchestrator import Orchestrator, ConversationContext
 from app.models.schemas import StepUpdate, GenerateResponse
 
-DOCKER_AVAILABLE = os.path.exists("/var/run/docker.sock") or bool(os.environ.get("DOCKER_HOST"))
-HAS_API_KEY = bool(os.environ.get("ANTHROPIC_API_KEY"))
+RUN_PROVIDER = os.environ.get("CAD_AGENT_TEST_REAL_LLM") == "1"
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(not DOCKER_AVAILABLE, reason="Docker not available")
-@pytest.mark.skipif(not HAS_API_KEY, reason="ANTHROPIC_API_KEY not set")
+@pytest.mark.skipif(not RUN_PROVIDER, reason="set CAD_AGENT_TEST_REAL_LLM=1 for real DeepSeek and CAD")
 async def test_simple_box_generation():
     """测试: 简单盒子通过 REST API 无状态接口生成"""
     orchestrator = Orchestrator()
@@ -34,8 +32,7 @@ async def test_simple_box_generation():
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(not DOCKER_AVAILABLE, reason="Docker not available")
-@pytest.mark.skipif(not HAS_API_KEY, reason="ANTHROPIC_API_KEY not set")
+@pytest.mark.skipif(not RUN_PROVIDER, reason="set CAD_AGENT_TEST_REAL_LLM=1 for real DeepSeek and CAD")
 async def test_websocket_handle_message():
     """测试: WebSocket 有状态接口生成"""
     orchestrator = Orchestrator()

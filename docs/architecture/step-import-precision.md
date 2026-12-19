@@ -1,5 +1,11 @@
 # STEP import precision normalization
 
+In FreeCAD 26.3 the import boundary delegates STEP unit inspection to the
+sandbox's isolated OCP interpreter. It reads the same input before importing,
+then validates the reported units. This avoids a dependency on the optional
+Python OCC bindings inside the AppImage. Missing, conflicting or malformed
+unit declarations remain import errors.
+
 The STEP reader can return a valid solid whose BOP check reports
 `BOPAlgo_InvalidCurveOnSurface`. OCCT's transfer/healing estimates edge precision
 with samples; the BOP analyzer computes the maximum distance between the 3D edge

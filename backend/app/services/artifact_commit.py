@@ -365,6 +365,54 @@ def _candidate_artifact_rows(
     return rows
 
 
+def verify_design_selection(brief, base_revision_id, manifests, evidence):
+    """Bind the reviewed requirements to the exact final files before copying anything."""
+    from app.contracts.acceptance_v2 import decode_acceptance
+    from app.domain.design_state import DesignState
+
+    state = DesignState.model_validate(brief['design_state'])
+    if state.base_revision_id != str(base_revision_id):
+        raise CandidateSealVerificationError('wrong design source revision')
+    outputs = [o for m in manifests for o in m['manifest']['outputs']]
+    formats = {o['format'] for o in outputs}
+    if not set(state.output_formats) <= formats:
+        raise CandidateSealVerificationError('missing reviewed output format')
+    contract = decode_acceptance(brief['acceptance']) if brief.get('acceptance') else None
+    by_id = {m['id']: m['manifest'] for m in manifests}
+    audited, measured, previews = set(), set(), set()
+    for row in evidence:
+        manifest_id = row['staging_manifest_id']
+        report = row['evidence']
+        if (manifest_id not in by_id or canonical_sha256(report) != row['evidence_hash']
+                or report.get('outcome') != row['outcome']):
+            raise CandidateSealVerificationError('unbound design evidence')
+        if row['gate'] == 'geometry':
+            manifest = by_id[manifest_id]
+            files = [o for o in manifest['outputs'] if o['format'] in {'step', 'stl', 'dxf'}]
+            if not any(o['format'] == 'step' for o in files):
+                files.extend(o for o in manifest.get('verification_outputs', ()) if o['format'] == 'step')
+            if (not files or sorted(o['sha256'] for o in files) !=
+                    sorted(a['sha256'] for a in report.get('artifacts', ()))):
+                raise CandidateSealVerificationError('measurement does not match selected artifacts')
+            if contract and (report.get('acceptance') or {}).get('contract_sha256') != contract.digest():
+                raise CandidateSealVerificationError('measurement does not match reviewed contract')
+            if not contract and report.get('expected_dimensions_mm') != state.drawing_dimensions:
+                raise CandidateSealVerificationError('drawing targets do not match the reviewed design')
+            if geometry_preview_allowed(report):
+                previews.add(manifest_id)
+            elif row['outcome'] != 'passed' or (contract and contract.verification_limits):
+                raise CandidateSealVerificationError('unverified conditions cannot be certified')
+            measured.add(manifest_id)
+        if row['gate'] == 'visual' and row['outcome'] == 'passed':
+            judgment = report.get('judgment') or {}
+            if (judgment.get('is_match') is not True or judgment.get('coverage') !=
+                    {item.id: 'passed' for item in state.active}):
+                raise CandidateSealVerificationError('incomplete independent design review')
+            audited.add(manifest_id)
+    if measured != by_id.keys() or (contract and not measured - previews <= audited):
+        raise CandidateSealVerificationError('missing independent design evidence')
+
+
 async def _load_candidate_seal_selection(
     connection,
     *,
@@ -658,6 +706,9 @@ async def seal_agent_candidate(
                    CAST(request_payload #>> '{operation_context,source_candidate_revision_id}' AS uuid)
             FROM workflow_runs WHERE tenant_id=:tenant AND id=:workflow
         """), {'tenant': tenant_id, 'workflow': workflow_id})).one()
+        if (plan.get('design_brief') or {}).get('design_state'):
+            verify_design_selection(plan['design_brief'], source_candidate_id or candidate['base_revision_id'],
+                                    manifests, evidence)
         base_rows = None
         if modification and any(modification.get(k) for k in ('parameter_updates', 'preserve', 'expected_linkage')):
             base_rows = (await connection.execute(text("""SELECT artifact_kind, object_key, size_bytes, sha256 FROM artifacts
@@ -750,6 +801,8 @@ async def seal_agent_candidate(
         "operation": str(plan["operation"]),
         "base_revision_id": str(candidate["base_revision_id"]),
         "plan_hash": candidate["plan_hash"],
+        **({"design_state": state, "design_state_sha256": canonical_sha256(state)}
+           if (state := (plan.get("design_brief") or {}).get("design_state")) else {}),
         "selected_manifests": [
             {
                 "staging_manifest_id": str(row["id"]),

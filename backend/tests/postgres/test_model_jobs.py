@@ -310,7 +310,7 @@ async def _exercise_provider_socket(request_job, monkeypatch, *, stream, user_ca
 
     server = await asyncio.start_server(serve, '127.0.0.1', 0)
     port = server.sockets[0].getsockname()[1]
-    client = create_llm_client(Settings(_env_file=None, moonshot_api_key='test-only', llm_max_retries=1,
+    client = create_llm_client(Settings(_env_file=None, deepseek_api_key='test-only', llm_max_retries=1,
         worker_provider_idle_timeout_s=60 if user_cancel else 0.4,
         llm_base_url=f'http://127.0.0.1:{port}/v1'), sink=llm_usage)
 
@@ -319,7 +319,7 @@ async def _exercise_provider_socket(request_job, monkeypatch, *, stream, user_ca
             next_job_started.set()
             return {}
         try:
-            response = await client.chat.completions.create(model='transport-test', messages=[], stream=stream)
+            response = await client.chat.completions.create(model='deepseek-flash', messages=[], stream=stream)
         except Exception as exc:
             raise planning_error(exc) from exc
         return {'content': response.choices[0].message.content}

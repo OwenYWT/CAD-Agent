@@ -17,7 +17,7 @@ async def test_usage_storage_failure_does_not_replace_provider_result(monkeypatc
     monkeypatch.setattr(llm_usage.settings, 'durable_control_plane_enabled', True)
     context = llm_usage.UsageContext(uuid4(), uuid4())
     token = llm_usage.usage_context.set(context)
-    response = SimpleNamespace(id='controlled-response', model='controlled-model', usage=None,
+    response = SimpleNamespace(id='controlled-response', model='deepseek-flash', usage=None,
         choices=[SimpleNamespace(finish_reason='stop', message=SimpleNamespace(content='controlled result'))])
     class ControlledProvider:
         async def create(self, **params):
@@ -25,7 +25,7 @@ async def test_usage_storage_failure_does_not_replace_provider_result(monkeypatc
             return response
     try:
         adapter = ChatCompletionAdapter(ControlledProvider(), Settings(_env_file=None), sink=llm_usage)
-        assert await adapter.create(model='controlled-model', messages=[]) is response
+        assert await adapter.create(model='deepseek-flash', messages=[]) is response
         # Also exercise a storage failure after a call already has a valid handle.
         await llm_usage.finish_call((uuid4(), context), duration_ms=1,
                                    provenance={'finish_reason':'stop'})

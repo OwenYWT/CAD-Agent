@@ -17,12 +17,16 @@ def bounded_payload(payload, limits):
     Only this provider/model has an audited combined reasoning/output bound.
     Separately billed hosted tools and other models need their own contract.
     """
-    if limits.model != 'kimi-k2.7-code' or limits.context != 262144 or limits.output < 32768:
+    if (limits.model != 'deepseek-flash' or limits.context != 1048576
+            or not 65536 <= limits.output <= 393216 or limits.currency != 'CNY'
+            or limits.input_rate < 2 or limits.output_rate < 8):
         raise BudgetExceeded('no audited billing bound for this model configuration')
     if (payload.get('model') != limits.model or payload.get('n', 1) != 1
             or any(t.get('type') != 'function' for t in payload.get('tools', []))
             or any(k in payload for k in ('max_completion_tokens', 'max_output_tokens', 'prompt_cache_options'))):
         raise BudgetExceeded('unbounded provider option or separately billed tool')
+    if payload.get('reasoning_effort') == 'max' and limits.output < 131072:
+        raise BudgetExceeded('Flash max effort requires a 128K output bound')
     output = payload.get('max_tokens', limits.output)
     if type(output) is not int or not 0 < output <= limits.output:
         raise BudgetExceeded('output limit exceeds the frozen reservation')

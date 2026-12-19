@@ -27,13 +27,13 @@ async def budget_job(request_job):
     job = await jobs.claim()
     assert str(job['id']) == request_job['job_id']
     port = PgProviderBudget(job)
-    await port.prepare_request({'model': 'kimi-k2.7-code', 'messages': []}, provider='moonshot')
+    await port.prepare_request({'model': 'deepseek-flash', 'messages': []}, provider='deepseek')
     return job, port
 
 
 async def reserve(port, logical='first', attempt=1, digest='digest'):
     return await port.reserve_attempt(logical_call_id=logical, attempt=attempt,
-                                     request_digest=digest, provider='moonshot', model='kimi-k2.7-code')
+                                     request_digest=digest, provider='deepseek', model='deepseek-flash')
 
 
 async def accounts(job):
@@ -42,7 +42,7 @@ async def accounts(job):
 
 
 def receipt(**values):
-    return {'provider': 'moonshot', 'model': 'kimi-k2.7-code', 'request_model': 'kimi-k2.7-code',
+    return {'provider': 'deepseek', 'model': 'deepseek-flash', 'request_model': 'deepseek-flash',
             'request_hash': 'digest', **values}
 
 
@@ -52,7 +52,7 @@ async def test_simultaneous_admission_honors_shared_currency_limit(budget_job):
     results = await asyncio.gather(*(reserve(port, str(i)) for i in range(4)), return_exceptions=True)
     assert sum(isinstance(r, dict) for r in results) == 1
     assert all(isinstance(r, dict) or (isinstance(r, ProviderBudgetError) and r.code == 'provider_budget_exhausted') for r in results)
-    assert all(a['requests_used'] == 1 and a['held'] == Decimal('2.588672') for a in await accounts(job))
+    assert all(a['requests_used'] == 1 and a['held'] == Decimal('2.62144') for a in await accounts(job))
 
 
 @pytest.mark.asyncio
@@ -70,7 +70,7 @@ async def test_logical_identity_claim_and_receipt_are_idempotent(budget_job):
     await port.settle(row, provenance=proof, response=response)
     await port.settle(row, provenance=proof, response=response)
     assert await port.claim_dispatch(row) == response
-    assert all(a['held'] == 0 and a['settled'] == Decimal('0.0000335') for a in await accounts(job))
+    assert all(a['held'] == 0 and a['settled'] == Decimal('0.000010') for a in await accounts(job))
     # Equal content can be an intentional new call; digest is not its identity.
     other = await reserve(port, 'second')
     assert other['id'] != row['id']
@@ -93,7 +93,7 @@ async def test_completed_reply_replayed_after_worker_takeover(budget_job, with_u
     recovered = await jobs.claim()
     assert recovered['generation'] == job['generation'] + 1
     newer = PgProviderBudget(recovered)
-    await newer.prepare_request({'model': 'kimi-k2.7-code', 'messages': []}, provider='moonshot')
+    await newer.prepare_request({'model': 'deepseek-flash', 'messages': []}, provider='deepseek')
     replay = await reserve(newer)
     assert replay['id'] == row['id']
     assert await newer.claim_dispatch(replay) == response
@@ -117,7 +117,7 @@ async def test_missing_usage_holds_money_and_late_receipt_survives_takeover(budg
     row = await reserve(port)
     await port.claim_dispatch(row)
     await port.settle(row, provenance=receipt(), response={'retained': True})
-    assert all(a['held'] == Decimal('2.588672') and a['settled'] == 0 for a in await accounts(job))
+    assert all(a['held'] == Decimal('2.62144') and a['settled'] == 0 for a in await accounts(job))
     async with tenant_transaction(job['tenant_id'], job['principal_id']) as conn:
         await conn.execute(text("UPDATE model_jobs SET lease_until=now()-interval '1 second' WHERE id=:id"), job)
     new = await jobs.claim()
@@ -125,9 +125,9 @@ async def test_missing_usage_holds_money_and_late_receipt_survives_takeover(budg
     with pytest.raises(asyncio.CancelledError):
         await reserve(port, 'stale')
     await port.settle(row, provenance=receipt(usage={'prompt_tokens': 100, 'completion_tokens': 10}), response={'retained': True})
-    assert all(a['held'] == 0 and a['settled'] == Decimal('0.00092') for a in await accounts(job))
+    assert all(a['held'] == 0 and a['settled'] == Decimal('0.00028') for a in await accounts(job))
     newer = PgProviderBudget(new)
-    await newer.prepare_request({'model': 'kimi-k2.7-code', 'messages': []}, provider='moonshot')
+    await newer.prepare_request({'model': 'deepseek-flash', 'messages': []}, provider='deepseek')
     replay = await reserve(newer)
     assert replay['id'] == row['id']
     assert await newer.claim_dispatch(replay) == {'retained': True}
@@ -143,7 +143,7 @@ async def test_unknown_attempt_cannot_be_refunded_on_lease_or_timeout(budget_job
         await port.release_unsent(row)
     with pytest.raises(ProviderBudgetError, match='exhausted'):
         await reserve(port, attempt=2)
-    assert all(a['held'] == Decimal('2.588672') for a in await accounts(job))
+    assert all(a['held'] == Decimal('2.62144') for a in await accounts(job))
 
 
 @pytest.mark.asyncio
@@ -162,8 +162,8 @@ async def test_over_bound_usage_is_recorded_and_freezes_accounts(budget_job):
     job, port = budget_job
     row = await reserve(port)
     await port.claim_dispatch(row)
-    await port.settle(row, provenance=receipt(usage={'prompt_tokens': 500000, 'completion_tokens': 100000}), response={})
-    assert all(a['settled'] == Decimal('5.95') and a['frozen'] and a['held'] == 0 for a in await accounts(job))
+    await port.settle(row, provenance=receipt(usage={'prompt_tokens': 1500000, 'completion_tokens': 400000}), response={})
+    assert all(a['settled'] == Decimal('6.2') and a['frozen'] and a['held'] == 0 for a in await accounts(job))
     with pytest.raises(ProviderBudgetError, match='exhausted'):
         await reserve(port, 'second')
 
@@ -186,7 +186,7 @@ async def test_tenant_month_is_shared_across_tasks_and_rls_isolation(budget_job)
     await jobs.submit(request)
     other_job = await jobs.claim()
     other = PgProviderBudget(other_job)
-    await other.prepare_request({'model': 'kimi-k2.7-code', 'messages': []}, provider='moonshot')
+    await other.prepare_request({'model': 'deepseek-flash', 'messages': []}, provider='deepseek')
     with pytest.raises(ProviderBudgetError, match='exhausted'):
         await reserve(other)
     outsider = user_principal(str(uuid4())); await reconcile_principal(outsider)
@@ -203,7 +203,7 @@ async def test_wrong_request_receipt_cannot_release_reservation(budget_job, fiel
     await port.claim_dispatch(row)
     with pytest.raises(ProviderBudgetError, match='different provider request'):
         await port.settle(row, provenance=receipt(**{field:value}, usage={'prompt_tokens':1,'completion_tokens':1}), response={})
-    assert all(a['held'] == Decimal('2.588672') and a['settled'] == 0 for a in await accounts(job))
+    assert all(a['held'] == Decimal('2.62144') and a['settled'] == 0 for a in await accounts(job))
 
 
 @pytest.mark.asyncio
@@ -212,7 +212,7 @@ async def test_unpriced_response_model_keeps_full_reservation(budget_job):
     row = await reserve(port)
     await port.claim_dispatch(row)
     await port.settle(row, provenance=receipt(model='different-priced-model', usage={'prompt_tokens':1,'completion_tokens':1}), response={})
-    assert all(a['held'] == Decimal('2.588672') and a['settled'] == 0 for a in await accounts(job))
+    assert all(a['held'] == Decimal('2.62144') and a['settled'] == 0 for a in await accounts(job))
 
 
 @pytest.mark.asyncio
@@ -236,7 +236,7 @@ async def test_real_http_dispatch_is_independent_of_usage_log_and_fails_closed(r
             headers=await reader.readuntil(b'\r\n\r\n')
             size=next(int(x.split(b':',1)[1]) for x in headers.split(b'\r\n') if x.lower().startswith(b'content-length:'))
             dispatched.append(json.loads(await reader.readexactly(size)))
-            body=json.dumps({'id':'transport-receipt','object':'chat.completion','created':1,'model':'kimi-k2.7-code',
+            body=json.dumps({'id':'transport-receipt','object':'chat.completion','created':1,'model':'deepseek-flash',
                 'choices':[{'index':0,'message':{'role':'assistant','content':'transport-only'},'finish_reason':'stop'}],
                 'usage':{'prompt_tokens':1,'completion_tokens':1,'total_tokens':2}}).encode()
             writer.write(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: '+str(len(body)).encode()+b'\r\n\r\n'+body)
@@ -255,16 +255,16 @@ async def test_real_http_dispatch_is_independent_of_usage_log_and_fails_closed(r
         monkeypatch.setattr(llm_usage,'start_call',lost_usage)
     server=await asyncio.start_server(serve,'127.0.0.1',0)
     port=server.sockets[0].getsockname()[1]
-    client=create_llm_client(Settings(_env_file=None,moonshot_api_key='test-only',llm_max_retries=0,
+    client=create_llm_client(Settings(_env_file=None,deepseek_api_key='test-only',llm_max_retries=0,
         llm_base_url=f'http://127.0.0.1:{port}/v1'),sink=llm_usage)
     token=provider_budget_context.set(budget)
     try:
         if failure=='reservation_database':
             with pytest.raises(ConnectionError):
-                await client.chat.completions.create(model='kimi-k2.7-code',messages=[])
+                await client.chat.completions.create(model='deepseek-flash',messages=[])
             assert dispatched==[] and await accounts(job)==[]
         else:
-            response=await client.chat.completions.create(model='kimi-k2.7-code',messages=[])
+            response=await client.chat.completions.create(model='deepseek-flash',messages=[])
             assert response.choices[0].message.content=='transport-only' and len(dispatched)==1
             if failure=='worker_takeover':
                 before=await accounts(job)
@@ -273,23 +273,23 @@ async def test_real_http_dispatch_is_independent_of_usage_log_and_fails_closed(r
                 recovered=await jobs.claim()
                 assert recovered['generation']==job['generation']+1
                 provider_budget_context.set(PgProviderBudget(recovered))
-                replay=await client.chat.completions.create(model='kimi-k2.7-code',messages=[])
+                replay=await client.chat.completions.create(model='deepseek-flash',messages=[])
                 assert replay==response and len(dispatched)==1
                 assert await accounts(job)==before
             with pytest.raises(ProviderBudgetError,match='exhausted'):
-                await client.chat.completions.create(model='kimi-k2.7-code',messages=[])
-            assert len(dispatched)==1 and dispatched[0]['max_tokens']==32768
+                await client.chat.completions.create(model='deepseek-flash',messages=[])
+            assert len(dispatched)==1 and dispatched[0]['max_tokens']==65536
             balances=await accounts(job)
             assert all(a['requests_used']==1 for a in balances)
             if failure=='settlement_database':
-                assert all(a['held']==Decimal('2.588672') and a['settled']==0 for a in balances)
+                assert all(a['held']==Decimal('2.62144') and a['settled']==0 for a in balances)
                 async with tenant_transaction(job['tenant_id'], job['principal_id']) as conn:
                     pending = (await conn.execute(text('SELECT * FROM provider_budget_reservations '
                         'WHERE model_job_id=:id'), job)).mappings().one()
                 assert pending['receipt'] and pending['response'] == response.model_dump(mode='json')
                 assert pending['settlement_next_attempt_at'] is not None
             else:
-                assert all(a['held']==0 and a['settled']==Decimal('0.0000335') for a in balances)
+                assert all(a['held']==0 and a['settled']==Decimal('0.000010') for a in balances)
     finally:
         provider_budget_context.reset(token)
         await client.close(); server.close(); await server.wait_closed()
@@ -329,7 +329,7 @@ async def receipt_transport():
             headers = await reader.readuntil(b'\r\n\r\n')
             size = next(int(x.split(b':',1)[1]) for x in headers.split(b'\r\n') if x.lower().startswith(b'content-length:'))
             dispatched.append(json.loads(await reader.readexactly(size)))
-            body = json.dumps({'id':'durable-receipt', 'object':'chat.completion', 'created':1, 'model':'kimi-k2.7-code',
+            body = json.dumps({'id':'durable-receipt', 'object':'chat.completion', 'created':1, 'model':'deepseek-flash',
                 'choices':[{'index':0,'message':{'role':'assistant','content':'transport-only'},'finish_reason':'stop'}],
                 'usage':{'prompt_tokens':1,'completion_tokens':1,'total_tokens':2}}).encode()
             writer.write(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: '+str(len(body)).encode()+b'\r\n\r\n'+body)
@@ -337,7 +337,7 @@ async def receipt_transport():
         finally:
             writer.close(); await writer.wait_closed()
     server = await asyncio.start_server(serve, '127.0.0.1', 0)
-    client = create_llm_client(Settings(_env_file=None, moonshot_api_key='test-only', llm_max_retries=0,
+    client = create_llm_client(Settings(_env_file=None, deepseek_api_key='test-only', llm_max_retries=0,
         llm_base_url=f'http://127.0.0.1:{server.sockets[0].getsockname()[1]}/v1'), sink=llm_usage)
     try:
         yield client, dispatched
@@ -357,7 +357,7 @@ async def test_sql_settlement_failure_recovers_after_completed_job_and_worker_re
     job, _ = budget_job
     client, dispatched = receipt_transport
     async def operation(payload):
-        return (await client.chat.completions.create(model='kimi-k2.7-code', messages=[])).model_dump(mode='json')
+        return (await client.chat.completions.create(model='deepseek-flash', messages=[])).model_dump(mode='json')
     async with reject_ledger_write(job, 'settlement'):
         await jobs.execute(job, {job['operation']:operation})
         result = await jobs.read(request_job)
@@ -366,7 +366,7 @@ async def test_sql_settlement_failure_recovers_after_completed_job_and_worker_re
         assert pending['status'] == 'dispatch_claimed' and pending['response'] == result['result']
         assert pending['receipt']['provider_response_id'] == 'durable-receipt'
         assert pending['settlement_next_attempt_at'] is not None
-        assert all(a['held'] == Decimal('2.588672') and a['settled'] == 0 for a in await accounts(job))
+        assert all(a['held'] == Decimal('2.62144') and a['settled'] == 0 for a in await accounts(job))
         # A second failure belongs to the durable queue and survives restart.
         for _ in range(10):
             await recover_next_settlement()
@@ -390,7 +390,7 @@ async def test_sql_settlement_failure_recovers_after_completed_job_and_worker_re
     assert settled['settlement_attempts'] == 2 and settled['settlement_next_attempt_at'] is None
     assert settled['settlement_last_error'] is None and len(dispatched) == 1
     assert await jobs.read(request_job) == result
-    assert all(a['held'] == 0 and a['settled'] == Decimal('0.0000335') and a['requests_used'] == 1 for a in await accounts(job))
+    assert all(a['held'] == 0 and a['settled'] == Decimal('0.000010') and a['requests_used'] == 1 for a in await accounts(job))
     async with tenant_transaction(job['tenant_id'], job['principal_id']) as conn:
         assert await conn.scalar(text("SELECT count(*) FROM provider_budget_events WHERE reservation_id=:id AND event_type='settled'"), {'id':pending['id']}) == 1
 
@@ -400,14 +400,14 @@ async def test_unpersisted_receipt_cannot_report_model_job_success(budget_job, r
     job, _ = budget_job
     client, dispatched = receipt_transport
     async def operation(payload):
-        return (await client.chat.completions.create(model='kimi-k2.7-code', messages=[])).model_dump(mode='json')
+        return (await client.chat.completions.create(model='deepseek-flash', messages=[])).model_dump(mode='json')
     async with reject_ledger_write(job, 'receipt'):
         await jobs.execute(job, {job['operation']:operation})
     assert (await jobs.read(request_job))['status'] == 'failed'
     assert len(dispatched) == 1  # Database failure never resends the provider call.
     row = await reservation_for(job)
     assert row['status'] == 'unknown' and row['receipt'] is None and row['response'] is None
-    assert all(a['held'] == Decimal('2.588672') and a['settled'] == 0 for a in await accounts(job))
+    assert all(a['held'] == Decimal('2.62144') and a['settled'] == 0 for a in await accounts(job))
 
 
 @pytest.mark.asyncio
@@ -427,16 +427,16 @@ async def test_pending_receipt_survives_fencing_and_settles_exactly_once(budget_
             await conn.execute(text("UPDATE model_jobs SET lease_until=now()-interval '1 second' WHERE id=:id"), job)
         recovered = await jobs.claim()
         newer = PgProviderBudget(recovered)
-        await newer.prepare_request({'model':'kimi-k2.7-code','messages':[]}, provider='moonshot')
+        await newer.prepare_request({'model':'deepseek-flash','messages':[]}, provider='deepseek')
         replay = await reserve(newer)
         assert replay['id'] == row['id'] and await newer.claim_dispatch(replay) == response
     else:
         await jobs.cancel(request_job)
         await jobs.finish(job, status='cancelled')
-    assert all(a['requests_used']==1 and a['held']==Decimal('2.588672') for a in await accounts(job))
+    assert all(a['requests_used']==1 and a['held']==Decimal('2.62144') for a in await accounts(job))
     # Both a retry and a late original settlement may arrive after fencing.
     await asyncio.gather(*(port.settle_recorded(row) for _ in range(4)))
-    assert all(a['requests_used']==1 and a['held']==0 and a['settled']==Decimal('0.0000335') for a in await accounts(job))
+    assert all(a['requests_used']==1 and a['held']==0 and a['settled']==Decimal('0.000010') for a in await accounts(job))
     assert (await reservation_for(job))['settlement_next_attempt_at'] is None
     if terminal == 'cancelled':
         assert (await jobs.read(request_job))['status'] == 'cancelled'
@@ -455,7 +455,7 @@ async def test_recovery_does_not_invent_missing_usage_or_release_unknown_hold(bu
             break
     pending = await reservation_for(job)
     assert pending['status'] == 'unknown' and pending['settlement_next_attempt_at'] is None
-    assert all(a['held']==Decimal('2.588672') and a['settled']==0 for a in await accounts(job))
+    assert all(a['held']==Decimal('2.62144') and a['settled']==0 for a in await accounts(job))
     # The dispatcher has no receipt contents or account-mutation privilege.
     from sqlalchemy.exc import DBAPIError
     async with jobs.dispatcher() as conn:

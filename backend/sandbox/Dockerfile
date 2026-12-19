@@ -11,8 +11,8 @@ RUN --mount=type=cache,target=/var/cache/freecad \
       ca-certificates curl && \
     rm -rf /var/lib/apt/lists/* && \
     case "$TARGETARCH" in \
-      amd64) asset="FreeCAD_1.1.4-Linux-x86_64-py311.AppImage"; checksum="f6dc6ba676e5ac96a565ebc8d657232f94c6158e85b4352141bd1a46f6b43434" ;; \
-      arm64) asset="FreeCAD_1.1.4-Linux-aarch64-py311.AppImage"; checksum="675d1a4295b2183e0e1d816a4b5557dcb63aeced4e60aaa28d6c3686f4c71dc9" ;; \
+      amd64) asset="FreeCAD_26.3-Linux-x86_64.AppImage"; checksum="e2028091b1e4168ce75f62f49e9a6694932f7865911a712efed1368ee96c39b2" ;; \
+      arm64) asset="FreeCAD_26.3-Linux-aarch64.AppImage"; checksum="6615a77b55c613bb5b9faeff87c37ef74cd6c67458b3c2af619fa1ebdfe8c181" ;; \
       *) echo "unsupported FreeCAD architecture: $TARGETARCH" >&2; exit 1 ;; \
     esac && \
     download="/var/cache/freecad/$asset" && \
@@ -20,12 +20,13 @@ RUN --mount=type=cache,target=/var/cache/freecad \
     if ! echo "$checksum  $download" | sha256sum --check --status; then \
       curl --http1.1 --fail --location --retry 30 --retry-all-errors \
         --retry-delay 2 --continue-at - --output "$download" \
-        "https://github.com/FreeCAD/FreeCAD/releases/download/1.1.4/$asset"; \
+        "https://github.com/FreeCAD/FreeCAD/releases/download/26.3/$asset"; \
     fi && \
     echo "$checksum  $download" | sha256sum --check --strict && \
     chmod +x "$download" && \
     cd /tmp && "$download" --appimage-extract >/dev/null && \
     mv /tmp/squashfs-root /opt/freecad && \
+    chmod -R a+rX /opt/freecad && \
     mkdir -p /opt/freecad/bin && \
     freecad_cmd="$(find /opt/freecad -type f -iname 'freecadcmd' -print -quit)" && \
     test -n "$freecad_cmd" && \

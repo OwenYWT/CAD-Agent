@@ -40,7 +40,7 @@ async def wire_server(mode, received):
                     writer.write(b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n'
                                  b'Content-Length: 1000\r\nConnection: close\r\n\r\n'
                                  b'data: {"id":"partial","object":"chat.completion.chunk",'
-                                 b'"created":1,"model":"kimi-k2.7-code","choices":[]}\n\n')
+                                 b'"created":1,"model":"deepseek-flash","choices":[]}\n\n')
                     await writer.drain()
                 if mode.startswith('https://'):
                     writer.write(b'HTTP/1.1 307 Temporary Redirect\r\nLocation: '
@@ -59,11 +59,11 @@ async def wire_server(mode, received):
 
 
 async def invoke(port, endpoint, *, stream=False):
-    client = create_llm_client(Settings(_env_file=None, moonshot_api_key='test-secret',
+    client = create_llm_client(Settings(_env_file=None, deepseek_api_key='test-only',
         llm_base_url=endpoint, llm_max_retries=1), sink=llm_usage)
     token = provider_budget_context.set(port)
     try:
-        return await client.chat.completions.create(model='kimi-k2.7-code',
+        return await client.chat.completions.create(model='deepseek-flash',
             messages=[{'role': 'user', 'content': 'private-test-input'}], stream=stream)
     finally:
         provider_budget_context.reset(token)
@@ -97,7 +97,7 @@ async def test_tls_failure_before_http_releases_only_money_and_preserves_diagnos
     assert all(d['transport']['failure_phase'] == 'connection.start_tls.failed' for d in diagnostics)
     assert all(d['transport']['request_headers_started'] is False for d in diagnostics)
     assert any(e['event_type'] == 'released_unsent' and e['evidence'].get('diagnostics') for e in events)
-    assert 'test-secret' not in str(diagnostics) and 'private-test-input' not in str(diagnostics)
+    assert 'test-only' not in str(diagnostics) and 'private-test-input' not in str(diagnostics)
 
 
 @pytest.mark.asyncio
@@ -114,7 +114,7 @@ async def test_reply_lost_after_send_retains_money_and_original_error_in_saved_j
     assert len(received) == 1
     rows, events = await ledger(job)
     assert len(rows) == 1 and rows[0]['status'] == 'unknown'
-    assert all(a['held'] == Decimal('2.588672') and a['settled'] == 0 for a in await accounts(job))
+    assert all(a['held'] == Decimal('2.62144') and a['settled'] == 0 for a in await accounts(job))
     async with tenant_transaction(job['tenant_id'], job['principal_id']) as conn:
         saved = (await conn.execute(text('SELECT error FROM model_jobs WHERE id=:id'), job)).scalar_one()
     assert saved['code'] == 'provider_budget_exhausted'
@@ -125,7 +125,7 @@ async def test_reply_lost_after_send_retains_money_and_original_error_in_saved_j
     assert details['provider_attempts'][0]['transport']['failure_phase'] == 'http11.receive_response_headers.failed'
     assert 'RemoteProtocolError' in str(details['provider_attempts'][0]['cause_chain'])
     assert any(e['event_type'] == 'unknown' and e['evidence'].get('diagnostics') for e in events)
-    assert 'test-secret' not in str(details) and 'private-test-input' not in str(details)
+    assert 'test-only' not in str(details) and 'private-test-input' not in str(details)
 
 
 @pytest.mark.asyncio
@@ -139,7 +139,7 @@ async def test_tls_error_after_redirect_cannot_release_original_send(budget_job)
     assert len(sent) == len(handshakes) == 1
     rows, _ = await ledger(job)
     assert len(rows) == 1 and rows[0]['status'] == 'unknown'
-    assert all(a['held'] == Decimal('2.588672') for a in await accounts(job))
+    assert all(a['held'] == Decimal('2.62144') for a in await accounts(job))
     diagnostic = list(planning_error(failure.value).details)[0]['provider_attempts'][0]
     assert diagnostic['transport']['request_headers_started'] is True
     assert diagnostic['transport']['failure_phase'] == 'connection.start_tls.failed'
@@ -159,7 +159,7 @@ async def test_missing_or_ambiguous_transport_evidence_never_refunds(budget_job,
     await port.claim_dispatch(row)
     with pytest.raises(ProviderBudgetError, match='unproven refund'):
         await port.release_unsent(row, diagnostics={'transport': transport})
-    assert all(a['held'] == Decimal('2.588672') for a in await accounts(job))
+    assert all(a['held'] == Decimal('2.62144') for a in await accounts(job))
 
 
 @pytest.mark.asyncio
@@ -171,7 +171,7 @@ async def test_transport_evidence_cannot_rewrite_unknown_history(budget_job):
     with pytest.raises(ProviderBudgetError, match='unproven refund'):
         await port.release_unsent(row, diagnostics={'transport': {
             'failure_phase': 'connection.start_tls.failed', 'request_headers_started': False}})
-    assert all(a['held'] == Decimal('2.588672') for a in await accounts(job))
+    assert all(a['held'] == Decimal('2.62144') for a in await accounts(job))
 
 
 @pytest.mark.asyncio
@@ -213,7 +213,7 @@ async def test_stream_disconnect_keeps_unsettled_money(budget_job):
             await invoke(port, endpoint, stream=True)
     rows, _ = await ledger(job)
     assert len(received) == len(rows) == 1 and rows[0]['status'] == 'unknown'
-    assert all(a['held'] == Decimal('2.588672') for a in await accounts(job))
+    assert all(a['held'] == Decimal('2.62144') for a in await accounts(job))
 
 
 @pytest.mark.asyncio
@@ -235,4 +235,4 @@ async def test_cancel_after_http_send_does_not_release_money(budget_job):
             await asyncio.gather(task, return_exceptions=True)
     rows, _ = await ledger(job)
     assert len(rows) == 1 and rows[0]['status'] == 'unknown'
-    assert all(a['held'] == Decimal('2.588672') for a in await accounts(job))
+    assert all(a['held'] == Decimal('2.62144') for a in await accounts(job))

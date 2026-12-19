@@ -50,7 +50,7 @@ cp backend/.env.example backend/.env
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-把输出写入 `backend/.env` 的 `AUTH_TOKEN_SECRET`，再按所选 provider 填写 `MOONSHOT_API_KEY`、Azure OpenAI 或其他 OpenAI-compatible 配置。生产环境还必须通过 `DEFAULT_INVITE_CODES` 配置私有邀请码并限制 CORS；完整要求见 [部署指南](DEPLOY.md)。
+把输出写入 `backend/.env` 的 `AUTH_TOKEN_SECRET`，再填写 `DEEPSEEK_API_KEY`。规划、建模、修复和视觉验收统一使用 `deepseek-flash`。生产环境还必须通过 `DEFAULT_INVITE_CODES` 配置私有邀请码并限制 CORS；完整要求见 [部署指南](DEPLOY.md)。
 
 2. 从仓库根目录构建 CAD 沙箱：
 

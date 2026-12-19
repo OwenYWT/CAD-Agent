@@ -105,4 +105,5 @@ async def main():
 
 
 if __name__ == '__main__':
-    asyncio.run(main())
+    from tests.constraint_incident import run_historical_planner_fixture
+    run_historical_planner_fixture(main())

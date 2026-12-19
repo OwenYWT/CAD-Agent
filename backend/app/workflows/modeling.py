@@ -70,9 +70,14 @@ class DurableModelingSourceGenerator:
     ) -> SourceGenerationResult:
         profile = (ManufacturingProfile.model_validate(requirements['manufacturing_profile'])
                    if requirements.get('manufacturing_profile') is not None else None)
+        objective = plan.design_brief.acceptance.objective if plan.design_brief.acceptance else plan.objective
+        if state := plan.design_brief.design_state:
+            objective = json.dumps([row.model_dump(exclude={'quote', 'source_id'}) for row in state.active],
+                                   ensure_ascii=False)
         if plan.model_kind == "assembly":
             return await self._generate_assembly_source(
                 step=step,
+                objective=objective,
                 part_sources=tuple(requirements.get("part_sources") or ()),
                 manufacturing_profile=profile,
             )
@@ -84,12 +89,13 @@ class DurableModelingSourceGenerator:
             modification = ModificationPlan.model_validate(
                 requirements["modification_plan"]
             )
-            examples = await self.retriever.find_similar(plan.objective, top_k=2)
+            examples = await self.retriever.find_similar(objective if plan.design_brief.design_state else plan.objective, top_k=2)
             source = await self.code_generator.modify(
                 modification,
                 existing_code,
                 examples,
                 [{"role": "user", "content": plan.objective}],
+                mode=self._mode(step),
                 **({'manufacturing_profile': profile} if profile is not None else {}),
             )
             return self._result(source, step, "modify")
@@ -102,7 +108,7 @@ class DurableModelingSourceGenerator:
                 accumulated,
                 step_index,
                 len(plan.steps),
-                plan_context=self._plan_context(cad_plan),
+                plan_context=objective + "\n" + self._plan_context(cad_plan),
             )
             return self._result(
                 self._merge_step_source(accumulated, snippet),
@@ -141,6 +147,7 @@ class DurableModelingSourceGenerator:
         self,
         *,
         step: AgentPlanStep,
+        objective: str,
         part_sources: tuple[dict[str, Any], ...],
         manufacturing_profile: ManufacturingProfile | None = None,
     ) -> SourceGenerationResult:
@@ -149,7 +156,7 @@ class DurableModelingSourceGenerator:
             function_name = step.step_key.replace("-", "_")
             source = await self.code_generator.generate_single_part(
                 function_name,
-                step.description,
+                f"{step.description}\n装配需求（仅实现分配给当前零件的部分）: {objective}",
                 step.part_dimensions,
                 await self.retriever.find_similar(step.description, top_k=2),
                 **({'manufacturing_profile': manufacturing_profile} if manufacturing_profile is not None else {}),

@@ -8,21 +8,13 @@ from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
     app_environment: str = "development"
-    dashscope_api_key: str | None = None
-    moonshot_api_key: str | None = None
     deepseek_api_key: str | None = Field(default=None, repr=False)
-    llm_provider: str = "moonshot"
-    llm_base_url: str = "https://api.moonshot.cn/v1"
-    llm_model: str = "kimi-k2.7-code"
-    # Provider model dedicated to image inputs. Azure or other compatible
-    # deployments must override this with their own vision-capable deployment.
-    # Empty reuses the configured model. Deployments with a separate vision
-    # model must set it explicitly; a removed provider model cannot be a default.
-    vision_model: str = ""
-    llm_reasoning_effort: str | None = None
-    azure_openai_endpoint: str | None = None
-    azure_openai_api_key: str | None = None
-    azure_openai_api_version: str = "2025-03-01-preview"
+    # DeepSeek publishes V4.1-Flash-1214 through the same multimodal API alias.
+    llm_provider: Literal["deepseek"] = "deepseek"
+    llm_base_url: str = "https://api.deepseek.com"
+    llm_model: Literal["deepseek-flash"] = "deepseek-flash"
+    vision_model: Literal["", "deepseek-flash"] = ""
+    llm_reasoning_effort: Literal["", "low", "high", "max"] | None = None
     sandbox_runtime: str = "docker"
     sandbox_command: str | None = None
     sandbox_image: str = "cad-agent-sandbox:dev"
@@ -163,29 +155,21 @@ class Settings(BaseSettings):
 
     @property
     def has_llm_credentials(self) -> bool:
-        if self.normalized_llm_provider == "azure":
-            return bool(self.azure_openai_endpoint and self.azure_openai_api_key)
         return bool(self.llm_api_key)
 
     @property
     def llm_api_key(self) -> str | None:
-        if self.normalized_llm_provider == "deepseek":
-            if self.llm_base_url.rstrip('/') not in {'https://api.deepseek.com', 'https://api.deepseek.com/v1'}:
-                raise ValueError('Set LLM_BASE_URL=https://api.deepseek.com for DeepSeek')
-            return self.deepseek_api_key
-        if self.normalized_llm_provider == "moonshot":
-            return self.moonshot_api_key
-        return self.dashscope_api_key
+        # Local transport tests and the budget relay use a dummy bearer token.
+        if self.llm_base_url.rstrip("/") not in {"https://api.deepseek.com", "https://api.deepseek.com/v1"}:
+            if not (self.app_environment == "test"
+                    and re.fullmatch(r"https?://127\.0\.0\.1:\d+/v1/?", self.llm_base_url)
+                    and self.deepseek_api_key in {"local-budget-gateway", "test-only"}):
+                raise ValueError("Set LLM_BASE_URL=https://api.deepseek.com for DeepSeek")
+        return (self.deepseek_api_key or "").strip() or None
 
     @property
     def llm_credentials_error(self) -> str:
-        if self.normalized_llm_provider == "deepseek":
-            return "DEEPSEEK_API_KEY is required when LLM_PROVIDER=deepseek"
-        if self.normalized_llm_provider == "azure":
-            return "AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_API_KEY are required for Azure OpenAI operations"
-        if self.normalized_llm_provider == "moonshot":
-            return "MOONSHOT_API_KEY is required when LLM_PROVIDER=moonshot"
-        return "LLM credentials are required: set Azure OpenAI variables when LLM_PROVIDER=azure, MOONSHOT_API_KEY when LLM_PROVIDER=moonshot, or DASHSCOPE_API_KEY when LLM_PROVIDER=openai_compatible"
+        return "DEEPSEEK_API_KEY is required for DeepSeek Flash"
 
     # Values that previously shipped as defaults and would silently weaken auth if
     # left in place. Refuse to boot with auth on while any of these is in effect.
@@ -384,11 +368,7 @@ settings = Settings()
 
 
 def make_llm_client():
-    """Single factory for the LLM client.
-
-    Supports both Azure OpenAI and OpenAI-compatible providers. The returned
-    adapter normalizes provider parameters and omits application output-token caps.
-    """
+    """Create the shared DeepSeek client for text, tools and vision."""
     from app.llm_composition import create_llm_client
 
     return create_llm_client(settings)

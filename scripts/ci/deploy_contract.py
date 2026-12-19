@@ -88,7 +88,7 @@ def main():
         'TEMPORAL_TASK_QUEUE': scope + '-v1', 'TEMPORAL_AGENT_V2_TASK_QUEUE': scope + '-v2',
         'SANDBOX_IMAGE': env['SANDBOX_IMAGE'], 'SANDBOX_RUNTIME': 'docker', 'SANDBOX_COMMAND': 'docker',
         'TMPDIR': str(work), 'SANDBOX_MAX_CONCURRENT': '1', 'RATE_LIMIT_PER_MINUTE': '500',
-        'MOONSHOT_API_KEY': '', 'DASHSCOPE_API_KEY': '', 'AZURE_OPENAI_API_KEY': '',
+        'DEEPSEEK_API_KEY': '', 'DASHSCOPE_API_KEY': '', 'AZURE_OPENAI_API_KEY': '',
     }
     monitor = dict(config, DATABASE_URL=f'postgresql+asyncpg://cad_ci_monitor_auth:{monitor_auth_password}@postgres:5432/cad_native',
         MONITOR_DATABASE_URL=f'postgresql+asyncpg://cad_ci_monitor:{monitor_password}@postgres:5432/cad_native')

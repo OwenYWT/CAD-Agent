@@ -108,7 +108,7 @@ def test_completion_receipt_round_trips_through_visual_evidence():
     })
     provenance = _completion_provenance(
         params={"model": "vision-alias", "messages": []},
-        response=response, provider="moonshot",
+        response=response, provider="deepseek",
     )
     report = DurableVisualReport(
         schema_version="durable-visual-report.v1", outcome="passed",
@@ -303,7 +303,7 @@ async def test_visual_provider_pass_and_failure_remain_distinct(validator, expec
 
 
 @pytest.mark.asyncio
-async def test_visual_judgment_uses_configured_vision_model(tmp_path, monkeypatch):
+async def test_visual_judgment_uses_configured_vision_model(tmp_path):
     seen = {}
 
     class Completions:
@@ -335,16 +335,12 @@ async def test_visual_judgment_uses_configured_vision_model(tmp_path, monkeypatc
         path = tmp_path / f"{view}.png"
         path.write_bytes(b"\x89PNG\r\n\x1a\n" + view.encode())
         paths.append(path)
-    monkeypatch.setattr(
-        "app.validation.durable_visual.settings.vision_model",
-        "moonshot-vision-test",
-    )
     client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
 
     def provenance_reader():
         response = SimpleNamespace(
             id="vision-1",
-            model="moonshot-vision-test",
+            model="deepseek-v4.1-flash-1214",
             choices=[
                 SimpleNamespace(
                     message=SimpleNamespace(content="{}"),
@@ -354,9 +350,9 @@ async def test_visual_judgment_uses_configured_vision_model(tmp_path, monkeypatc
             usage=None,
         )
         return _completion_provenance(
-            params={"model": "moonshot-vision-test", "messages": []},
+            params={"model": "deepseek-flash", "messages": []},
             response=response,
-            provider="moonshot",
+            provider="deepseek",
         )
 
     validator = DurableVisualValidator(
@@ -371,8 +367,8 @@ async def test_visual_judgment_uses_configured_vision_model(tmp_path, monkeypatc
         runtime_provenance=None,
     )
     assert report.outcome == "passed" and report.judgment.is_match is True
-    assert seen["model"] == "moonshot-vision-test"
+    assert seen["model"] == "deepseek-flash"
     assert seen["response_format"] == {"type": "json_object"}
     assert len(seen["messages"][1]["content"]) == 5
-    assert report.provider_provenance.model == "moonshot-vision-test"
-    assert report.provider_provenance.request_model == "moonshot-vision-test"
+    assert report.provider_provenance.model == "deepseek-v4.1-flash-1214"
+    assert report.provider_provenance.request_model == "deepseek-flash"

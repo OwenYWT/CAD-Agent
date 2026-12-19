@@ -90,3 +90,62 @@ async def revision_geometry_baseline(connection, document_id: UUID, revision_id:
                           **({'pattern': _measured_pattern(by_id[r.check_id], r.details)}
                              if by_id[r.check_id].kind == 'feature_pattern' else {})}
                          for r in measured.evidence if r.outcome == 'passed' and by_id[r.check_id].required]}
+
+
+async def revision_design_history(connection, tenant_id, project_id, revision_id):
+    """Use the selected immutable source, following explicit restore/parameter operations.
+
+    Old documents have no design snapshot. Recover their recorded inputs without
+    trusting an inferred plan or lending authority to an artifact's labels.
+    """
+    edits = []
+    visited = set()
+    base_formats = None
+    while revision_id is not None:
+        if revision_id in visited:
+            raise ValueError('cyclic design history')
+        visited.add(revision_id)
+        row = (await connection.execute(text("""
+            SELECT r.manifest, w.id AS run_id, w.request_payload
+            FROM project_revisions r
+            LEFT JOIN change_sets c ON c.tenant_id=r.tenant_id AND c.candidate_revision_id=r.id
+            LEFT JOIN workflow_runs w ON w.tenant_id=r.tenant_id
+              AND w.id=COALESCE(r.source_workflow_run_id,c.source_workflow_run_id)
+            WHERE r.id=:id AND r.tenant_id=:tenant AND r.project_id=:project
+        """), dict(id=revision_id, tenant=tenant_id, project=project_id))).mappings().one_or_none()
+        if not row:
+            raise ValueError('design source revision unavailable')
+        manifest = row['manifest'] or {}
+        if base_formats is None:
+            base_formats = {a['artifact_kind'] for a in manifest.get('artifacts', [])}
+        if manifest.get('design_state'):
+            state = manifest['design_state']
+            if canonical_sha256(state) != manifest.get('design_state_sha256'):
+                raise ValueError('design state integrity mismatch')
+            return state, list(reversed(edits)), base_formats
+        request = row['request_payload'] or {}
+        if restore := request.get('revision_restore'):
+            revision_id = UUID(restore['source_revision_id'])
+            continue
+        if modification := request.get('structured_modification'):
+            edits.append(('edit', modification))
+        elif not (request.get('operation_context') or {}).get('native_import'):
+            answers = list(request.get('clarifications') or [])
+            if row['run_id']:
+                from app.domain.design_state import confirmed_design_answers
+                events = await connection.execute(text('''
+                    SELECT event_type, payload FROM task_events WHERE workflow_run_id=:run AND tenant_id=:tenant
+                     AND event_type IN ('agent.requirements.question','workflow.confirmed') ORDER BY sequence
+                '''), dict(run=row['run_id'], tenant=tenant_id))
+                answers.extend(confirmed_design_answers(events))
+            edits.extend(('answer', turn) for turn in reversed(answers))
+            if basis := (request.get('operation_context') or {}).get('requirement_basis'):
+                edits.append(('basis', basis))
+            if objective := request.get('objective') or manifest.get('objective'):
+                edits.append(('user', objective))
+        if request.get('operation') != 'modify':
+            break
+        source = (request.get('operation_context') or {}).get('source_candidate_revision_id')
+        source = source or manifest.get('base_revision_id') or request.get('expected_base_revision_id')
+        revision_id = UUID(source) if source else None
+    return None, list(reversed(edits)), base_formats

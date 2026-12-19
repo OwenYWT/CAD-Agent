@@ -36,7 +36,7 @@ def client(tmp_path, monkeypatch):
     # Auth OFF by default (api_keys empty) — assert it so a stray env doesn't break us.
     monkeypatch.setattr(settings, "api_keys", [])
     # Hard guarantee for the whole stack: no LLM credentials at all.
-    monkeypatch.setattr(settings, "dashscope_api_key", None)
+    monkeypatch.setattr(settings, "deepseek_api_key", None)
 
     # rule_store derives its db path by replacing 'history.db' -> 'dfm_rules.db'
     monkeypatch.setattr(settings, "history_db_path", str(tmp_path / "history.db"))
@@ -299,9 +299,9 @@ def test_kg_recommend_unknown_material_penalised(client):
 @pytest.mark.asyncio
 async def test_dfm_analyzer_is_llm_free(tmp_path, monkeypatch):
     """Build a DFMAnalyzer, run analyze() on a REAL printable trimesh STL with
-    dashscope_api_key=None. Assert deterministic outputs AND that no LLM client is
+    deepseek_api_key=None. Assert deterministic outputs AND that no LLM client is
     ever constructed/called (we crash any attempt to build the dashscope client)."""
-    monkeypatch.setattr(settings, "dashscope_api_key", None)
+    monkeypatch.setattr(settings, "deepseek_api_key", None)
     # Isolate the rule_store DB so seeding works against tmp.
     monkeypatch.setattr(settings, "history_db_path", str(tmp_path / "history.db"))
     monkeypatch.setattr(kg, "DB_PATH", tmp_path / "knowledge_graph.db")
@@ -349,7 +349,7 @@ async def test_dfm_analyzer_is_llm_free(tmp_path, monkeypatch):
 async def test_dfm_analyzer_thin_part_scores_lower(tmp_path, monkeypatch):
     """A thin part trips a critical geometric wall-thickness rule -> lower score than
     a printable part. Pure deterministic, no key."""
-    monkeypatch.setattr(settings, "dashscope_api_key", None)
+    monkeypatch.setattr(settings, "deepseek_api_key", None)
     monkeypatch.setattr(settings, "history_db_path", str(tmp_path / "history.db"))
     monkeypatch.setattr(kg, "DB_PATH", tmp_path / "knowledge_graph.db")
     await rule_store.close_db()

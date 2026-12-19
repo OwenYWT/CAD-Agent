@@ -1,7 +1,6 @@
 """Versioned user selection and validation against measured native state."""
 from __future__ import annotations
 
-import re
 from uuid import UUID
 
 from app.domain.selection import SelectionContextV1
@@ -10,15 +9,6 @@ from app.topology.contracts import FREECAD_SELECTOR
 
 class SelectionError(ValueError):
     code = "selection_invalid"
-
-
-_DEICTIC = re.compile(r"(?:这|那|此|该)(?:一)?(?:个|条|处)?(?:孔|边|面|特征|草图)|\b(?:this|that|selected)\s+(?:hole|edge|face|feature|sketch)\b", re.I)
-_HOLE = re.compile(r"(?:这|那|此|该)(?:一)?个?孔|\b(?:this|that|one|selected)\s+hole\b", re.I)
-_EDGE_FACE = re.compile(r"(?:这|那|此|该)(?:一)?(?:条|个)?(?:边|面)|\b(?:this|that|selected)\s+(?:edge|face)\b", re.I)
-
-
-def needs_selection(objective: str) -> bool:
-    return bool(_DEICTIC.search(objective))
 
 
 def freeze_selection(projection: dict, selection: SelectionContextV1, *,
@@ -46,20 +36,6 @@ def freeze_selection(projection: dict, selection: SelectionContextV1, *,
             bindings = [FREECAD_SELECTOR.validate_python(b) for b in feature.get('topology_bindings', [])]
         if selector.object_name != feature["kernel_name"] or selector not in bindings:
             raise SelectionError("子元素没有完整且唯一的测量依据，不能猜测 Face/Edge 或邻近位置")
-        if not re.search(r"圆角|倒角|\bfillet\b|\bchamfer\b", objective, re.I):
-            raise SelectionError("当前子元素选择只支持已测量的圆角或倒角；修改孔径等整特征参数时，请清除子元素选择并明确修改整个特征")
-    elif _EDGE_FACE.search(objective):
-        raise SelectionError("特征选择不能代替边或面的选择，请选择已测量且唯一的子元素")
-    if needs_selection(objective) and len(features) != 1:
-        raise SelectionError("指代目标不唯一，请只选择一个明确目标或改写指令")
-    if _HOLE.search(objective) and not selector and not re.search(r"所有|全部|整个.*特征|all\s+holes", objective, re.I):
-        # A Hole/Pocket may consume a sketch with many profiles. Do not equate
-        # a single feature ID with one physical hole, even when its label says so.
-        feature = features[0]
-        sketches = [f for f in [feature, *(by_id[d] for d in feature.get("dependencies", []) if d in by_id)]
-                    if f.get("sketch") is not None]
-        if not sketches or any(f["sketch"].get("geometry_count") != 1 for f in sketches):
-            raise SelectionError("该特征的单孔身份无法确认；请明确修改整个孔特征，或选择可唯一定位的子元素")
     return {**selection.model_dump(mode="json"),
             "parameter_state_sha256": projection.get("parameter_state_sha256"),
             "features": [{"feature_id": f["id"], "kernel_name": f["kernel_name"],
