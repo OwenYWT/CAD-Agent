@@ -108,9 +108,12 @@ with httpx.Client(base_url=os.environ['CAD_NATIVE_E2E_URL'], headers={'Authoriza
             page.get_by_role('button', name='返回对话', exact=True).click()
             expect(page.get_by_role('region', name='对话中的模型预览').locator('canvas')).to_be_visible()
             assert page.evaluate('window.__contractCanvas===document.querySelector("[data-testid=document-scene] canvas")')
-            # Keep the real committed workflow. Only interrupt the scene transfer.
-            page.route('**/api/documents/*/scenes/*', lambda route: route.abort('connectionreset'), times=1)
-            page.reload()
+            # StrictMode may cancel the first fetch and start another. Keep just
+            # this revision offline until we have checked the failed preview.
+            scene_route = f"**/api/documents/{fixture['document_id']}/scenes/{saved['head_revision_id']}"
+            page.route(scene_route, lambda route: route.abort('connectionreset'))
+            with page.expect_request(scene_route):
+                page.reload()
             preview_error = page.get_by_role('alert').filter(has_text='模型已生成，预览加载失败')
             expect(preview_error).to_be_visible(timeout=30000)
             expect(card.locator('.ww-saved-mark')).to_have_count(1)
@@ -120,8 +123,12 @@ with httpx.Client(base_url=os.environ['CAD_NATIVE_E2E_URL'], headers={'Authoriza
             expect(page.locator('.ww-feature-link')).to_have_count(0)
             assert 'Failed to fetch' not in page.locator('body').inner_text()
             page.screenshot(path=str(out/'preview-failed.png'))
-            preview_error.get_by_role('button', name='重新加载模型').click()
+            page.unroute(scene_route)
+            with page.expect_response(scene_route, timeout=90000) as reloaded_scene:
+                preview_error.get_by_role('button', name='重新加载模型').click()
+            assert reloaded_scene.value.ok
             expect(page.get_by_test_id('document-scene')).to_have_attribute('data-revision', saved['head_revision_id'], timeout=90000)
+            expect(preview_error).to_have_count(0)
             expect(quick).to_be_enabled(timeout=15000)
             assert api.get('/api/documents/'+fixture['document_id']).raise_for_status().json()['state_version']==1
             page.set_viewport_size({'width':390,'height':844})
