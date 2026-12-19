@@ -38,12 +38,16 @@ def job_database_url():
 
 
 @pytest.fixture
-def pre_design_state_history():
+def pre_design_state_history(monkeypatch):
     """Replay deterministic planner fixtures recorded with submit_cad_plan.
 
     These providers have no inspection/design/review conversations. Keep their
     original workflow decisions, geometry controls and assertions intact.
     """
-    from tests.constraint_incident import historical_planner_protocol
-    with historical_planner_protocol():
-        yield
+    from temporalio import workflow
+
+    # Nested history overrides must unwind on the same LIFO stack as this one.
+    original = workflow.patched
+    monkeypatch.setattr(workflow, "patched", lambda key: (
+        False if key == "agent-v2-design-state-v1" else original(key)
+    ))
