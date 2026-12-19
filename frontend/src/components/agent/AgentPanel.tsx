@@ -5,7 +5,8 @@ import type { EngineeringDomain } from "../../types/engineering";
 import type { CloudDocument } from "../../types/document";
 import type { ManufacturingProfile } from "../../types";
 import type { RequirementBasis } from "../../types/requirements";
-import { taskState } from "../../adapters/taskState";
+import { observedDocument } from "../../stores/documentHeads";
+import { taskState, failurePresentation } from "../../adapters/taskState";
 import { buildPromptSuggestions } from "../../utils/suggestions";
 import { confirmDurableTask } from "../../services/clients/tasks";
 import { EngineeringApiError } from "../../services/clients/http";
@@ -18,47 +19,10 @@ import TaskCard from "./TaskCard";
 import ChatComposer from "./ChatComposer";
 import DesignAnswer from "./DesignAnswer";
 
-const ERROR_CODE_LABELS: Record<string, string> = {
-  agent_plan_backend_mismatch: "建模计划与执行后端不匹配",
-  invalid_edge_selection_mode: "边选择方式无效",
-  topology_resolution_failed: "拓扑选择无法解析",
-  topology_target_mismatch: "拓扑选择对象不匹配",
-  sketch_malformed_constraint: "草图约束格式无效",
-  sketch_redundant_constraints: "草图约束冗余",
-  sketch_conflicting_constraints: "草图约束冲突",
-  sketch_under_constrained: "草图尚未完全约束",
-  sketch_solver_failed: "草图求解失败",
-  parameter_state_stale: "参数状态已过期",
-  parameter_state_missing: "缺少参数状态",
-  parameter_duplicate_update: "参数修改存在重复项",
-  parameter_not_editable: "参数不可编辑",
-  parameter_value_type_invalid: "参数值类型无效",
-  parameter_property_type_changed: "参数属性类型已变化",
-  parameter_value_out_of_range: "参数值超出有效范围",
-  subtractive_feature_no_effect: "减材特征没有移除材料",
-  bom_input_missing: "BOM 输入缺失",
-  bom_input_ambiguous: "BOM 输入不唯一",
-  bom_input_integrity_failed: "BOM 输入完整性校验失败",
-  bom_input_query_failed: "BOM 输入读取失败",
-  bom_runtime_unsupported: "当前运行时不支持原生 BOM",
-  bom_source_not_assembly: "BOM 来源不是有效装配体",
-  bom_source_hierarchy_lost: "BOM 来源层级已丢失",
-  bom_source_geometry_mismatch: "BOM 部件与装配几何不一致",
-  bom_generation_failed: "BOM 生成失败",
-  bom_empty: "BOM 没有部件行",
-  bom_seal_failed: "BOM 产物封存失败",
-  bom_seal_timed_out: "BOM 产物封存超时",
-  sandbox_protocol_error: "隔离运行时响应无效",
-  freecad_internal_error: "FreeCAD 内部错误",
-};
-
-function structuredErrorLabel(code?: string | null) {
-  if (!code) return "任务执行失败";
-  return ERROR_CODE_LABELS[code] || "本次任务失败";
-}
-
 interface AgentPanelProps {
   links?: FeatureLinks;
+  conflict?: "loading" | "ready" | "error";
+  onReadBase?: () => void;
   streamNotice?: string;
   cancelPending?: boolean;
   onReconnect?: () => void;
@@ -70,17 +34,21 @@ interface AgentPanelProps {
   context: EngineeringDomain; connection: ConnectionState; suggestedPrompt?: string;
   onSend: (text:string,basis?:RequirementBasis)=>boolean;
   onNewTask?:()=>void;onCancel?:()=>void;onPreview?:()=>void;onCollapse?:()=>void;embedded?:boolean;
-  selectionLabel?:string;onClearSelection?:()=>void;blockedReason?:string;
+  selectionKey?:string;selectionLabel?:string;onClearSelection?:()=>void;blockedReason?:string;
   onRetry?:(reply?:{question_id:string;answer:string})=>Promise<void>;onRecover?:(target:string,featureId?:string)=>void;onReview?:()=>void;isAdmin?:boolean;canModify?:boolean;canConfirm?:boolean;
   document?:CloudDocument | null;
 }
 
-export default function AgentPanel({links,streamNotice,cancelPending,onReconnect,onRetryView,mainThread=false,modelArtifact,viewError,onReviewDraft,context,connection,suggestedPrompt='',onSend,onNewTask,onCancel,onPreview,onCollapse,embedded=false,selectionLabel,onClearSelection,blockedReason,onRetry,onRecover,onReview,isAdmin=false,canModify=true,canConfirm=canModify,document}:AgentPanelProps) {
+export default function AgentPanel({links,conflict,onReadBase,streamNotice,cancelPending,onReconnect,onRetryView,mainThread=false,modelArtifact,viewError,onReviewDraft,context,connection,suggestedPrompt='',onSend,onNewTask,onCancel,onPreview,onCollapse,embedded=false,selectionKey,selectionLabel,onClearSelection,blockedReason,onRetry,onRecover,onReview,isAdmin=false,canModify=true,canConfirm=canModify,document}:AgentPanelProps) {
   const panel=useSessionStore(state=>state.getActivePanel());
   const task=taskState(panel,document);
   const [input,setInput]=useState(suggestedPrompt);const [pendingRequest,setPendingRequest]=useState<string|null>(null);
   const [error,setError]=useState<string|null>(null);const [confirmationPending,setConfirmationPending]=useState(false);
+  const [choice,setChoice] = useState<{taskId:string; text:string; base:string}>();
+  const base = JSON.stringify([document?.document_id,document?.head_revision_id,document?.state_version,selectionKey]);
+  const choosing = choice?.taskId === task.taskId && choice?.text === input && task.canRecover;
   const [reviseRequirements,setReviseRequirements]=useState(false);
+  const reviewedBase=useRef<string>("");
   const reviewedTarget=useRef<string|undefined>(undefined);
   const suggestions=useMemo(()=>buildPromptSuggestions({isEmpty:panel.messages.length===0,isGenerating:task.running,result:panel.result}),[panel.messages.length,panel.result,task.running]);
   const lastUserIndex = panel.messages.findLastIndex(message => message.role === 'user');
@@ -93,20 +61,34 @@ export default function AgentPanel({links,streamNotice,cancelPending,onReconnect
   const history = useMemo(() => {
     const seen = new Set<string>();
     return panel.messages.flatMap((message, index) => {
-      const id = message.result?.workflow_run_id;
+      const result = message.result;
+      const id = result?.workflow_run_id;
+      const failed = result?.success === false && !result.needs_confirmation && result.task_status !== "cancelled";
+      if (result && result === panel.submissionFailure && !pendingRequest) return [];
       if (id) {
-        const key = JSON.stringify([id, message.content]);
-        if (seen.has(key) || (id === task.taskId && !pendingRequest && message.result?.task_status !== 'waiting_confirmation'
-          && (message.content === 'CAD 模型已生成' || message.content === '任务已取消' || message.content.startsWith('生成失败:')))) return [];
+        const key = JSON.stringify([id, failed ? "failed" : message.content]);
+        if (seen.has(key) || (id === task.taskId && !pendingRequest && result.task_status !== 'waiting_confirmation'
+          && (failed || message.content === 'CAD 模型已生成' || message.content === '任务已取消'))) return [];
         seen.add(key);
       }
-      return [{message, index}];
+      const summary = failed ? result.submission_outcome === "rejected" ? "请求未被受理"
+        : result.task_status === "timed_out" ? "任务执行超时"
+        : failurePresentation(result.error?.type || "", result.error?.message).title : message.content;
+      return [{message, index, summary}];
     });
-  }, [panel.messages, task.taskId, pendingRequest]);
+  }, [panel.messages, panel.submissionFailure, task.taskId, pendingRequest]);
   useLayoutEffect(() => {
     const viewport = thread.current, content = stream.current;
     if (!viewport || !content) return;
-    const stick = () => { if (followLatest.current) viewport.scrollTop = viewport.scrollHeight; };
+    const stick = () => {
+      if (!followLatest.current) return;
+      // A tall previous model can otherwise push the reason for stopping
+      // above the viewport on entry, leaving only the old model and controls.
+      const stopped = content.querySelector(".ww-task-card--failed, .ww-task-card--cancelled");
+      viewport.scrollTop = stopped
+        ? viewport.scrollTop + stopped.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 12
+        : viewport.scrollHeight;
+    };
     stick();
     const observer = new ResizeObserver(stick);
     observer.observe(content);
@@ -120,7 +102,8 @@ export default function AgentPanel({links,streamNotice,cancelPending,onReconnect
       onRecover?.(task.recovery);
       return;
     }
-    reviewedTarget.current = selectionLabel;
+    reviewedBase.current = base;
+    reviewedTarget.current = selectionKey;
     setError(null);
     if (historyRequest) {
       setReviseRequirements(true);
@@ -131,7 +114,7 @@ export default function AgentPanel({links,streamNotice,cancelPending,onReconnect
     }
   };
   const confirmation = task.status === 'waiting_confirmation' ? panel.durable?.confirmation : null;
-  const recovery = task.snapshot?.recovery_question;
+  const recovery = conflict ? undefined : task.snapshot?.recovery_question;
   const question = confirmation?.question_id || recovery?.question_id;
   const answering = !!question;
   const restoring = (task.status === 'waiting_confirmation' && !confirmation) ||
@@ -148,13 +131,26 @@ export default function AgentPanel({links,streamNotice,cancelPending,onReconnect
     }
     if (task.phase === 'candidate' && onReviewDraft) { onReviewDraft(input.trim()); return; }
     if(blockedReason){setError(blockedReason);return;}
-    reviewedTarget.current=selectionLabel;
+    reviewedBase.current = base;
+    reviewedTarget.current=selectionKey;
+    if (task.canRecover && task.taskId && !withBasis) {
+      // Never infer a retry from the user’s words. Keep the draft until they
+      // choose an immutable retry or a new request against the displayed head.
+      setChoice({taskId:task.taskId,text:input,base});setError(null);return;
+    }
     if (withBasis) {setPendingRequest(input.trim());setReviseRequirements(true);setError(null);return;}
     execute(undefined,input.trim());
   };
   const execute=(basis?:RequirementBasis, objective=pendingRequest)=>{
     if(!objective)return;
-    if(reviewedTarget.current!==selectionLabel){setPendingRequest(null);setError('AI 目标或版本已改变，请重新预览修改范围。');return;}
+    if (document && task.canRecover) {
+      const latest = observedDocument(document.document_id);
+      if (!latest || latest.head_revision_id !== document.head_revision_id || latest.state_version !== document.state_version ||
+          (pendingRequest && reviewedBase.current !== base) || (conflict && conflict !== "ready")) {
+        setPendingRequest(null);setChoice(undefined);setError("当前版本或选区已改变，请重新核对后发送。");return;
+      }
+    }
+    if(reviewedTarget.current!==selectionKey){setPendingRequest(null);setError('AI 目标或版本已改变，请重新预览修改范围。');return;}
     if(blockedReason){setError(blockedReason);return;}
     const confirmedRequest = basis?.target || objective;
     if (!onSend(confirmedRequest,basis)) {
@@ -162,7 +158,7 @@ export default function AgentPanel({links,streamNotice,cancelPending,onReconnect
       return;
     }
     useSessionStore.getState().beginGeneration(undefined,basis);useSessionStore.getState().addMessage({role:'user',content:confirmedRequest});
-    setInput('');setPendingRequest(null);setError(null);
+    setChoice(undefined);setInput('');setPendingRequest(null);setError(null);
   };
   const submitServerConfirmation=async(accepted:boolean, answer="")=>{
     if (confirmationPending || (!confirmation && !recovery)) return;
@@ -188,21 +184,32 @@ export default function AgentPanel({links,streamNotice,cancelPending,onReconnect
       }}>
       {context !== 'mechanical' ? <p className="type-caption text-[var(--muted)]">{AGENT_CONTEXT_LABELS[context]}</p> : null}
       {connection !== 'connected' ? <p role="status" className="type-caption text-amber-800">{connection === 'disconnected' ? '实时连接已断开' : '实时连接中'}</p> : null}
-      {history.map(({message, index}) => index === lastUserIndex && hasCurrentRequest
+      {history.map(({message, index, summary}) => index === lastUserIndex && hasCurrentRequest
         ? <RequirementSummary key={index} compact objective={task.objective} basis={contextValue?.requirement_basis || panel.requirementBasis} profile={profile}/>
         : message.role === 'user'
           ? <div key={index} className="ww-request-message" aria-label="用户需求"><p data-i18n-skip>{message.content}</p></div>
-          : <article key={index} className="ww-chat-reply" aria-label="CAD-Agent"><p data-i18n-skip={message.result ? undefined : true}>{message.content}</p>
-              {message.result?.workflow_run_id ? <details><summary>任务详情</summary>
+          : <article key={index} className="ww-chat-reply" aria-label="CAD-Agent"><p data-i18n-skip={message.result ? undefined : true}>{summary}</p>
+              {message.result && (message.result.workflow_run_id || message.result.error) ? <details><summary>任务详情</summary>
                 {message.result.needs_confirmation ? <span>此前待确认 </span> : message.result.success === false && message.result.task_status !== 'cancelled' ? <span>上次失败 </span> : null}
-                <code>{message.result.workflow_run_id}</code></details> : null}</article>)}
+                <code>{message.result.workflow_run_id}</code>
+                {message.result.error && message.result.task_status !== "cancelled" && <p data-i18n-skip>{message.result.error.message}</p>}</details> : null}</article>)}
       {task.objective && !hasCurrentRequest ? <RequirementSummary compact objective={task.objective} basis={contextValue?.requirement_basis || panel.requirementBasis} profile={profile}/> : null}
       {!pendingRequest ? <TaskCard key={task.taskId || 'submitting'} task={task} currentStep={panel.currentStep} stepHistory={panel.stepHistory} links={links}
-        cancelPending={cancelPending} pendingText={cancelPending ? "正在取消任务" : streamNotice} onRefresh={onReconnect} onRetry={onRetry} onRecover={recover} onTakeover={id=>onRecover?.("properties",id)} onCancel={onCancel} composerHasStop={mainThread} onReview={onReview} isAdmin={isAdmin} canModify={canModify} failureLabel={structuredErrorLabel(task.errorCode)}>{modelArtifact}</TaskCard> : modelArtifact}
+        cancelPending={cancelPending} pendingText={cancelPending ? "正在取消任务" : streamNotice} onRefresh={onReconnect} onRetry={choosing && !task.quota && !task.configuration ? undefined : onRetry} onRecover={recover} onTakeover={id=>onRecover?.("properties",id)} onCancel={onCancel} composerHasStop={mainThread} onReview={onReview} isAdmin={isAdmin} canModify={canModify}>{modelArtifact}</TaskCard> : modelArtifact}
       {(streamNotice || connection === 'disconnected') && onReconnect && <div className="type-caption">
         {streamNotice && (!task.running || !mainThread || cancelPending || task.status==='cancelling') && <span role="status">{streamNotice} </span>}
         <button type="button" className="workspace-button" onClick={onReconnect}>重新连接</button></div>}
       {viewError ? <p role="alert" className="ww-agent-error">{viewError} <button onClick={onRetryView}>重新加载版本</button></p> : null}
+      {conflict && !pendingRequest && <div className="ww-agent-confirmation" role="status">
+        {conflict === "loading" ? "正在核对原任务与当前版本…" : conflict === "error" || !document ?
+          <>当前版本读取失败。 <button className="workspace-button" type="button" onClick={onReadBase}>重新读取当前版本</button></>
+          : <>
+            <strong>原版本或重试标识已变化</strong>
+            <p>原基线 {task.snapshot?.request_payload.expected_base_revision_id?.slice(0,8) || "未知"} · 当前版本 {document.head_revision_id.slice(0,8)} · 修订计数 {document.state_version}</p>
+            <p>请按当前版本重新核对修改范围。新需求不会自动沿用原任务的选区和草稿。</p>
+            <button className="workspace-button" type="button" disabled={!canModify || !!blockedReason} onClick={()=>recover(task.objective)}>核对原需求</button>
+          </>}
+      </div>}
       {pendingRequest ? <div className="ww-request-message" aria-label="待确认的需求"><p data-i18n-skip>{pendingRequest}</p></div> : null}
       {pendingRequest && (!task.hasSaved || reviseRequirements) ? <RequirementCard key={pendingRequest} objectiveInThread objective={pendingRequest} profile={profile} initialBasis={reviseRequirements ? contextValue?.requirement_basis || panel.requirementBasis || undefined : undefined} onBack={()=>{setPendingRequest(null);setReviseRequirements(false);}} onConfirm={basis=>execute(basis)} disabled={task.running || !canModify}/>:null}
       {pendingRequest && task.hasSaved && !reviseRequirements ? <div className="ww-agent-confirmation" data-task-phase="needs_input"><p>确认本次修改</p><p>目标：{selectionLabel || '当前已保存版本'}。修改明确尺寸或依据时，请先重新确认需求；原版本记录保留。</p><div className="mt-3 flex flex-wrap gap-2"><button className="workspace-button" onClick={()=>setPendingRequest(null)} type="button">返回修改</button><button className="workspace-button" onClick={()=>setReviseRequirements(true)} type="button">修改需求尺寸或依据</button><button className="workspace-button workspace-button--primary" onClick={()=>execute()} type="button">确认并执行</button></div></div>:null}
@@ -227,10 +234,29 @@ export default function AgentPanel({links,streamNotice,cancelPending,onReconnect
         {onNewTask && canModify && <button type="button" className="workspace-button"
           onClick={onNewTask}>另开任务</button>}</div>}
       {staleDraft && <p role="status">原问题已变化，请核对并编辑补充内容。</p>}
-      <ChatComposer inputRef={composer} label="询问 Agent" submitLabel={answering?"提交补充":"发送需求"} value={input} onChange={value=>{setDraftFor(question);setInput(value);}} onSubmit={()=>reviewRequest()}
+      {choosing && choice && !pendingRequest && !answering && <div className="ww-recovery-choice" role="group" aria-label="确认本次操作">
+        <p>原任务未完成。新需求将使用输入框中的内容。{task.hasSaved && document && <> 当前版本 <span data-i18n-skip>{document.head_revision_id.slice(0,8)}</span></>}</p>
+        {task.recovery === "retry" && onRetry && !task.quota && !task.configuration ?
+          <button className="workspace-button" type="button" disabled={!canModify || !!blockedReason || confirmationPending}
+            onClick={async () => {
+              setConfirmationPending(true);
+              try { await onRetry(); setInput(value=>value===choice.text?"":value); setChoice(undefined); }
+              catch (cause) { setError(cause instanceof Error ? cause.message : "重试提交失败"); }
+              finally { setConfirmationPending(false); }
+            }}>重试原任务</button> :
+          (task.recovery === "properties" || task.recovery === "versions") && <button className="workspace-button" type="button" onClick={()=>recover()}>
+            {task.recovery === "properties" ? "回到属性" : "回到版本"}</button>}
+        <button className="workspace-button workspace-button--primary" type="button" disabled={!canModify || connection !== "connected" || !!blockedReason || confirmationPending || !!conflict && conflict !== "ready"}
+          onClick={()=>{
+            if (choice.base !== base) {setChoice(undefined);setError("当前版本或选区已改变，请重新核对后发送。");return;}
+            execute(undefined,input.trim());
+          }}>发送新需求</button>
+        <button type="button" className="workspace-button" onClick={()=>{setChoice(undefined);composer.current?.focus();}}>返回编辑</button>
+      </div>}
+      <ChatComposer inputRef={composer} label="询问 Agent" submitLabel={answering?"提交补充":"发送需求"} value={input} onChange={value=>{setChoice(undefined);setDraftFor(question);setInput(value);}} onSubmit={()=>reviewRequest()}
         placeholder={answering ? "补充当前设计问题…" : pendingRequest ? "请先确认上方的建模条件" : onReviewDraft ? "描述你希望怎样修改这个候选模型…" : "继续描述你的设计…"}
         disabled={answering ? !mayAnswer || confirmationPending : !!pendingRequest || (!canModify && !onReviewDraft)}
-        sendDisabled={restoring || staleDraft || (answering ? !mayAnswer || confirmationPending : task.running || (!!blockedReason && !onReviewDraft))}
+        sendDisabled={restoring || staleDraft || choosing || (answering ? !mayAnswer || confirmationPending : task.running || (!onReviewDraft && (!!blockedReason || connection !== "connected")))}
         onStop={task.running && mainThread ? onCancel : undefined}
         stopDisabled={cancelPending || !canModify || !task.taskId || task.status === 'cancelling'}
         tools={canModify && !pendingRequest && !answering ? <>

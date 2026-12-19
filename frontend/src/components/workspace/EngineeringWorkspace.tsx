@@ -3,6 +3,8 @@ import { RequirementSummary } from "../agent/RequirementCard";
 import type { InspectorTab } from "./WorkspaceInspector";
 import type { RequirementBasis } from "../../types/requirements";
 import { taskState } from "../../adapters/taskState";
+import { getDurableChangeSet } from "../../services/clients/changes";
+import { EngineeringApiError } from "../../services/clients/http";
 import { retryDurableTask } from "../../services/clients/tasks";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -101,7 +103,11 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
     if (viewIsCommitted) cloud.select(id);
     else if (documentView.identity) guardDraft(() => setViewSelection({ revision: documentView.identity!.viewedRevisionId, id }));
   };
-  const viewedCloud = { ...cloud, document: documentView.document, selectedId: viewedSelectedId, select: selectViewedFeature,
+  const retryInFlight = useRef(new Set<string>());
+  const [retryPanels, setRetryPanels] = useState<ReadonlySet<string>>(new Set());
+  const retryPending = retryPanels.has(panel.id);
+  const viewedCloud = { ...cloud, document: retryPending && documentView.document
+    ? { ...documentView.document, can_edit:false, can_commit:false, can_rollback:false } : documentView.document, selectedId: viewedSelectedId, select: selectViewedFeature,
     error: documentView.error || cloud.error };
   const currentResultVisible = !documentView.identity || hydratedPanel.result?.revision_id === documentView.identity.viewedRevisionId;
   const viewedArtifacts = currentResultVisible ? panel.artifactUpdates : [];
@@ -109,8 +115,9 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
   const draftCount = useDraftGuardStore(state => Object.keys(state.drafts).length);
   const [continuation, setContinuation] = useState<{ panelId: string; candidateRevisionId: string; baseRevisionId: string } | null>(null);
   const continuationSource = continuation?.panelId === panel.id ? continuation : null;
-  const agentBlockedReason = continuationSource && continuationSource.baseRevisionId !== cloud.document?.head_revision_id ? '候选的原始保存基线已变化，请取消续改并重新核对范围。'
-    : task.phase === "candidate" && documentView.identity?.mode !== "history" ? "在候选审阅中可以保存版本或提出修改。"
+  const agentBlockedReason = retryPending ? "正在确认重试请求…"
+    : continuationSource && continuationSource.baseRevisionId !== cloud.document?.head_revision_id ? '候选的原始保存基线已变化，请取消续改并重新核对范围。'
+    : task.phase === "candidate" && documentView.identity?.mode !== "history" ? task.waitingForSave ? "候选已接受，请继续保存同一版本。" : "在候选审阅中可以保存版本或提出修改。"
     : !viewIsCommitted ? "请先返回已提交版本，再请求 AI 继续修改。"
     : pendingRequest ? "正在确认原请求是否受理，请先查询原请求状态。"
     : draftCount ? "请先提交或放弃手动编辑草稿，再让 AI 修改。"
@@ -120,7 +127,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
   const selectionKind = cloud.selectionContext?.topology_selector ? `${translate(cloud.selectionContext.topology_selector.subelement_kind === "face" ? "面" : "圆边")} ${cloud.selectionContext.topology_selector.axis}/${cloud.selectionContext.topology_selector.extreme}` : translate(selectedFromViewport ? "整个部件（显示特征）" : selectedFeature?.type === "PartDesign::Hole" ? "孔特征" : "特征");
   const selectionLabel = continuationSource ? `${translate('续改候选')} ${continuationSource.candidateRevisionId.slice(0,8)} · ${translate('原保存基线')} ${continuationSource.baseRevisionId.slice(0,8)}` : selectedFeature && cloud.selectionContext ? `${selectionKind}：${selectedFeature.label} · ${selectedFeature.type} · ${translate('修订')} ${cloud.selectionContext.revision_id.slice(0, 8)}` : undefined;
   const sendSelectedMessage = (text: string, basis?: RequirementBasis) => {
-    if (agentBlockedReason) return false;
+    if (agentBlockedReason || retryInFlight.current.has(panel.id)) return false;
     if (continuationSource && continuationSource.baseRevisionId !== cloud.document?.head_revision_id) return false;
     const sent = sendMessage(text, "auto", null, continuationSource ? undefined : cloud.selectionContext, basis, continuationSource?.candidateRevisionId);
     if (sent) setContinuation(null);
@@ -163,7 +170,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
   const cloudView = !!panel.durable?.branchId;
   const exportPermission = cloudView ? documentView.document?.can_export === true && cloud.connected : undefined;
   const canExport = (exportPermission ?? true) && model.exports.some(item=>item.status==="available");
-  const canEdit = documentView.document?.can_edit ?? true;
+  const canEdit = !retryPending && (!cloudView || (viewIsCommitted && cloud.connected && cloud.document?.can_edit === true));
   const hasProject = panel.messages.length > 0 || panel.result !== null || panel.isGenerating;
   const [view, setView] = useState<EngineeringDomain>("mechanical");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -196,7 +203,13 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
   const [frame,setFrame] = useState<RenderedFrame | null>(null);
   const {identity} = documentView;
   const meshUrl = documentView.document?.mesh?.url || viewedResult?.files?.stl;
-  const frameMatches = matchesFrame(frame,identity,meshUrl);
+  const previewKey = JSON.stringify([scope,identity?.documentId,identity?.viewedRevisionId,meshUrl]);
+  const [failedPreview,setFailedPreview] = useState<string | null>(null);
+  const onPreviewError = useCallback((failed:boolean) => {
+    setFailedPreview(failed ? previewKey : null);
+  },[previewKey]);
+  const previewFailed = failedPreview === previewKey;
+  const frameMatches = !previewFailed && matchesFrame(frame,identity,meshUrl);
   const retainedMesh = !documentView.document && identity && identity.documentId === cloud.document?.document_id
     && frame?.kind === "stl" && (frame.url === cloud.document.mesh?.url ||
       frame.url.startsWith("/api/documents/" + identity.documentId + "/artifacts/")) ? frame.url : undefined;
@@ -227,7 +240,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
   if (focusPanel && !enlarged) setFocusPanel(null);
   const resultRevision = task.snapshot?.change_set?.candidate_revision_id || panel.result?.revision_id;
   const previous = !documentView.explicit && identity?.mode === "committed" && (
-    task.running || task.phase === "candidate" || task.phase === "failed" || task.missingResult ||
+    task.running || task.phase === "candidate" || task.canRecover || task.missingResult ||
     task.closedChange || task.status === "waiting_confirmation" || task.status === "unconfirmed" ||
     (task.phase === "saved" && !!resultRevision && resultRevision !== identity.viewedRevisionId)
   );
@@ -236,7 +249,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
   const unavailable = documentView.error ? "版本加载失败" :
     cloudView && !cloud.connected ? "等待文档重新连接" : documentView.loading ? "正在读取版本" :
     !exportPermission ? "暂无导出权限" : previous ? "请先查看上一版" :
-    !frameMatches || staleHead ? "等待模型画面同步" : "";
+    previewFailed ? "模型预览加载失败" : !frameMatches || staleHead ? "等待模型画面同步" : "";
   const exportScope = JSON.stringify([scope,task.phase,task.changeStatus,identity?.documentId,identity?.viewedRevisionId,
     identity?.mode,viewedResult?.request_id,meshUrl,exportPermission,unavailable,files.map(f=>[f.id,f.url])]);
   // Legacy file ownership alone does not grant project export permission.
@@ -419,33 +432,93 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
     },
     [applyDurableChangeSet, ownerId, sessionId, panel.id],
   );
+  // The task socket closes at execution completion. Reviews can still advance
+  // in a second tab, including a rollback after the initial commit.
+  const [reviewIssue, setReviewIssue] = useState<string | null>(null);
+  const reviewDocument = cloud.document?.document_id;
+  const head = cloud.document?.head_revision_id;
+  const generation = cloud.document?.state_version;
+  const project = cloud.document?.project_id;
+  useEffect(() => {
+    const change = task.changeSetId;
+    if (!cloud.connected || !reviewDocument || !change || !task.taskId || task.status !== "succeeded" || task.closedChange) return;
+    const active = task.changeStatus === "pending_review" || task.changeStatus === "accepted";
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const verify = async () => {
+      try {
+        const detail = await getDurableChangeSet(change, AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]));
+        if (controller.signal.aborted) return;
+        if (detail.source_workflow_run_id !== task.taskId || detail.branch_id !== reviewDocument ||
+            detail.project_id !== project || (resultRevision && detail.candidate_revision_id !== resultRevision)) {
+          throw new Error("变更与当前任务不匹配");
+        }
+        setReviewIssue(null);
+        if (detail.status !== task.changeStatus) syncDurableChangeSet(detail);
+        if (active) timer = setTimeout(verify, 8000);
+      } catch {
+        if (!controller.signal.aborted) {
+          setReviewIssue(change);
+          timer = setTimeout(verify, 12000);
+        }
+      }
+    };
+    void verify();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [reviewDocument, project, head, generation, cloud.connected, resultRevision, task.changeSetId, task.taskId,
+      task.status, task.closedChange, task.changeStatus, syncDurableChangeSet]);
+
   const resumeWithProgress = (runId: string) => {
     if (!resumeRun(runId)) return false;
     useSessionStore.getState().beginGeneration();
     return true;
   };
 
-  const retryInFlight = useRef(new Set<string>());
+  const [conflict, setConflict] = useState<{taskId:string; state:"loading"|"ready"|"error"}>();
+  const retryConflict = conflict?.taskId === task.taskId ? conflict : undefined;
+  const readRetryBase = async () => {
+    const taskId = task.taskId;
+    if (!taskId) return;
+    setConflict({taskId,state:"loading"});
+    try {
+      const doc = await cloud.refresh?.();
+      if (!doc || doc.document_id !== panel.durable?.branchId || doc.project_id !== panel.durable?.projectId)
+        throw new Error("无法核对文档");
+      setConflict(old => old?.taskId === taskId ? {taskId,state:"ready"} : old);
+    } catch {
+      setConflict(old => old?.taskId === taskId ? {taskId,state:"error"} : old);
+    }
+  };
   const retryTask = async (reply?:{question_id:string;answer:string}) => {
-    if (!task.taskId || task.running) return;
+    if (!task.taskId || !task.canRecover || task.recovery !== "retry" || !canEdit || retryConflict)
+      throw new Error("无法直接重试，请核对任务和文档权限。");
     if (agentBlockedReason) throw new Error(agentBlockedReason);
     const sourcePanel=panel.id;
-    if (retryInFlight.current.has(task.taskId)) throw new Error("正在提交重试请求");
-    retryInFlight.current.add(task.taskId);
+    if (retryInFlight.current.has(sourcePanel)) throw new Error("正在提交重试请求");
+    retryInFlight.current.add(sourcePanel);
+    setRetryPanels(new Set(retryInFlight.current));
     const receipt=await retryDurableTask(task.taskId,`${ownerId}:${task.taskId}:retry`,reply)
-      .catch((error:unknown) => {
+      .catch(async (error:unknown) => {
+        if (error instanceof EngineeringApiError && error.httpStatus === 409 && error.code === "retry_base_conflict") {
+          await readRetryBase();
+          throw new Error("原重试已停止，请核对当前版本后再提交。");
+        }
         if (error instanceof TypeError || error instanceof DOMException) {
           throw new Error("暂未收到重试回执，请检查网络后重试。系统会沿用原请求标识。");
         }
         throw error;
       })
-      .finally(()=>retryInFlight.current.delete(task.taskId!));
+      .finally(()=>{
+        retryInFlight.current.delete(sourcePanel);
+        setRetryPanels(new Set(retryInFlight.current));
+      });
     const current=useSessionStore.getState();
     if(current.ownerId!==ownerId || current.sessionId!==sessionId) return;
     const target=current.panels.find(p=>p.id===sourcePanel);
     if(!target || target.submissionPending || target.durable?.workflowRunId!==task.taskId) return;
     if (!receipt || !receipt.status || receipt.retry_of_workflow_run_id !== task.taskId || !receipt.workflow_run_id || receipt.workflow_run_id===task.taskId ||
-        receipt.branch_id!==target.durable.branchId || receipt.project_id!==target.durable.projectId) {
+        receipt.branch_id!==target.durable.branchId || receipt.project_id!==target.durable.projectId ||
+        receipt.expected_base_revision_id !== (task.snapshot?.request_payload.expected_base_revision_id || target.durable.baseRevisionId)) {
       throw new Error("重试回执与当前项目不匹配，请刷新任务状态");
     }
     if(current.activePanelId===sourcePanel) current.beginGeneration("正在恢复原需求并重试");
@@ -457,7 +530,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
     if (current.ownerId !== ownerId || current.sessionId !== sessionId || current.activePanelId !== panel.id) {
       throw new Error("面板已切换，请在当前面板重新选择历史版本");
     }
-    if (current.panels.find(p => p.id === panel.id)?.isGenerating) throw new Error("请先完成或取消当前任务，再恢复历史版本");
+    if (retryInFlight.current.has(panel.id) || current.panels.find(p => p.id === panel.id)?.isGenerating) throw new Error("请先完成或取消当前任务，再恢复历史版本");
     if (snapshot.files?.fcstd || snapshot.result?.files?.fcstd) {
       if (!restoreRevision(snapshot.revision_id || snapshot.id)) return false;
       useSessionStore.getState().beginGeneration("正在准备历史原生版本恢复");
@@ -526,7 +599,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
       onView={(snapshot) => { if (snapshot.panel_id !== panel.id) return; documentView.show("history", snapshot.revision_id || snapshot.id); }}
       activeSnapshotId={model.result?.snapshot_id}
       currentParts={model.result?.assembly_parts || []}
-      onModifyPart={viewIsCommitted ? (name, instruction, partId) => modifyPart(name, instruction, partId, model.result) : undefined}
+      onModifyPart={viewIsCommitted && canEdit ? (name, instruction, partId) => modifyPart(name, instruction, partId, model.result) : undefined}
       onRestore={restoreSnapshot}
       panelId={panel.id}
       refreshKey={model.result?.snapshot_id}
@@ -587,7 +660,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
         }}
         onAskAgent={(prompt) => { setChecksOpen(false); askAgent(prompt); }}
         onClose={() => setChecksOpen(false)}
-        onModifyPart={viewIsCommitted ? (name, instruction, partId) => modifyPart(name, instruction, partId, model.result) : undefined}
+        onModifyPart={viewIsCommitted && canEdit ? (name, instruction, partId) => modifyPart(name, instruction, partId, model.result) : undefined}
         onRerunCode={viewIsCommitted ? () => model.result?.code ? executeWithProgress(model.result.code) : undefined : undefined}
         onRestore={restoreSnapshot}
         onResumeRun={viewIsCommitted ? resumeWithProgress : undefined}
@@ -602,8 +675,8 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
       <ExportDialog embedded canExport={exportPermission ?? true} key={exportScope} viewLabel={viewLabel(documentView.identity)} jobs={model.exports} onClose={() => setExportOpen(false)} open={exportOpen} />
   </div>;
 
-  const mechanical = <MechanicalWorkspace quickExport={quickExport} previous={!!previous} frameState={!frame ? "empty" : frameMatches ? "current" : "stale"}
-          onRetryView={documentView.retry} onFrame={setFrame} links={links} onExpand={conversationOnly && hasPreview ? () => setFocusPanel(enlarged ? null : panel.id) : undefined}
+  const mechanical = <MechanicalWorkspace waitingForSave={task.waitingForSave} quickExport={quickExport} previous={!!previous} frameState={!frame ? "empty" : frameMatches ? "current" : "stale"}
+          onRetryView={documentView.retry} onFrame={setFrame} onPreviewError={onPreviewError} links={links} onExpand={conversationOnly && hasPreview ? () => setFocusPanel(enlarged ? null : panel.id) : undefined}
           enlarged={enlarged} onEdit={() => guardDraft(openModel)} savedDocument={cloud.document} onSelectTopology={viewIsCommitted ? cloud.selectTopology : undefined} nativeDocument={documentView.document} nativeDocumentId={documentView.document?.fcstd ? documentView.document.document_id : !documentView.document && identity && cloud.document?.fcstd ? cloud.document.document_id : undefined} viewedMeshUrl={documentView.document?.mesh?.url || retainedMesh}
           identity={documentView.identity} selectedId={viewedSelectedId} selectionLabel={viewedSelectedId ? `${translate(selectedFromViewport ? '整个部件（显示特征）' : documentView.document?.features.find(f=>f.id===viewedSelectedId)?.type==='PartDesign::Hole' ? '孔特征' : '特征')}：${documentView.document?.features.find(f=>f.id===viewedSelectedId)?.label || ''}` : undefined}
           onSelect={id=>{selectViewedFeature(id);setSelectionSource({id,documentId:documentView.identity?.documentId || "",source:"viewport"});}} onOpenProperties={openParameters} onCommitted={documentView.showCommitted}
@@ -614,11 +687,12 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
     <div className="h-[100dvh] min-w-[320px] overflow-hidden bg-white text-[var(--ink)]">
       <WorkspaceShell
         conversationOnly={conversationOnly}
-        agent={<AgentPanel key={agentKey} links={links} onRetryView={documentView.retry} onReconnect={reconnect} cancelPending={cancelPending} streamNotice={streamNotice} onNewTask={createProject} mainThread={conversationOnly} onReviewDraft={canDraftReview ? note => openReview(task.changeSetId, note) : undefined} modelArtifact={conversationOnly && hasPreview ? <div ref={attachModel} className="ww-model-slot" /> : null} viewError={conversationOnly && !hasPreview ? documentView.error : undefined} connection={connectionState} context={view} embedded document={cloud.document} isAdmin={user.is_admin} canModify={canEdit} canConfirm={cloud.document?.can_review ?? canEdit} onRetry={retryTask} onRecover={recoverTask} onReview={() => openReview(task.changeSetId)} onCancel={cancelGeneration} onCollapse={() => setAgentCollapsed(true)} onPreview={() => { if (task.phase === "candidate") showCandidate(); else documentView.showCommitted(); openModel(); }} onSend={sendSelectedMessage} suggestedPrompt={agentPrompt} selectionLabel={selectionLabel} onClearSelection={()=>{cloud.clearSelection?.();setContinuation(null);}} blockedReason={agentBlockedReason} />}
+        agent={<AgentPanel key={agentKey} links={links} onRetryView={documentView.retry} onReconnect={reconnect} cancelPending={cancelPending} streamNotice={streamNotice ||
+          (reviewIssue && task.changeSetId === reviewIssue && !task.closedChange ? "审阅状态未能同步，正在重新核对" : "")} onNewTask={createProject} mainThread={conversationOnly} onReviewDraft={canDraftReview ? note => openReview(task.changeSetId, note) : undefined} modelArtifact={conversationOnly && hasPreview ? <div ref={attachModel} className="ww-model-slot" /> : null} viewError={conversationOnly && !hasPreview ? documentView.error : undefined} connection={connectionState} context={view} embedded document={cloud.document} isAdmin={user.is_admin} canModify={canEdit} canConfirm={cloud.document?.can_review === undefined ? canEdit : cloud.connected && cloud.document.can_review && !retryPending} onRetry={retryConflict ? undefined : retryTask} conflict={retryConflict?.state} onReadBase={readRetryBase} onRecover={recoverTask} onReview={() => openReview(task.changeSetId)} onCancel={cancelGeneration} onCollapse={() => setAgentCollapsed(true)} onPreview={() => { if (task.phase === "candidate") showCandidate(); else documentView.showCommitted(); openModel(); }} onSend={sendSelectedMessage} suggestedPrompt={agentPrompt} selectionLabel={selectionLabel} selectionKey={JSON.stringify(continuationSource || cloud.selectionContext)} onClearSelection={()=>{cloud.clearSelection?.();setContinuation(null);}} blockedReason={agentBlockedReason} />}
         agentCollapsed={agentCollapsed && !conversationOnly}
         header={<><WorkspaceHeader onMechanical={() => guardDraft(openModel)} compact={conversationOnly} canPreview={(!conversationOnly && hasPreview) || Boolean(documentView.error) || view !== "mechanical"} activeTool={drawer} documentSynced={cloud.connected} documentSyncStatus={cloud.syncStatus} documentSyncError={cloud.error} viewMode={documentView.identity?.mode} canExport={canExport} connection={connectionState} onBack={() => navigate("overview")} onProperties={openParameters} onVersions={() => openDrawer("versions")} onTools={() => openDrawer("tools")} onChecks={() => setChecksOpen(true)} onExport={() => setExportOpen(true)} onMenu={openSidebar} onPreview={() => modelOpen || view !== "mechanical" ? askAgent() : openModel()} onSettings={() => setSettingsOpen(true)} previewOpen={modelOpen || view !== "mechanical"} project={model.project} />
-          {!conversationOnly && (modelOpen || agentCollapsed) && !drawer && ["failed","needs_input","candidate"].includes(task.phase) ? <button type="button" className="ww-mobile-task-alert workspace-button"
-            onClick={() => task.phase === "candidate" ? openReview(task.changeSetId) : askAgent()}>{task.phase === "candidate" ? "审阅候选与参数变化" : `${task.title} · 点击处理`}</button> : null}</>}
+          {!conversationOnly && (modelOpen || agentCollapsed) && !drawer && ["failed","cancelled","needs_input","candidate"].includes(task.phase) ? <button type="button" className="ww-mobile-task-alert workspace-button"
+            onClick={() => task.phase === "candidate" ? openReview(task.changeSetId) : askAgent()}>{task.phase === "candidate" ? task.waitingForSave ? "继续保存" : "审阅候选与参数变化" : `${task.title} · 点击处理`}</button> : null}</>}
         inspector={drawerContent}
         inspectorCollapsed={inspectorCollapsed}
         inspectorOverlayOpen={drawer !== null}
@@ -649,7 +723,8 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
         <button className="workspace-button" type="button" disabled={connectionState !== "connected"} onClick={retryPendingSubmission}>查询原请求状态</button>
       </div> : null}
 
-      <ChangeSetDialog
+      {(!reviewChangeId || cloud.document) && <ChangeSetDialog
+        canCommit={!reviewChangeId || (cloud.connected && cloud.document?.can_commit === true && !retryPending)}
         key={`${panel.id}:${reviewChangeId || "legacy"}:${changesOpen}`}
         activeSnapshotId={model.result?.snapshot_id}
         changeSetId={reviewChangeId}
@@ -666,7 +741,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
         onRestore={restoreSnapshot}
         open={changesOpen}
         panelId={panel.id}
-      />
+      />}
 
       <SettingsDrawer onClose={() => setSettingsOpen(false)} open={settingsOpen} />
     </div>

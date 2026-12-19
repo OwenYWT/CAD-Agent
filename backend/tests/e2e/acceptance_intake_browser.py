@@ -2,6 +2,19 @@
 import json, os
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
+
+def open_history_project(page, title):
+    target = page.get_by_role('button', name=title, exact=False).first
+    more = page.get_by_role('button', name='加载更多历史项目', exact=True)
+    expect(target.or_(more).first).to_be_visible(timeout=20000)
+    while not target.count() and more.count():
+        rows = page.locator('.ww-sidebar-history > .group')
+        previous = rows.count()
+        more.click()
+        expect(rows.nth(previous)).to_be_attached(timeout=15000)
+    target.click(timeout=10000)
+
+
 private=json.loads(Path(os.environ['CAD_NATIVE_E2E_PRIVATE']).read_text())
 out=Path(os.environ['CAD_ACCEPTANCE_REPORT_DIR']);out.mkdir(parents=True,exist_ok=False);out.chmod(0o700)
 with sync_playwright() as pw:
@@ -11,18 +24,23 @@ with sync_playwright() as pw:
   p.locator('input[type=text]').fill(private['owner']['phone']);p.locator('input[type=password]').fill(private['owner']['password']);p.locator('button[type=submit]').click()
   expect(p.get_by_role('button',name='打开项目导航',exact=True)).to_be_visible()
   p.get_by_role('button',name='打开项目导航',exact=True).click()
-  p.get_by_role('button',name=os.environ['CAD_LAYOUT_FAILED_TITLE'],exact=False).first.click()
+  open_history_project(p, os.environ['CAD_LAYOUT_FAILED_TITLE'])
   expect(p.get_by_test_id('authoritative-task')).to_be_visible()
   expect(p.get_by_test_id('authoritative-task')).to_have_attribute('data-task-phase','failed')
-  p.get_by_role('button',name='预览',exact=True).click()
-  alert=p.get_by_role('button',name='本次任务失败 · 点击处理',exact=True)
+  def edit_model():
+   p.get_by_role('button',name='展开模型',exact=True).click()
+   p.get_by_role('button',name='进入工程编辑',exact=True).click()
+  edit_model()
+  alert=p.locator('.ww-mobile-task-alert')
+  expect(alert).to_contain_text('点击处理')
   expect(alert).to_be_visible();alert.click()
   expect(p.get_by_test_id('authoritative-task')).to_be_visible()
   p.screenshot(path=str(out/'mobile-failure.png'))
-  p.get_by_role('button',name='折叠 Agent',exact=True).click()
-  expect(alert).to_be_visible();alert.click()
-  expect(p.get_by_test_id('authoritative-task')).to_be_visible()
   p.set_viewport_size({'width':1440,'height':1000})
+  edit_model()
+  p.get_by_role('button',name='折叠 Agent',exact=True).click()
+  p.get_by_role('button',name='展开 Agent',exact=True).click()
+  expect(p.get_by_test_id('authoritative-task')).to_be_visible()
   p.get_by_role('button',name='新建设计',exact=True).click()
   prompt=p.get_by_role('textbox',name='工程需求',exact=True)
   prompt.fill('创建一个 100×60×3 mm 的板');p.get_by_role('button',name='补充设计依据',exact=True).click()

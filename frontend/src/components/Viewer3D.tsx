@@ -5,7 +5,7 @@ import { Grid, OrbitControls } from "@react-three/drei";
 import { canvasEvents } from "./viewer/canvasEvents";
 import { Canvas } from "@react-three/fiber";
 import { useRenderedFrame, type FrameObserver } from "../hooks/useRenderedFrame";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { BufferGeometry } from "three";
 import { useCADModel } from "../hooks/useCADModel";
 import type { Annotation3D } from "../types";
@@ -13,7 +13,7 @@ import ModelAnnotations from "./ModelAnnotations";
 import { Icon } from "./ui/Icon";
 
 interface Viewer3DProps {
-  inline?:boolean; onFrame?:FrameObserver;
+  inline?:boolean; onFrame?:FrameObserver; onPreviewError?:(failed:boolean)=>void;
   stlUrl: string | null;
   fitRequest?: number;
   annotations?: Annotation3D[];
@@ -71,14 +71,14 @@ function Scene({
 }
 
 function LoadedViewer({
-  inline, onFrame, stlUrl,
+  inline, onFrame, onPreviewError, stlUrl,
   annotations,
   showAnnotations,
   selectedAnnotation,
   onSelectAnnotation,
   onToggleAnnotations, fitRequest,
 }: {
-  inline?:boolean; onFrame?:FrameObserver;
+  inline?:boolean; onFrame?:FrameObserver; onPreviewError?:(failed:boolean)=>void;
   stlUrl: string;
   fitRequest?: number;
   annotations: Annotation3D[];
@@ -91,6 +91,7 @@ function LoadedViewer({
   const frame = useMemo(() => loadedUrl ? {kind:"stl" as const,url:loadedUrl} : null, [loadedUrl]);
   const onDraw = useRenderedFrame(frame,inline,onFrame);
   const webGLAvailable = useWebGLAvailability();
+  useEffect(() => { onPreviewError?.(Boolean(error) || webGLAvailable === false); }, [error,webGLAvailable,onPreviewError]);
 
   return (
     <div className="relative h-full w-full overflow-hidden ww-studio">
@@ -104,10 +105,10 @@ function LoadedViewer({
       ) : null}
 
       {error ? (
-        <div className="absolute bottom-3 left-3 z-10 rounded bg-white/95 p-2" role="alert">
+        <div className="ww-preview-error" role="alert">
           <div className="max-w-sm">
             <Icon className="mx-auto text-red-400" name="box" size={32} />
-            <p className="mt-3 type-body  text-red-700">{String.fromCharCode(0x33, 0x44, 0x20, 0x6a21, 0x578b, 0x52a0, 0x8f7d, 0x5931, 0x8d25)}</p>
+            <p className="mt-3 type-body  text-red-700">模型已生成，预览加载失败</p>
             {geometry && <p>当前保留切换前的画面</p>}
             <button type="button" className="workspace-button" onClick={retry}>重新加载模型</button>
           </div>
@@ -164,7 +165,7 @@ function LoadedViewer({
 }
 
 export default function Viewer3D({
-  inline, onFrame, stlUrl, fitRequest,
+  inline, onFrame, onPreviewError, stlUrl, fitRequest,
   annotations = [],
   showAnnotations = false,
   selectedAnnotation = null,
@@ -184,7 +185,7 @@ export default function Viewer3D({
   }
 
   return (
-    <LoadedViewer inline={inline} onFrame={onFrame}
+    <LoadedViewer onPreviewError={onPreviewError} inline={inline} onFrame={onFrame}
       annotations={annotations}
       fitRequest={fitRequest}
       onSelectAnnotation={onSelectAnnotation}

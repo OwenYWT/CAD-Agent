@@ -30,7 +30,7 @@ function SharedView({ id }: { id: string }) {
       <LanguageSwitch className="workspace-button ww-language-switch"/>
     </header>
     <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 overflow-auto md:grid-cols-[minmax(0,1fr)_360px] md:overflow-hidden">
-      <div className="ww-share-preview"><Suspense fallback={<p role="status">正在加载模型…</p>}>
+      <div className={cloud.document ? "ww-share-preview" : "ww-share-preview col-span-full"}><Suspense fallback={<p role="status">正在加载模型…</p>}>
         {!cloud.document ? <div className="ww-share-empty" role={cloud.error ? "alert" : "status"}>
             {cloud.error || "正在读取云文档…"}
             {cloud.error && <button type="button" className="workspace-button" onClick={()=>window.location.reload()}>重新加载</button>}
@@ -38,13 +38,13 @@ function SharedView({ id }: { id: string }) {
           : cloud.document.mesh?.url ? <Viewer3D stlUrl={cloud.document.mesh.url} />
           : <p className="ww-share-empty" role="status">当前共享版本暂无模型</p>}
       </Suspense></div>
-      <aside className="ww-share-panel">
-        {taskId && cloud.document?.can_edit ? <DocumentTaskPanel key={taskId} taskId={taskId} documentId={id} projectId={cloud.document.project_id} onReview={setReviewId} /> : null}
+      {cloud.document && <aside className="ww-share-panel">
+        {taskId && cloud.document.can_edit ? <DocumentTaskPanel canCommit={cloud.document.can_commit === true && cloud.connected} headVersion={cloud.document.state_version} key={taskId} taskId={taskId} documentId={id} projectId={cloud.document.project_id} onReview={setReviewId} /> : null}
         <CloudDocumentPanel connection={cloud} onSubmitted={cloud.document?.can_edit ? selectTask : undefined}
           onReview={cloud.document?.can_edit ? setReviewId : undefined} onTask={cloud.document?.can_edit ? selectTask : undefined} />
-      </aside>
+      </aside>}
     </div>
-    <ChangeSetDialog open={reviewId !== null} panelId={id} changeSetId={reviewId} onClose={() => setReviewId(null)} canCommit={cloud.document?.can_commit === true} />
+    {cloud.document?.can_edit && reviewId && <ChangeSetDialog key={reviewId} open panelId={id} changeSetId={reviewId} onClose={() => setReviewId(null)} canCommit={cloud.document.can_commit === true && cloud.connected} />}
   </main>;
 }
 
