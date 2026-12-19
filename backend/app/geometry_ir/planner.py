@@ -184,6 +184,25 @@ def build_geometry_plan(plan_like: Any) -> GeometryPlan:
         or plan_data.get("model_kind")
         or "custom"
     )
+    if state := design_brief.get("design_state") or plan_data.get("design_state"):
+        # Persist the model's own ownership and evidence links. A requirement
+        # label does not establish a CAD operation, a sketch or a topology ID.
+        features = tuple(
+            Feature(feature_id=row["id"], parameters={
+                "part_id": row["part_id"], "feature_id": row["feature_id"],
+                "description": row["condition"], "values_mm": row.get("values_mm", {}),
+            }, target_refs=tuple(dict.fromkeys(state["coverage"][row["id"]])))
+            for row in state["active"]
+        )
+        return GeometryPlan(
+            objective=(design_brief.get("intent_summary") or objective)[:4000],
+            artifact_type=artifact_type[:120], features=features,
+            verification_target_ids=tuple(state["obligations"]),
+            references=tuple(
+                FeatureRef(source_id=feature.feature_id, target_id=target, relation="drives_verification")
+                for feature in features for target in feature.target_refs
+            ),
+        )
     features = _build_features(plan_data)
     primary_feature_id = features[0].feature_id if features else "main-body"
     parameters = _build_parameters(plan_data)

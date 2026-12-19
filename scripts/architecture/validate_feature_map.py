@@ -6,9 +6,9 @@ import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[4]
-MAP_PATH = ROOT / ".agents" / "skills" / "cad-agent-review" / "references" / "feature-test-map.json"
-LOGIC_PATH = ROOT / ".agents" / "skills" / "cad-agent-review" / "references" / "feature-logic.md"
+ROOT = Path(__file__).resolve().parents[2]
+MAP_PATH = ROOT / "docs" / "qa" / "code-review" / "references" / "feature-test-map.json"
+LOGIC_PATH = ROOT / "docs" / "qa" / "code-review" / "references" / "feature-logic.md"
 EXPECTED_IDS = [f"{index:02d}" for index in (*range(1, 21), 23, 24)]
 
 

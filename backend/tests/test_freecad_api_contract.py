@@ -38,6 +38,20 @@ def test_catalog_is_measured_paged_and_does_not_claim_functional_verification():
         query_capabilities(CapabilityQuery(module='not_an_installed_module'))
 
 
+def test_runtime_aliases_resolve_only_to_measured_api_entries():
+    for alias, canonical in (('App', 'FreeCAD'), ('Gui', 'FreeCADGui')):
+        first = query_capabilities(CapabilityQuery(module=alias, offset=1, limit=2))
+        expected = query_capabilities(CapabilityQuery(module=canonical, offset=1, limit=2))
+        assert first['entries'] == expected['entries'] and first['next_offset'] == 3
+        assert first['resolved_module'] == canonical
+    vector = query_capabilities(CapabilityQuery(module='App', symbol='App.Vector'))
+    assert vector['entries'][0]['name'] == 'FreeCAD.Vector'
+    types = query_capabilities(CapabilityQuery(category='object_type', module='App', symbol='VarSet'))
+    assert types['entries'] == [{'name': 'App::VarSet', 'status': 'registered_unverified'}]
+    assert 'related_object_types' not in query_capabilities(CapabilityQuery(module='Part', symbol='VarSet'))
+    assert 'related_object_types' not in query_capabilities(CapabilityQuery(module='App', symbol='DoesNotExist'))
+
+
 def test_native_methods_and_document_types_have_measured_discovery_entries():
     methods = query_capabilities(CapabilityQuery(module='Part',symbol='Part.Shape.makeThickness'))
     assert any(x['name']=='Part.Shape.makeThickness' and x['doc'] for x in methods['entries'])

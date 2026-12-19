@@ -8,11 +8,11 @@ from scripts.ci.live_gateway import StreamUsage, bounded_payload
 
 class LiveStreamContract(unittest.TestCase):
     def test_reserved_bound_is_enforced_in_forwarded_payload(self):
-        limits=Limits('CNY',Decimal('5'),Decimal('5'),Decimal('6.5'),Decimal('27'),8,262144,32768,'kimi-k2.7-code')
+        limits=Limits('CNY',Decimal('5'),Decimal('5'),Decimal('2'),Decimal('8'),8,1048576,65536,'deepseek-flash')
         original={'model':limits.model,'messages':[]}
-        assert bounded_payload(original,limits)['max_tokens']==32768
+        assert bounded_payload(original,limits)['max_tokens']==65536
         assert 'max_tokens' not in original
-        for change in [{'n':2}, {'model':'unknown'}, {'max_tokens':32769},
+        for change in [{'n':2}, {'model':'unknown'}, {'max_tokens':65537},
                        {'max_completion_tokens':100}, {'tools':[{'type':'builtin_function'}]},
                        {'prompt_cache_options':{'ttl':3600}}]:
             with self.subTest(change=change), self.assertRaises(BudgetExceeded):
@@ -48,14 +48,14 @@ class LiveStreamContract(unittest.TestCase):
             with self.subTest(lines=lines), self.assertRaises(ValueError): self.stream(lines)
 
     def test_invalid_output_bounds_do_not_reserve_a_call(self):
-        budget=RunBudget(Limits('CNY',Decimal('5'),Decimal('5'),Decimal('6.5'),Decimal('27'),8,262144,32768,'approved'))
-        for value in [None,0,-1,True,3.5,'32768',32769]:
+        budget=RunBudget(Limits('CNY',Decimal('5'),Decimal('5'),Decimal('2'),Decimal('8'),8,1048576,65536,'approved'))
+        for value in [None,0,-1,True,3.5,'65536',65537]:
             with self.subTest(value=value), self.assertRaises(BudgetExceeded): budget.reserve('approved',value)
         self.assertEqual(budget.records,[])
 
     def test_only_pre_send_connection_failure_releases_cost_not_attempt(self):
-        budget=RunBudget(Limits('CNY',Decimal('5'),Decimal('5'),Decimal('6.5'),Decimal('27'),8,262144,32768,'approved'))
-        slot=budget.reserve('approved',32768)
+        budget=RunBudget(Limits('CNY',Decimal('5'),Decimal('5'),Decimal('2'),Decimal('8'),8,1048576,65536,'approved'))
+        slot=budget.reserve('approved',65536)
         for error in ['ReadError','WriteError','ReadTimeout','RemoteProtocolError','']:
             with self.subTest(error=error), self.assertRaises(ValueError):budget.release_unsubmitted(slot,error)
         self.assertEqual(budget.charged,budget.limits.reservation)

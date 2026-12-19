@@ -194,7 +194,12 @@ class HoleGroupRef(AcceptanceModel):
 
 class FeaturePattern(AcceptanceModel):
     """A server-bound group of analytic features on the final solid, in mm."""
-    feature: Literal['bore', 'projection', 'blend', 'pocket', 'outer_cylinder']
+    feature: Literal['bore', 'projection', 'blend', 'pocket', 'outer_cylinder'] = Field(description=(
+        'bore checks cylindrical openings. projection requires count and measures horizontal top faces. '
+        'blend counts curved faces by radius and surface (torus or partial cylinder), never flat bevels. '
+        'pocket requires size [x, y] and can check depth and centering. '
+        'outer_cylinder checks only the diameter of a coaxial cylindrical face.'
+    ))
     count: int | None = Field(default=None, ge=0)
     diameter: Quantity | None = None
     depth: Quantity | None = None
@@ -203,12 +208,14 @@ class FeaturePattern(AcceptanceModel):
     pitch_diameter: Quantity | None = None
     equally_spaced: bool = False
     centers: tuple[tuple[float, float], ...] = ()
+    center_frame: Literal['world', 'bounds_center'] = 'world'
     size: tuple[Quantity, Quantity] | None = None
     radius: Quantity | None = None
     surface: Literal['torus', 'cylinder'] | None = None
     centered: bool | None = None
     entrance: Literal['+z', '-z'] | None = None
     total_bores: int | None = Field(default=None, ge=1)
+    edge_offset: Quantity | None = None
     layout: Literal['corners', 'x', 'y', 'radial'] | None = None
     limits: tuple[float, float] | None = None
     spacing: Quantity | None = None
@@ -221,23 +228,72 @@ class FeaturePattern(AcceptanceModel):
 
     @model_validator(mode='after')
     def counted_group(self):
+        if self.center_frame != 'world' and (self.feature != 'bore' or not self.centers):
+            raise ValueError('bounds_center coordinates require explicit bore centers')
+        if self.edge_offset is not None and (self.feature != 'bore' or self.layout != 'corners'):
+            raise ValueError('edge offset requires a corner bore group')
         if self.count == 0 and (self.feature != 'bore' or self.through is None):
             raise ValueError('a zero count requires an excluded bore type')
         return self
 
+    def validate_probe_fields(self) -> None:
+        """Reject unsupported filters on new proposals before freezing a target.
+
+        Mirrors feature_patterns.pattern_matches. Historical evidence retains
+        its original serializer and can still be loaded without re-planning.
+        """
+        supported = {
+            'blend': {'count', 'radius', 'surface'},
+            'outer_cylinder': {'diameter'},
+            'pocket': {'size', 'depth', 'centered'},
+            'projection': {'count', 'depth', 'base_thickness', 'centers', 'diameter',
+                           'width', 'layout', 'equally_spaced', 'spacing'},
+            'bore': {'count', 'diameter', 'depth', 'through', 'total_bores', 'centered',
+                     'centers', 'center_frame', 'pitch_diameter', 'equally_spaced',
+                     'entrance', 'on_projection', 'layout', 'edge_offset'},
+        }[self.feature]
+        if self.feature == 'bore':
+            if self.layout not in (None, 'corners'):
+                raise ValueError('Use explicit bore centers or a pitch diameter for this bore layout')
+            if self.equally_spaced and not self.pitch_diameter:
+                raise ValueError('Equal angular spacing requires a positive pitch diameter')
+            if self.count == 0:
+                supported -= {'depth', 'entrance', 'on_projection', 'edge_offset', 'equally_spaced'}
+        if self.feature == 'projection':
+            if self.count is None:
+                raise ValueError('Projection inventories require count')
+            if self.layout == 'radial':
+                supported |= {'sweep_degrees', 'start_degrees'}
+                supported.discard('spacing')
+            elif self.layout in ('x', 'y'):
+                supported |= {'limits', 'full_span'}
+            elif self.layout == 'corners':
+                supported.discard('equally_spaced')
+                if self.spacing is not None:
+                    supported.add('spacing_axis')
+                    if not self.spacing_axis:
+                        raise ValueError('Corner spacing requires a spacing axis')
+        if self.feature == 'pocket' and self.size is None:
+            raise ValueError('Pocket measurement requires both footprint dimensions in size')
+        if self.centered is False or self.full_span is False or self.on_projection is False:
+            raise ValueError('Only positive selectors are supported for centering, full span and projection location')
+        fields = set(self.model_dump(exclude_defaults=True)) - {'feature'}
+        if extra := fields - supported:
+            raise ValueError(f'Unsupported {self.feature} fields {sorted(extra)}. Measurable fields: {sorted(supported)}')
+
     @model_serializer(mode='wrap')
     def geometry_fields(self, handler):
         result = handler(self)
-        for name in ('surface', 'centered', 'entrance', 'total_bores', 'layout', 'limits', 'spacing',
+        if self.center_frame == 'world':
+            result.pop('center_frame', None)
+        for name in ('surface', 'centered', 'entrance', 'total_bores', 'edge_offset', 'layout', 'limits', 'spacing',
                      'spacing_axis', 'full_span', 'on_projection', 'base_thickness', 'sweep_degrees', 'start_degrees'):
             if result.get(name) is None:
                 result.pop(name, None)
         return result
 
 
-class AcceptanceCheckV2(AcceptanceModel):
-    check_id: str = Field(pattern=r'^[a-z0-9][a-z0-9_-]*$')
-    kind: Literal['solid_count', 'overall_dimension', 'feature_pattern', 'hole_count', 'hole_diameter',
+MeasurementKind = Literal['solid_count', 'overall_dimension', 'feature_pattern', 'hole_count', 'hole_diameter',
                   'hole_depth', 'hole_through', 'hole_position', 'wall_thickness', 'volume', 'void_connected',
                   'surface_clearance', 'planar_gap', 'bounding_box',
                   'assembly_dimension', 'assembly_count', 'assembly_predicate',
@@ -248,7 +304,12 @@ class AcceptanceCheckV2(AcceptanceModel):
                   'fillet_radius', 'rectangular_opening_count', 'rectangular_opening_bounds',
                   'semicircular_cut_diameter', 'semicircular_cut_position',
                   'notched_tube_outer_diameter', 'notched_tube_bore_diameter', 'notched_tube_wall_thickness',
-                  'cube_edge', 'cube_shape', 'sphere_shape', 'cylinder_shape'] = Field(description=(
+                  'cube_edge', 'cube_shape', 'sphere_shape', 'cylinder_shape']
+
+
+class AcceptanceCheckV2(AcceptanceModel):
+    check_id: str = Field(pattern=r'^[a-z0-9][a-z0-9_-]*$')
+    kind: MeasurementKind = Field(description=(
         'square_mouth_width measures the four straight inner edges of a unique square rim at the top (+Z). '
         'sealed_cavity proves that closing only this rim isolates a positive-volume cavity. '
         'mounting_plate_gauge measures straight through-bore lengths on both orthogonal bracket plates. '
@@ -286,6 +347,11 @@ class AcceptanceCheckV2(AcceptanceModel):
     @classmethod
     def __get_pydantic_json_schema__(cls, core_schema, handler):
         schema = handler.resolve_ref_schema(super().__get_pydantic_json_schema__(core_schema, handler))
+        return cls.measurement_schema(schema)
+
+    @staticmethod
+    def measurement_schema(schema):
+        """Publish the kernel's measurement restrictions to every proposing tool."""
         def when(kind, **properties):
             return {'if': {'properties': {'kind': {'const': kind}}},
                     'then': {'properties': properties, 'required': list(properties)}}
@@ -312,6 +378,11 @@ class AcceptanceCheckV2(AcceptanceModel):
                  'properties': {'centers_mm': {'minItems': 2, 'uniqueItems': True},
                                 'region_min_mm': {'type':'array'}, 'region_max_mm': {'type':'array'}}}),
         ]
+        for kind in ('assembly_predicate', 'square_mouth', 'sealed_cavity', 'feature_pattern',
+                     'cube_shape', 'sphere_shape', 'cylinder_shape'):
+            schema['allOf'].append(when(kind, comparison={
+                'required': ['op', 'value', 'unit'], 'properties': {
+                    'op': {'const': 'eq'}, 'value': {'const': 1}, 'unit': {'const': 'count'}}}))
         for kind, fields in (
             ('rectangular_opening_count', ['axis']),
             ('rectangular_opening_bounds', ['axis', 'region_min_mm', 'region_max_mm']),

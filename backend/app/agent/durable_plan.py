@@ -61,7 +61,8 @@ def resolve_solid_count_policy(plan: dict) -> dict:
             value, source = 1, 'component_policy'
         elif checks:
             value, source = expected, 'frozen_acceptance'
-        elif plan['operation'] == 'generate' and plan['model_kind'] not in {'profile_2d', 'assembly'}:
+        elif (plan['operation'] == 'generate' and plan['model_kind'] not in {'profile_2d', 'assembly'}
+              and not (plan.get('design_brief') or {}).get('design_state')):
             value, source = 1, 'single_part_policy'
         else:
             value, source = None, 'independent_geometry'
@@ -284,9 +285,19 @@ def enforce_design_validation(plan: AgentPlan, *, autonomous: bool) -> AgentPlan
     if autonomous and plan.model_kind != "profile_2d":
         if policies["visual"]["mode"] == "disabled":
             policies["visual"]["mode"] = "advisory"
-        policies["visual"]["repair_budget"] = max(1, policies["visual"]["repair_budget"])
-        if policies["dfm"]["mode"] != "disabled":
-            policies["dfm"]["repair_budget"] = max(1, policies["dfm"]["repair_budget"])
+        contract = plan.design_brief.acceptance
+        if plan.design_brief.design_state and contract and not contract.verification_limits:
+            # A missing final audit must not approve a measured but semantically incomplete part.
+            policies["visual"]["mode"] = "required"
+        sourced = contract is not None and contract.schema_version == "engineering-acceptance.v2"
+        for gate in ("visual", "dfm"):
+            policy = policies[gate]
+            if sourced and (policy["mode"] == "advisory" or plan.design_brief.design_state):
+                # Advice alone cannot authorize a rewrite. A visible
+                # contradiction still blocks approval under the gate policy.
+                policy["repair_budget"] = 0
+            elif policy["mode"] != "disabled":
+                policy["repair_budget"] = max(1, policy["repair_budget"])
     elif not autonomous:
         for policy in policies.values():
             policy["repair_budget"] = 0

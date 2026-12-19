@@ -139,7 +139,7 @@ def _release_report(
         "std": pass1_std,
     }
     report["meta"].update({
-        "llm_provider": "moonshot",
+        "llm_provider": "deepseek",
         "temperature": 0.2,
         "n_repeats": 1,
         "n_cases": 1,

@@ -232,6 +232,50 @@ def _validate_stl(path: Path, *, role: str, expected_components: int | None = No
     return result
 
 
+def _divider_positions(geometry, box, thickness):
+    """Candidate vertical divider faces in the local X frame of a projection."""
+    faces = set()
+    for entity in geometry:
+        if entity.dxftype() == 'LINE':
+            pairs = [(entity.dxf.start, entity.dxf.end)]
+        elif entity.dxftype() == 'LWPOLYLINE':
+            points = list(entity.vertices_in_wcs())
+            pairs = zip(points, points[1:] + (points[:1] if entity.closed else []))
+        else:
+            continue
+        for a, b in pairs:
+            x = a.x - box.extmin.x
+            if (abs(a.x-b.x) < .01 and abs(a.y-b.y) > .01
+                    and .01 < x < box.size.x-.01):
+                faces.add(round(x, 3))
+    return sorted(x for x in faces if any(abs(y-x-thickness) < .01 for y in faces))
+
+
+def _check_divider_projections(entities, boxes, expected, issues):
+    def dimension(*names):
+        return next((expected[key] for name in names for key in (name, name+'_mm')
+                     if expected.get(key, 0) > 0), None)
+
+    thickness = dimension('divider_thickness', 'partition_thickness')
+    if not thickness or not {'front', 'top'} <= boxes.keys():
+        return
+    left, right = dimension('left_length'), dimension('right_length')
+    wall = dimension('wall_thickness') or 0
+    positions = {}
+    for view in ('front', 'top'):
+        box = boxes[view]
+        positions[view] = _divider_positions(
+            (e for e in entities if e.dxf.layer.upper() == view.upper()), box, thickness)
+        # A named left/right pair describes the same divider in both views.
+        # Its annotations cannot stand in for a missing or displaced face.
+        if left and right and not any(abs(x-wall-left) < .01 and
+                abs(box.size.x-wall-x-thickness-right) < .01 for x in positions[view]):
+            issues.append(f"partition_position_mismatch:{view}")
+    front, top = positions['front'], positions['top']
+    if front and top and (len(front) != len(top) or any(abs(x-y) > .01 for x,y in zip(front, top))):
+        issues.append('partition_projection_mismatch:front:top')
+
+
 def _drawing_views(entities, expected, result):
     """Measure each required view from its own model-space geometry and rendered dimensions."""
     from ezdxf import bbox
@@ -293,6 +337,7 @@ def _drawing_views(entities, expected, result):
                     measurements.append(measured)
         if len(annotated) != 2:
             issues.append(f"view_dimensions_missing:{layer}")
+    _check_divider_projections(entities, boxes, expected, issues)
     if 'front' in boxes:
         for name,axis in (('top',0),('side',1)):
             if name in boxes and abs(boxes['front'].center[axis]-boxes[name].center[axis]) > .01:
@@ -308,10 +353,30 @@ def _check_openings(entities, walls, box, expected, issues):
     from ezdxf import bbox
     thickness = expected.get('wall_thickness_mm') or expected.get('wall_thickness')
     segments = [e for e in walls if e.dxftype()=='LWPOLYLINE']
-    widths = [e.dxf.get('const_width',0) for e in segments]
-    if thickness and not any(abs(w-thickness) < .01 for w in widths):
-        closed = [bbox.extents([e]) for e in segments if e.closed]
-        if not any(abs(min(b.size.x,b.size.y)-thickness) < .01 for b in closed if b.has_data):
+    if thickness:
+        # Width belongs to each wall segment. A matching exterior wall cannot
+        # certify an interior partition. A closed strip can also encode a wall.
+        verified = 0
+        for entity in segments:
+            constant = entity.dxf.get('const_width', 0)
+            vertices = list(entity.get_points('se'))
+            edges = vertices if entity.closed else vertices[:-1]
+            if constant:
+                widths = [constant]
+            elif any(start or end for start, end in edges):
+                widths = [width for pair in edges for width in pair]
+            elif entity.closed and len(vertices) == 4:
+                bounds = bbox.extents([entity])
+                widths = [min(bounds.size.x, bounds.size.y)] if bounds.has_data else []
+            else:
+                widths = []
+            if widths and all(abs(w-thickness) < .01 for w in widths):
+                verified += 1
+            elif widths:
+                issues.append(f"wall_thickness_mismatch:{entity.dxf.handle}:expected={thickness:g}mm")
+            else:
+                issues.append(f"wall_thickness_unverified:{entity.dxf.handle}")
+        if not verified or any(e.dxftype() == 'LINE' for e in walls):
             issues.append(f"wall_thickness_unverified:{thickness:g}mm")
     ends = [point for e in segments if not e.closed and len(e) for point in (e[0],e[-1])]
     ends += [pt for e in walls if e.dxftype() == 'LINE' for pt in (e.dxf.start,e.dxf.end)]
@@ -415,6 +480,17 @@ def _validate_dxf(path: Path, *, role: str, expected: dict[str,float], required=
         _check_floor_annotations(entities,box,expected,required,result['issues'])
     if building:
         _check_openings(geometry,walls,box,expected,result['issues'])
+    if 'circle_count' in expected:
+        # Actual drawing entities, in model-space millimetres. Labels cannot stand in for geometry.
+        circles = sorted((e.ocs().to_wcs(e.dxf.center).x, e.ocs().to_wcs(e.dxf.center).y, 2*float(e.dxf.radius))
+                         for e in geometry if e.dxftype() == 'CIRCLE' and abs(e.dxf.extrusion.z) == 1)
+        if len(circles) != expected['circle_count']:
+            result['issues'].append(f'circle_count_mismatch:{len(circles)}')
+        for index, (x, y, diameter) in enumerate(circles, 1):
+            for prop, actual in (('x', x-box.center.x), ('y', y-box.center.y), ('diameter', diameter)):
+                key = f'circle_{index}_{prop}'
+                if key in expected and abs(actual-expected[key]) > .01:
+                    result['issues'].append(f'circle_mismatch:{key}={actual:g}mm')
     _drawing_views(geometry+list(document.modelspace().query('DIMENSION')),expected,result)
     denominator = expected.get('scale_denominator',1)
     if denominator != 1:

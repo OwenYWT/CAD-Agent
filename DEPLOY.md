@@ -25,7 +25,8 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 把随机值写入 `AUTH_TOKEN_SECRET`，并检查以下配置：
 
-- 设置真实 `MOONSHOT_API_KEY`，或完整配置 Azure/OpenAI-compatible provider。
+- 在 API 和所有 Worker 的私有配置中设置 `DEEPSEEK_API_KEY`。移除旧的模型、地址、提供商和视觉模型覆盖，或按 `backend/.env.example` 配置。滚动切换前排空在途任务，避免旧 Worker 继续接单。旧服务商凭据不会被复用。
+- 硬费用预算须使用有效的 DeepSeek Flash 计价合同。上下文上界为 1048576，输出上界为 65536 至 393216，最高思考强度至少 131072。按[官方价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)的缓存未命中高峰价预留，输入与输出每百万 token 分别至少 2 和 8 元。旧任务保留原账本和收据。
 - `workflow-worker` 默认有 4 个持久化任务槽位，最多 3 个同时用于模型操作。即使模型服务停滞，FreeCAD 执行、几何检查等已就绪的 CAD 操作仍可被领取。纯 CAD 负载可使用全部 4 个槽位。
 - 在 `backend/.env` 中用 `WORKER_PROVIDER_IDLE_TIMEOUT_S` 设置模型连续无有效响应的容忍时间，默认 900 秒。选择该值时应覆盖正常的首段等待和非流式完整响应时间。超时记录为 `ProviderIdleTimeout`，Worker 结束本次调用，不自动重发。变更配置后需要重新创建 `workflow-worker` 容器。
 - 保持 `AUTH_REQUIRED=true`、`AUTH_DEV_EXPOSE_CODE=false` 和 `DURABLE_CONTROL_PLANE_ENABLED=true`。MCAD 写请求只有 Durable 链路，不再存在可切换的旧写链路。

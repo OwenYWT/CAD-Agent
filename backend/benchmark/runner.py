@@ -2,7 +2,7 @@
 Benchmark runner for CAD Agent quality evaluation.
 
 Usage:
-    cd backend && DASHSCOPE_API_KEY=$DASHSCOPE_API_KEY python -m benchmark.runner
+    cd backend && DEEPSEEK_API_KEY=$DEEPSEEK_API_KEY python -m benchmark.runner
 """
 import asyncio
 import json

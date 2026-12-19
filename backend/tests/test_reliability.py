@@ -26,15 +26,15 @@ def test_request_id_filter_injects_attr():
 # === LLM client factory timeouts (#17/#23) ===
 
 def test_llm_factory_requires_key(monkeypatch):
-    monkeypatch.setattr(settings, "llm_provider", "moonshot")
-    monkeypatch.setattr(settings, "moonshot_api_key", None)
-    with pytest.raises(RuntimeError, match="MOONSHOT_API_KEY"):
+    monkeypatch.setattr(settings, "llm_provider", "deepseek")
+    monkeypatch.setattr(settings, "deepseek_api_key", None)
+    with pytest.raises(RuntimeError, match="DEEPSEEK_API_KEY"):
         make_llm_client()
 
 
 def test_llm_factory_disables_timeout(monkeypatch):
-    monkeypatch.setattr(settings, "llm_provider", "moonshot")
-    monkeypatch.setattr(settings, "moonshot_api_key", "sk-test")
+    monkeypatch.setattr(settings, "llm_provider", "deepseek")
+    monkeypatch.setattr(settings, "deepseek_api_key", "sk-test")
     monkeypatch.setenv("LLM_TIMEOUT_S", "42")
     client = make_llm_client()
     assert client.timeout is None
@@ -45,11 +45,11 @@ def test_llm_factory_disables_timeout(monkeypatch):
 @pytest.mark.asyncio
 async def test_planner_reraises_missing_credentials(monkeypatch):
     """Missing-key RuntimeError must propagate, not silently fall back to a generic plan."""
-    monkeypatch.setattr(settings, "llm_provider", "moonshot")
-    monkeypatch.setattr(settings, "moonshot_api_key", None)
+    monkeypatch.setattr(settings, "llm_provider", "deepseek")
+    monkeypatch.setattr(settings, "deepseek_api_key", None)
     from app.agent.planner import Planner
     p = Planner()
-    with pytest.raises(RuntimeError, match="MOONSHOT_API_KEY"):
+    with pytest.raises(RuntimeError, match="DEEPSEEK_API_KEY"):
         await p.plan_new([{"role": "user", "content": "一个盒子"}])
 
 @pytest.mark.asyncio

@@ -7,8 +7,11 @@ from typing import Any
 from temporalio.exceptions import ApplicationError
 from app.agent.durable_plan import AgentPlan, normalize_agent_plan_backend, enforce_design_validation
 from app.agent.durable_planner import DurableAgentPlanner
+from app.agent.requirements import plan_requirements
 from app.db import tenant_transaction
-from app.domain.requirement_basis import blocking_design_question, generation_formats, missing_drawing_reference, drawing_checks
+from app.domain.requirement_basis import (
+    blocking_design_question, generation_formats, missing_drawing_reference, drawing_checks, stated_drawing_spans,
+)
 from app.execution.canonical import canonical_sha256
 from app.repositories.runs import append_workflow_event
 from app.freecad.state_contract import ParameterStateError, compile_parameter_operation_plan
@@ -59,11 +62,15 @@ def site_area_question(objective, clarifications):
     if not re.search(r'地块|用地|场地', objective):
         return None
     target = re.search(r'(\d+(?:\.\d+)?)\s*(?:㎡|平方米|m²)', objective, re.I)
-    answer = clarifications[-1]['answer']
-    if not target or re.search(r'面积|非矩形|不规则|以.+为准', answer):
+    answers = '\n'.join(turn['answer'] for turn in clarifications)
+    if not target or re.search(r'非矩形|不规则|以(?:实际|上述|所给)?(?:边长|尺寸|长宽)为准|面积改为', answers):
         return None
-    sides = {k:float(v) for k,v in re.findall(r'(南北|东西|长|宽)[方向长度宽为：:\s]*(\d+(?:\.\d+)?)\s*(?:米|m\b)', answer, re.I)}
-    length, width = sides.get('南北',sides.get('长')), sides.get('东西',sides.get('宽'))
+    sides = stated_drawing_spans(answers)
+    if '南北' in sides and '东西' in sides:
+        length, width = sides['南北'] / 1000, sides['东西'] / 1000
+    else:
+        sides = {k:float(v) for k,v in re.findall(r'(长|宽)[度为：:\s]*(\d+(?:\.\d+)?)\s*(?:米|m\b)', clarifications[-1]['answer'], re.I)}
+        length, width = sides.get('长'), sides.get('宽')
     if length and width and abs(length*width-float(target[1])) > .01:
         return DesignQuestion(question=f'按矩形计算，{length:g} × {width:g} = {length*width:g} 平方米，与原面积 {target[1]} 平方米不同。'
                               '请确认边界形状和采用的尺寸或面积。')
@@ -94,6 +101,8 @@ def modification_acceptance_options(request, payload, *, sources, base_state):
     enabled = request.modeling_backend == 'freecad' or (
         payload.get('all_3d_acceptance_v1') and bool(set(request.output_formats) & {'step', 'stl'}))
     if not enabled or not payload.get('engineering_acceptance_v1'):
+        if sources and sources[0].get('acceptance_domain') == 'profile':
+            return {'requirement_sources': sources}
         return {}
     result = {'require_acceptance': True}
     if payload.get('acceptance_bindings_v2'):
@@ -141,17 +150,21 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
         )
     try:
         base_state: dict[str, Any] | None = None
-        objective = requirements_objective(request, clarifications)
-        sources = requirements_sources(request, clarifications) if payload.get('acceptance_bindings_v2') and payload.get('engineering_acceptance_v1') else None
+        versioned = payload.get('design_state_v1', False)
+        objective = request.objective if versioned else requirements_objective(request, clarifications)
+        bindings = payload.get('acceptance_bindings_v2') and payload.get('engineering_acceptance_v1')
+        sources = requirements_sources(request, clarifications) if bindings and not versioned else None
         formats = request.output_formats
-        if request.operation == 'generate' and request.modeling_backend == 'auto':
-            formats = generation_formats(formats, request.objective, clarifications)
         profile = request.manufacturing_profile
         references = {record['designation']: record for turn in clarifications for record in turn.get('part_references', [])}
-        if clarifications:
-            supplied = ManufacturingProfile.model_validate(profile) if profile else None
-            confirmed = ManufacturingProfile.generation_profile('\n'.join(turn['answer'] for turn in clarifications), supplied)
-            profile = confirmed.model_dump(mode='json') if confirmed else None
+        if not versioned:
+            # Only activities already scheduled by the previous workflow version.
+            if request.operation == 'generate' and request.modeling_backend == 'auto':
+                formats = generation_formats(formats, request.objective, clarifications)
+            if clarifications:
+                supplied = ManufacturingProfile.model_validate(profile) if profile else None
+                confirmed = ManufacturingProfile.generation_profile('\n'.join(turn['answer'] for turn in clarifications), supplied)
+                profile = confirmed.model_dump(mode='json') if confirmed else None
         if request.operation_context and request.operation_context.native_import:
             source = request.operation_context.native_import
             requirements = CADPlan(description=f'导入 {source.filename}', part_type='custom', dimensions={}, features=[],
@@ -164,6 +177,33 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
                 description=f"从历史 FCStd 恢复版本 {request.revision_restore.source_revision_id}",
                 modification_type="revision_restore",
             )
+        elif versioned and request.structured_modification is None:
+            previous, edits, model_context, base_formats = None, (), None, ()
+            if request.operation == 'modify':
+                from app.services.revision_validation import revision_design_history, revision_geometry_baseline
+                from app.freecad.semantic_state import bounded_agent_context
+                from uuid import UUID
+
+                source = (request.operation_context.source_candidate_revision_id if request.operation_context else None)
+                source = source or request.expected_base_revision_id
+                if request.modeling_backend == 'freecad':
+                    base_state = await _freecad_revision_state(request)
+                    if UUID(base_state['revision_id']) != source:
+                        raise ValueError('native document and requirement source revisions differ')
+                async with tenant_transaction(tenant_id, principal_id) as connection:
+                    previous, edits, base_formats = await revision_design_history(
+                        connection, tenant_id, request.project_id, source)
+                    if base_state is not None:
+                        baseline = await revision_geometry_baseline(connection, request.branch_id, source)
+                        base_state = {**base_state, 'verified_acceptance': baseline}
+                model_context = (json.dumps(bounded_agent_context(base_state), ensure_ascii=False,
+                                            sort_keys=True, separators=(',', ':'))
+                                 if base_state is not None else request.existing_code)
+            requirements, formats = await plan_requirements(
+                durable_planner.planner, request, clarifications, previous=previous, base_state=base_state,
+                document=model_context, references=references, prior_edits=edits, base_formats=base_formats)
+            if isinstance(requirements, (CADPlan, ModificationPlan)) and requirements.manufacturing_profile:
+                profile = requirements.manufacturing_profile.model_dump(mode='json')
         elif request.operation == "generate" and missing_drawing_reference(request.objective,
                 request.operation_context.requirement_basis if request.operation_context else None, clarifications):
             requirements = DesignQuestion(question='当前任务没有可读取的图纸尺寸。请手填关键尺寸和单位，先导入支持的设计文件，或明确仅做概念方案。')
@@ -272,8 +312,11 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
             "requirements": requirements.model_dump(mode="json"),
             "base_state": base_state,
         }
+        state = getattr(brief, 'design_state', None)
+        if state and state.drawing_checks:
+            result['drawing_checks'] = list(state.drawing_checks)
         if acceptance and acceptance.schema_version == 'engineering-acceptance.v2':
-            result.update(requirements_digest=canonical_sha256({'objective': objective}),
+            result.update(requirements_digest=canonical_sha256(state.model_dump(mode='json') if state else {'objective': objective}),
                 acceptance_version=acceptance.schema_version,
                 comparison_policy_id=acceptance.comparison_policy_id)
         if formats != request.output_formats:

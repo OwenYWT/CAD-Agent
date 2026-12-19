@@ -122,7 +122,7 @@ def inspect_container_runtime(command: str, image_ref: str) -> RuntimeSnapshot:
     if report.get("freecad_capabilities_sha256") != capability_contract_sha256():
         raise RuntimeError("FreeCAD host/sandbox capability contracts differ; deploy matching backend and sandbox images")
     versions = report.get("versions")
-    if not isinstance(versions, dict) or versions.get("freecad") != "1.1.4":
+    if not isinstance(versions, dict) or versions.get("freecad") != "26.3.0":
         raise RuntimeError("runtime operation probe returned wrong FreeCAD version")
     return RuntimeSnapshot(
         image_digest=_image_digest(inspected),

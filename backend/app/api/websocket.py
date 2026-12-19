@@ -389,12 +389,6 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
         if msg_type == "user_message":
             operation = operation_resolution.operation
             objective = text
-            if data.get("capability", "auto") == "dxf":
-                objective = (
-                    "生成二维 DXF，模型空间采用毫米原尺寸，出图比例按用户要求。"
-                    "请将下述需求规划为 profile_2d，并输出 DXF：\n"
-                    + text
-                )
             code = operation_resolution.existing_code
             output_formats = (
                 ["dxf"]

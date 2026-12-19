@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.freecad.api_catalog import CapabilityQuery, query_capabilities
+from app.freecad.api_catalog import CapabilityQuery, ModuleNotMeasured, query_capabilities
 from app.freecad.contracts import (
     DocumentExportArgs, FreeCADAPIArgs, FreeCADOperation, FreeCADOperationPlan,
     ObjectName, OperationId, capability_schemas,
@@ -47,13 +47,17 @@ class NativeExecutionRequest(FreeCADAPIArgs, DocumentExportArgs):
     export_id: OperationId = "export"
 
 
-def execution_plan(name: str, arguments: dict) -> FreeCADOperationPlan:
+def execution_plan(name: str, arguments: dict, *, selected: bool = False) -> FreeCADOperationPlan:
     """Compile tool envelopes into the unchanged, fenced runtime plan contract."""
+    if selected and name == API_EXECUTE_TOOL:
+        raise ValueError("Selected edits require freecad_execute with scoped typed operations.")
     if name == EXECUTE_TOOL:
         operations = arguments.get('operations')
         if isinstance(operations, (list, tuple)) and any(
             isinstance(op, dict) and op.get('action') == 'api.execute' for op in operations
         ):
+            if selected:
+                raise ValueError("Selected edits require typed operations only. Omit document.export objects.")
             raise ValueError(
                 'freecad_execute accepts typed operations only. sketch.create creates its Body '
                 'when absent. For a native program use freecad_execute_api with source and '
@@ -117,14 +121,18 @@ def missing_failure_inspection(context, inspections):
         missing.append({'fields': ['solver']})
     return missing
 _READS = {
-    "freecad_discover": (CapabilityQuery, "Look up installed FreeCAD APIs, commands and workbenches. Discovery is not functional verification."),
+    "freecad_discover": (CapabilityQuery,
+        "Look up Python APIs, document object types, commands and workbenches. "
+        "For document.addObject type IDs such as App::VarSet use category=object_type, module=App, symbol=VarSet. "
+        "Registration and discovery do not verify functionality."),
     "freecad_describe_operation": (OperationQuery, "Read the exact argument schema for a typed modeling operation before using it."),
     "freecad_inspect": (InspectionRequest, "Read properties, constraints, geometry, topology and native references from the verified current document checkpoint. The references field publishes selectors for the same native edge/face after parameter edits; use only returned selectors. global_placement is a row-major 4x4 matrix mapping object-local geometry to world coordinates; unavailable measurements remain unknown."),
 }
 
 
-def tool_schemas(*, has_document: bool, constraint_repair: bool = False,
-                 profile_repair: bool = False, cut_repair: bool = False) -> list[dict[str, Any]]:
+def tool_schemas(*, has_document: bool, selected: bool = False, constraint_repair: bool = False,
+                 profile_repair: bool = False, cut_repair: bool = False,
+                 required_formats: tuple[str, ...] = ()) -> list[dict[str, Any]]:
     if constraint_repair:
         return [{'type': 'function', 'function': {'name': name, 'description': description,
                  'parameters': model.model_json_schema()}} for name, model, description in (
@@ -165,7 +173,20 @@ def tool_schemas(*, has_document: bool, constraint_repair: bool = False,
     ])
     tools = []
     for name, model, description in specs:
+        if selected and name == API_EXECUTE_TOOL:
+            continue
+        if selected and name == EXECUTE_TOOL:
+            description = ("Use typed operations within the selection. End with document.export "
+                           "with formats only. Omit objects to preserve export roots. " + deferred)
         schema = model.model_json_schema()
+        if required_formats and name in {API_EXECUTE_TOOL, EXECUTE_TOOL}:
+            description += f' For final delivery explicitly include exactly these formats: {list(required_formats)}.'
+            if name == API_EXECUTE_TOOL:
+                formats = schema['properties']['formats']
+                formats.pop('default', None)
+                formats['items']['enum'] = list(required_formats)
+                formats['description'] = 'All required export formats for final delivery. Checkpoints may use a subset.'
+                schema['required'].append('formats')
         if name == EXECUTE_TOOL:
             # The persisted/runtime v1 contract still accepts retained native plans.
             # Only this Agent tool's public action set is narrowed.
@@ -175,12 +196,23 @@ def tool_schemas(*, has_document: bool, constraint_repair: bool = False,
     return tools
 
 
+def discover_capabilities(query: CapabilityQuery) -> dict:
+    """Return a recoverable read miss without masking catalog integrity errors."""
+    try:
+        return query_capabilities(query)
+    except ModuleNotMeasured:
+        return {
+            "category": query.category, "status": "module_not_found", "entries": [],
+            "hint": "Omit module to list measured Python modules. For Namespace::Type use category=object_type.",
+        }
+
+
 def read_tool(name: str, arguments: dict, *, state: dict | None) -> dict:
     if name not in _READS:
         raise ValueError(f"unknown FreeCAD read tool: {name}")
     args = _READS[name][0].model_validate(arguments)
     if name == "freecad_discover":
-        return query_capabilities(args)
+        return discover_capabilities(args)
     if name == "freecad_describe_operation":
         return {"action": args.action, "parameters": capability_schemas()[args.action]}
     if state is None:

@@ -19,21 +19,21 @@ jobs:
       PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/backend
       CAD_CI_SCOPE: cad-ci-live-${{ github.run_id }}-${{ github.run_attempt }}
       CAD_CI_ENV_FILE: /tmp/cad-ci-${{ github.run_id }}-${{ github.run_attempt }}-live.env
-      CAD_EVAL_CURRENCY: ${{ vars.CAD_EVAL_CURRENCY }}
+      CAD_EVAL_CURRENCY: CNY
       CAD_EVAL_RUN_LIMIT: ${{ vars.CAD_EVAL_RUN_LIMIT }}
       CAD_EVAL_MONTH_LIMIT: ${{ vars.CAD_EVAL_MONTH_LIMIT }}
       CAD_EVAL_MAX_CALLS: ${{ vars.CAD_EVAL_MAX_CALLS }}
-      CAD_EVAL_MODEL: ${{ vars.CAD_EVAL_MODEL }}
-      CAD_EVAL_CONTEXT_TOKENS: ${{ vars.CAD_EVAL_CONTEXT_TOKENS }}
+      CAD_EVAL_MODEL: deepseek-flash
+      CAD_EVAL_CONTEXT_TOKENS: '1048576'
       CAD_EVAL_OUTPUT_TOKENS: ${{ vars.CAD_EVAL_OUTPUT_TOKENS }}
-      CAD_EVAL_INPUT_PRICE_PER_MILLION: ${{ vars.CAD_EVAL_INPUT_PRICE_PER_MILLION }}
-      CAD_EVAL_OUTPUT_PRICE_PER_MILLION: ${{ vars.CAD_EVAL_OUTPUT_PRICE_PER_MILLION }}
-      CAD_EVAL_PROVIDER_URL: ${{ vars.CAD_EVAL_PROVIDER_URL }}
+      CAD_EVAL_INPUT_PRICE_PER_MILLION: '2'
+      CAD_EVAL_OUTPUT_PRICE_PER_MILLION: '8'
+      CAD_EVAL_PROVIDER_URL: https://api.deepseek.com
       CAD_EVAL_LEDGER_ENDPOINT: ${{ vars.CAD_EVAL_LEDGER_ENDPOINT }}
       CAD_EVAL_LEDGER_BUCKET: ${{ vars.CAD_EVAL_LEDGER_BUCKET }}
       CAD_EVAL_LEDGER_ACCESS_KEY: ${{ secrets.CAD_EVAL_LEDGER_ACCESS_KEY }}
       CAD_EVAL_LEDGER_SECRET_KEY: ${{ secrets.CAD_EVAL_LEDGER_SECRET_KEY }}
-      MOONSHOT_API_KEY: ${{ secrets.CAD_EVAL_PROVIDER_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       with:

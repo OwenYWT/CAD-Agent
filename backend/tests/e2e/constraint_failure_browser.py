@@ -50,7 +50,8 @@ async def main():
     print('CONSTRAINT_FAILURE='+json.dumps({'document_id':str(workspace.branch_id),
         'base_revision_id':str(workspace.head_revision_id),'workflow_id':str(workflow_id)}))
     await close_database()
-asyncio.run(main())
+from tests.constraint_incident import run_historical_planner_fixture
+run_historical_planner_fixture(main())
 '''
 
 

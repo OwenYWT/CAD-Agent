@@ -103,10 +103,10 @@ class TestLazyClientInit:
 
     def test_client_raises_without_api_key(self, monkeypatch):
         from app.config import settings
-        monkeypatch.setattr(settings, "llm_provider", "moonshot")
-        monkeypatch.setattr(settings, "moonshot_api_key", None)
+        monkeypatch.setattr(settings, "llm_provider", "deepseek")
+        monkeypatch.setattr(settings, "deepseek_api_key", None)
         gen = CodeGenerator()
-        with pytest.raises(RuntimeError, match="MOONSHOT_API_KEY"):
+        with pytest.raises(RuntimeError, match="DEEPSEEK_API_KEY"):
             _ = gen.client
 
 

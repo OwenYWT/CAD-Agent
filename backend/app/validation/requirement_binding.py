@@ -11,6 +11,7 @@ from itertools import product
 import re
 import math
 
+from app.contracts.geometry_request import is_whole_world_scope
 from app.execution.canonical import canonical_sha256
 from app.validation.quantities import NUMBER as _NUMBER, CHINESE_INTEGER, number
 from app.validation.verification_intent import bind_verification_intent, non_geometric_clauses
@@ -68,8 +69,11 @@ _DIMENSION_QUANTITY = (
     rf'(?:(?P<range>至|到|[~～–—-]|to)[ \t]*(?P<upper>{_NUMBER})[ \t]*(?P<unit2>{_UNIT})?)?[ \t]*'
     rf'(?:(?:±|\+/-)[ \t]*(?P<symmetric>{_NUMBER})|\+[ \t]*(?P<plus>{_NUMBER})[ \t]*/[ \t]*[-−][ \t]*(?P<minus>{_NUMBER}))?[ \t]*'
     rf'(?P<unit3>{_UNIT})?(?P<suffix>以上|以下)?\s*')
+_REVISION = (r'(?:(?:从|由)\s*' + _NUMBER + r'\s*(?:' + _UNIT + r')?\s*)?'
+             r'(?:修改为|改回(?:到)?|恢复(?:为|到)|还原(?:为|到)|改为|改成|调整(?:为|至|到)|变更为|换成|改到|还是|更正为|设为|'
+             r'(?i:changed? to|back to|restored? to))')
 _SCALAR = re.compile(
-    rf'(?P<prefix>{_RELATION})?\s*(?P<property>{_PROPERTY})\s*(?:改为|修改为|设为|调整为|保持为?|为|是|[:：=]|of|is|to)?\s*'
+    rf'(?P<prefix>{_RELATION})?\s*(?P<property>{_PROPERTY})\s*(?:{_REVISION}|设为|保持为?|为|是|[:：=]|of|is|to)?\s*'
     rf'(?P<relation>{_RELATION})?\s*{_DIMENSION_QUANTITY}', re.I)
 # Compose noun phrases once so a circular qualifier cannot retain a diameter
 # while silently dropping the count or the passage predicate. Source obligation
@@ -78,7 +82,7 @@ _HOLE_ZH = r'(?:圆形|圆)?孔'
 _HOLE_EN = r'(?:(?:circular|round)[ \t]+)?holes?\b'
 _PASSAGE_ZH = r'(?:贯穿|穿透|(?:两端|双端|两头)(?:均|都)?开口)(?:的)?'
 _PASSAGE_EN = r'(?:through|thru)[ -]?'
-_NEGATED = re.compile(r'不(?:要|能|得|许|做|加|开|设|允许|需要)|无需|禁止|取消|避免|\b(?:without|no|not|avoid)\b', re.I)
+_NEGATED = re.compile(r'不(?:要|能|得|许|做|加|开|设|允许|需要)|无需|禁止|取消|删除|去掉|移除|避免|\b(?:without|no|not|avoid)\b', re.I)
 
 
 _BREAK = re.compile(r'[，,](?![^()（）]*[)）])|[。；;\n]|\.(?!\d)|但|而是|\bbut\b', re.I)
@@ -99,7 +103,7 @@ _HOLE_CLASS_ZH = r'(?:螺钉|安装|固定|线缆|接头)'
 _COUNT = re.compile(rf'(?P<relation>{_RELATION})?[ \t]*(?<![a-zA-Z0-9_.零〇一二两三四五六七八九十百千万亿点])(?P<count>{COUNT_VALUE})'
     rf'[ \t]*(?:(?:个|处|M\d+(?:\.\d+)?|圆形|圆|{_HOLE_CLASS_ZH}|independent|separate|connected|centered|(?:through|thru)[- ]?|circular|round|独立|连通|居中|贯穿|穿透|(?:两端|双端|两头)(?:均|都)?开口|通|的)[ \t]*)*'
     r'(?P<kind>实体|孔|solids?\b|holes?\b)', re.I)
-_LABELLED_COUNT = re.compile(rf'(?P<kind>孔|实体)(?:的)?(?:数量|数目|数)[ \t]*(?:为|[:：=])?[ \t]*'
+_LABELLED_COUNT = re.compile(rf'(?P<kind>孔|实体)(?:的)?(?:数量|数目|数)[ \t]*(?:{_REVISION}|为|[:：=])?[ \t]*'
     rf'(?P<relation>{_RELATION})?[ \t]*(?P<count>{COUNT_VALUE})[ \t]*(?:个|处)?', re.I)
 _EXPLICIT_QUANTITY = re.compile(rf'(?<![a-zA-Z0-9_.]){_NUMBER}\s*{_UNIT}(?![a-zA-Z])', re.I)
 _OTHER_ENGINEERING_QUANTITY = re.compile(
@@ -109,9 +113,9 @@ _OTHER_ENGINEERING_QUANTITY = re.compile(
     rf'\b(?:{_NUMBER}|one|two|three|four|five|six)[ \t]+(?:(?!(?:mm|cm|m|units?|source|design|drawing)\b)[a-z-]+[ \t]+){{0,2}}'
     r'(?:legs?|supports?|ribs?|fins?|pins?|posts?|slots?|teeth|holes?|solids?)\b', re.I)
 _BOX_DIMENSIONS = re.compile(rf'(?P<x>{_NUMBER})\s*[x×*]\s*(?P<y>{_NUMBER})\s*[x×*]\s*(?P<z>{_NUMBER})\s*(?P<unit>{_UNIT})?', re.I)
-_DIAMETER = re.compile(rf'(?P<prefix>{_RELATION})?\s*(?:直径|diameter)\s*(?:改为|修改为|设为|调整为|保持为?|为|是|of|is|to|[:：=])?\s*'
+_DIAMETER = re.compile(rf'(?P<prefix>{_RELATION})?\s*(?:直径|diameter)\s*(?:{_REVISION}|保持为?|为|是|of|is|to|[:：=])?\s*'
     rf'(?P<relation>{_RELATION})?\s*{_DIMENSION_QUANTITY}', re.I)
-_RADIUS = re.compile(rf'(?P<prefix>{_RELATION})?[ \t]*(?:半径|radius)[ \t]*(?:改为|修改为|设为|调整为|保持为?|为|是|of|is|to|[:：=])?[ \t]*'
+_RADIUS = re.compile(rf'(?P<prefix>{_RELATION})?[ \t]*(?:半径|radius)[ \t]*(?:{_REVISION}|保持为?|为|是|of|is|to|[:：=])?[ \t]*'
     rf'(?P<relation>{_RELATION})?[ \t]*{_DIMENSION_QUANTITY}', re.I)
 _PRIMITIVE = re.compile(r'圆柱(?:体)?|\bcylinder\b|球(?:体)?|\bsphere\b', re.I)
 _NOMINAL_CUBE = re.compile(rf'(?P<prefix>{_RELATION})?\s*{_DIMENSION_QUANTITY}(?:的\s*)?(?:{CUBE.pattern})', re.I)
@@ -529,7 +533,7 @@ def extract_requirements(objective: str, *, source_input_id: str = 'objective', 
         # or box. A product/model code is not dimensional authority.
         prefix = re.split(r'[，,。；;\n]', objective[:match.start()])[-1]
         if (not cube_refs and not re.search(r'板|长方体|盒|支脚|安装柱|凸台|密封槽|腔体|空腔|内部|plate|box|block|cavity|lid|cover|foot|boss', prefix, re.I)
-                and not re.match(r'\s*(?:(?:plate|box|block)\b|的?(?:板|盒|长方体))', objective[match.end():], re.I)):
+                and not re.match(r'\s*(?:(?:plate|box|block)\b|的?(?:平板|矩形板|板|盒|长方体))', objective[match.end():], re.I)):
             continue
         if re.search(_RELATION, prefix, re.I):
             unsupported.append({'source_span': list(match.span()), 'reason': 'triplet_relation_unbound'})
@@ -678,6 +682,8 @@ def extract_requirements(objective: str, *, source_input_id: str = 'objective', 
         if primitive and (comparison := dimension_comparison(match)) is not None:
             append(*match.span(), primitive + '_radius', primitive + '_radius', comparison)
     for match in _CENTERED.finditer(objective):
+        if re.match(r'\s*(?:距离?|到|离|偏移|offset|from)', objective[match.end():], re.I):
+            continue  # A center-to-edge distance is not global centering.
         before = re.split(r'[，,。；;\n]', objective[:match.start()])[-1]
         after = re.split(r'[，,。；;\n]', objective[match.end():], maxsplit=1)[0]
         if re.match(r'\s*(?:在|位于|为|是|is|are|[:：=])?\s*[(（]\s*[±+-]?\d', after, re.I):
@@ -972,6 +978,17 @@ def extract_source_requirements(objective, *, verified_state=None, requirement_s
     result['unsupported'].extend(intent['unsupported'])
     if intent['notices']:
         result['verification_notices'] = intent['notices']
+    _resolve_dimension_revisions(result, sources)
+    _resolve_feature_revisions(result, sources)
+    _audit_revision_coverage(result, sources)
+    # Keep provenance, but never offer retired quotation references for a new plan.
+    superseded = result.get('superseded', ())
+    if superseded:
+        ids = {row['requirement_id'] for row in superseded}
+        for obligation in result['obligations']:
+            refs = obligation.get('requirement_refs', ())
+            if refs and ids.issuperset(refs):
+                obligation['status'] = 'superseded'
     return result
 
 
@@ -996,6 +1013,413 @@ def _local_dimension(text, start, end):
             return True
     return bool(_LOCAL_FEATURE.search(before) or
                 _LOCAL_FEATURE.match(re.sub(r'^\s*的?\s*', '', after)))
+
+
+_RESTORE = re.compile(
+    r'(?:恢复|改回|还原|还是用)(?:到|为)?(?:原先|原来|原始|初始|最初|原)(?:的)?(宽度?|长度?|高度?|厚度?)'
+    r'(?=\s*[,，。；;！!\n]|$)')
+
+
+def is_dimension_edit(text: str) -> bool:
+    return bool(re.search(rf"{_REVISION}|修改|调整|change|set|increase|decrease|make", text, re.I)
+                or _RESTORE.search(text))
+
+
+def _revises(row, text):
+    # An edit verb may precede the whole noun phrase, e.g. “改成两个通孔”.
+    prefix = text[:row['source_span'][0]]
+    return bool(re.search(_REVISION, row['source_quote']) or _RESTORE.fullmatch(row['source_quote'])
+                or re.search(rf'{_REVISION}\s*$', prefix))
+
+
+def _restore_original_dimensions(result, sources):
+    rows = result['requirements']
+    order = {s['source_input_id']: i for i, s in enumerate(sources)}
+    for source in sources:
+        sid, text = source['source_input_id'], source['text']
+        if not sid.startswith('answer-') or source['source_kind'] != 'confirmed':
+            continue
+        for match in _RESTORE.finditer(text):
+            if _negated(text, match.start()):
+                continue
+            prop = _PROPERTIES[match[1]][0]
+            base = [r for r in rows if r['source_input_id'] == 'objective'
+                    and r['property'] == prop and r['kind'] == 'overall_dimension'
+                    and r['comparison']['op'] == 'eq']
+            if len(base) != 1 or re.search(_LOCAL_FEATURE, _BREAK.split(text[:match.start()])[-1]):
+                result['revision_question'] = f'请明确「{match[0]}」对应哪个部件和原始数值。'
+                continue
+            row = base[0]
+            rows.append({**row, 'requirement_id': f'r-{sid}-{match.start()}-{match.end()}-{prop}',
+                         'source_input_id': sid, 'source_kind': 'confirmed',
+                         'source_quote': match[0], 'source_span': list(match.span()),
+                         'derivation': {'rule': 'restore_nominal.v1', 'source_refs': [row['requirement_id']]}})
+    rows.sort(key=lambda r: order[r['source_input_id']])
+
+
+def _resolve_dimension_revisions(result, sources):
+    """Resolve saved answers only. Keep the original inputs and their quote offsets intact."""
+    texts = {s['source_input_id']: s['text'] for s in sources}
+    if any(_RESTORE.search(s['text']) for s in sources):
+        _restore_original_dimensions(result, sources)
+
+    def dimension_label(row):
+        text = texts[row['source_input_id']]
+        start, end = row['source_span']
+        if _local_dimension(text, start, end):
+            return None
+        # A comma-separated series of sizes keeps the same owner, until
+        # another named object or a sentence boundary intervenes.
+        clause = re.split(r'[。；;\n]', text[:start])[-1]
+        pieces = re.split(r'[，,、]', clause)
+        prefix = pieces.pop().strip()
+        while not prefix and pieces:
+            previous = pieces.pop().strip()
+            scalar = _SCALAR.search(previous)
+            if scalar is None or previous[scalar.end():].strip():
+                break
+            prefix = previous[:scalar.start()].strip()
+        prefix = re.sub(r'^(?:请)?(?:只|仅)?(?:把|将|制作|生成|设计|画|做)?(?:一[块件个张])?\s*', '', prefix)
+        prefix = re.sub(rf'{_REVISION}\s*$', '', prefix)
+        prefix = re.sub(r'(?:的|整体|总|外形|总体|\s)+$', '', prefix)
+        if re.fullmatch(r'(?:矩形|平)?板|零件|模型|长方体|尺寸|[Pp]late', prefix):
+            return ''
+        return prefix
+
+    scalar_kinds = {'overall_dimension', 'wall_thickness', 'cube_edge', 'cylinder_diameter',
+                    'cylinder_height', 'cylinder_radius', 'sphere_diameter', 'sphere_radius', 'planar_gap'}
+    labels = {r['requirement_id']: dimension_label(r) if r['kind'] == 'overall_dimension' else ''
+              for r in result['requirements'] if r['kind'] in scalar_kinds}
+
+    def owner(row):
+        return labels[row['requirement_id']]
+
+    active = []
+    pending = {}
+    ambiguous = {}
+    replacements = {}
+    for row in result['requirements']:
+        sid = row['source_input_id']
+        if (row['source_kind'] == 'confirmed' and sid.startswith('answer-')
+                and row['kind'] in scalar_kinds and row['comparison']['op'] == 'eq'
+                and _revises(row, texts[sid])
+                and owner(row) is not None):
+            if _negated(texts[sid], row['source_span'][0]):
+                continue
+            # Even if the original used a triplet or omitted this property,
+            # the confirmed new nominal is authoritative for this scope.
+            key = (row['property'], owner(row))
+            candidates = [r for r in active if r['source_input_id'] != sid
+                          and r['kind'] == row['kind'] and r['property'] == row['property']
+                          and r['scope'] == row['scope'] and r['comparison']['op'] == 'eq'
+                          and owner(r) is not None]
+            matching = [r for r in candidates if owner(r) == key[1]]
+            if row['kind'] != 'overall_dimension' and len({r['comparison']['value'] for r in matching}) > 1:
+                ambiguous[row['property']] = f"请明确「{row['source_quote']}」修改哪个部件。"
+                continue
+            if matching and (owner(row) or len(matching) == len(candidates)):
+                # A new nominal alone does not revoke the tolerance or a protected basis.
+                if any(r['source_input_id'] == 'basis-preserve'
+                       or (r.get('derivation') or {}).get('rule', '').startswith('sealed_') or
+                       (r.get('tolerance_source_refs') and not row.get('tolerance_source_refs'))
+                       for r in matching):
+                    pending[key] = f"请明确「{row['source_quote']}」如何处理原先的保留要求或公差。"
+                else:
+                    pending.pop(key, None)
+                    ambiguous.pop(row['property'], None)
+                    for old in matching:
+                        active.remove(old)
+                        replacements[old['requirement_id']] = row
+                        result.setdefault('superseded', []).append(old)
+                    result.setdefault('revised_ids', []).append(row['requirement_id'])
+            elif not candidates and not owner(row):
+                result.setdefault('revised_ids', []).append(row['requirement_id'])
+            elif candidates and not owner(row):
+                ambiguous[row['property']] = f"请明确「{row['source_quote']}」修改哪个部件，并写明该部件的新尺寸。"
+                continue
+            elif candidates and not any(owner(r) for r in candidates):
+                pending[key] = f"请明确「{row['source_quote']}」是整体尺寸还是局部尺寸。"
+        active.append(row)
+    # A lexical owner can disambiguate revisions, but cannot establish a geometric selector.
+    grouped = {}
+    for row in active:
+        if (row['kind'] == 'overall_dimension' and set(row['scope']) == {'axis'}
+                and owner(row) is not None):
+            key = (row['property'], tuple(row['scope']['axis']))
+            grouped.setdefault(key, {}).setdefault(owner(row), []).append(row)
+        derivation = row.get('derivation', {})
+        if derivation.get('rule') in {'through_plate_thickness.v1', 'equal_axis_solid_edge.v1'}:
+            while replacement := replacements.get(derivation['source_refs'][0]):
+                derivation['source_refs'] = [replacement['requirement_id']]
+                row['comparison'] = dict(replacement['comparison'])
+                row['tolerance_source_refs'] = list(replacement['tolerance_source_refs'])
+    for groups in grouped.values():
+        # Component names are open-ended. A list of known CAD primitives is insufficient.
+        named = {name for name, rows in groups.items()
+                 if name and any(r['comparison']['op'] == 'eq' for r in rows)}
+        for label, rows in groups.items():
+            if (any(r['source_input_id'].startswith('answer-') for r in rows)
+                    and incompatible_constraints(rows, ('overall_dimension',))):
+                quotes = '、'.join(r['source_quote'].strip() for r in rows)
+                result['revision_question'] = f"「{quotes}」无法同时满足。请明确要修改的尺寸和保留的限制。"[:1000]
+            if len(named) > 1 and label in named:
+                for row in rows:
+                    result.setdefault('component_dimensions', {})[row['requirement_id']] = label + row['source_quote']
+    if pending or ambiguous:
+        result['revision_question'] = next(iter((pending or ambiguous).values()))
+    result['requirements'] = active
+
+
+_REMOVE_FEATURE = r'(?:取消|删除|删掉|移除|去掉|不再需要|不要|无需|不需要|去除|remove\s+|delete\s+)'
+_BORE_REMOVAL = re.compile(
+    _REMOVE_FEATURE + r'(?:所有的?|全部的?|原来[的]?|原有的?|这个|该|all\s+)?\s*'
+    r'(通孔|盲孔|钻孔|孔(?!径|深|位|距)|through[ -]holes?|blind holes?|holes?)', re.I)
+_SOLID_PLATE = re.compile(r'(?:改回|改为|改成|换成|做成|恢复为|要)(?:无孔的?)?实心板|(?:改为|做成)无孔板')
+_KEEP_BORE = re.compile(r'(?:不要|不能|不许|禁止|勿|无需)(?:修改|改变|取消|删除|去掉|调整|改动?)')
+_ADD_BORE = re.compile(r'(?:新增|增加|添加|加上|恢复|重新[开加]|再[开加]|另[开加]|\badd\b)[^，,。；;]*孔', re.I)
+_RESTORE_BORES = re.compile(r'(?:还是|重新)?(?:保留|恢复|改回|还原)(?:原有|原先|原来|最初|原始|原)的?(?:通|盲)?孔')
+_EDGE_DISTANCE = r'(?:距(?:离)?|离|到)\s*(?:相邻|两侧|两条|两|各)?\s*(?:侧)?边(?:缘|线)?(?:均|各)?'
+_EDGE_CHANGE = re.compile(rf'(?:孔(?:心|中心)?\s*)?(?:{_EDGE_DISTANCE}|孔边距)\s*{_REVISION}\s*'
+                          rf'(?P<value>{_NUMBER})\s*(?P<unit>{_METRIC_UNIT})', re.I)
+_BORE_CHANGE = re.compile(rf'(?:通孔|盲孔)\s*{_REVISION}\s*(?P<type>通孔|盲孔)')
+_OUTER_REVISION = re.compile(rf'(?:外径|outer diameter)\s*{_REVISION}\s*{_NUMBER}', re.I)
+
+
+def _resolve_feature_revisions(result, sources):
+    """Retire scalar predicates and their analytic groups together, in source order."""
+    initial = sources[0]['text'] if sources else ''
+    # A direct whole-part removal can also be the entire modification request.
+    # Never lift a location-specific exclusion to the whole model.
+    direct = next((m for clause in _BREAK.split(initial)
+                   if (m := _BORE_REMOVAL.fullmatch(clause.strip()) or _SOLID_PLATE.fullmatch(clause.strip()))), None)
+    if not direct and not any(s['source_input_id'].startswith('answer-') for s in sources):
+        return
+    rows = result['requirements']
+    active, populations = [], []
+    retired, exclusions, limits = {}, {}, {}
+    removed = None
+    for source in sources:
+        sid, text = source['source_input_id'], source['text']
+        current = [r for r in rows if r['source_input_id'] == sid and r['kind'].startswith('hole_')]
+        confirmed = sid.startswith('answer-') and source['source_kind'] == 'confirmed'
+        if confirmed:
+            _resolve_other_features(result, sources, source, limits)
+        removal = (_SOLID_PLATE.search(text) or _BORE_REMOVAL.search(text)) if confirmed else None
+        if sid == 'objective' and direct and not current:
+            removal = re.search(re.escape(direct[0]), text)
+        if removal and _negated(text, removal.start()):
+            removal = None
+        restore = confirmed and _RESTORE_BORES.search(text)
+        if restore and not _negated(text, restore.start()):
+            if not removed or active or populations:
+                result['revision_question'] = '请明确恢复哪一组孔及其数量、尺寸和位置。'
+                return
+            active, populations, retired, exclusions = removed
+            result['superseded'] = [r for r in result['superseded'] if r not in active]
+            removed = None
+        adding = confirmed and not restore and _ADD_BORE.search(text)
+        if adding and _negated(text, adding.start()):
+            adding = None
+        edits = [r for r in current if r['kind'] in ('hole_count', 'hole_diameter', 'hole_depth')
+                 and _revises(r, text) and r['comparison']['op'] == 'eq'
+                 and not _negated(text, r['source_span'][0])] if confirmed and not adding else []
+        zero = next((r for r in edits if r['kind'] == 'hole_count' and r['comparison']['value'] == 0), None)
+        if zero:
+            removal = _LABELLED_COUNT.search(text) or _COUNT.search(text)
+            edits.remove(zero)
+        edge = confirmed and _EDGE_CHANGE.search(text)
+        if edge and _negated(text, edge.start()):
+            edge = None
+        change = confirmed and _BORE_CHANGE.search(text)
+        if change and _negated(text, change.start()):
+            change = None
+        if removal or edits or edge or change:
+            subject = removal[0] if removal else text
+            through = None if change else (True if re.search('通孔|through[ -]holes?', subject, re.I)
+                       else False if re.search('盲孔|blind holes?', subject, re.I) else None)
+            types = {group['through'] for _, group in populations}
+            changed = {e['kind'] for e in edits}
+            if change:
+                changed.update(('hole_through', 'hole_depth'))
+            old = [r for r in active if removal or r['kind'] in changed]
+            fixed_layout = any(g.get('centers') or g.get('centered') or g.get('layout') for _, g in populations)
+            protected = any(r['source_input_id'] == 'basis-preserve' or
+                            (r.get('derivation') or {}).get('rule', '').startswith('sealed_') for r in old)
+            lost_tolerance = not removal and any(r.get('tolerance_source_refs') and not any(
+                e['kind'] == r['kind'] and e.get('tolerance_source_refs') for e in edits) for r in old)
+            specific = re.search(r'左|右|第[一二三四五六七八九\d]|其中|单个|某个|仅此|侧面', subject if not removal
+                                 else _BREAK.split(text[:removal.start()])[-1])
+            all_bores = removal and through is None
+            multiple = (len(populations) > 1 or any(r.get('hole_group') for r in active))
+            ambiguous = (specific or protected or lost_tolerance or
+                         not all_bores and (multiple or through is not None and types and through not in types)
+                         or (edge or change) and (len(populations) != 1 or populations[0][0] == 'basis-preserve')
+                         or edge and populations[0][1].get('layout') != 'corners'
+                         or 'hole_count' in changed and fixed_layout
+                         or removal and (edits or adding or edge or change)
+                         or len({r['kind'] for r in edits}) != len(edits))
+            if ambiguous:
+                result.setdefault('revision_question', '请明确要修改的孔组、位置和需要保留的尺寸或公差。')
+                return
+            if removal and (active or populations):
+                removed = (active.copy(), populations.copy(), {k: v.copy() for k, v in retired.items()}, exclusions.copy())
+            if change or edge:
+                origin, group = populations[0]
+                # Keep the group shape and its source. Attribute the edited field to this answer.
+                patch = result.setdefault('bore_updates', {}).setdefault(origin, {})
+                if edge:
+                    value, unit = _quantity(edge['value'], edge['unit'])
+                    if unit != 'mm' or value <= 0:
+                        result['revision_question'] = '请明确孔中心到边缘的距离和长度单位。'
+                        return
+                    patch['edge_offset'] = value
+                if change:
+                    patch.update(through=change['type'] == '通孔', depth=None, entrance=None)
+                    if not patch['through']:
+                        depth = re.search(rf'深(?:度)?\s*(?:为)?\s*({_NUMBER})\s*({_METRIC_UNIT})', text[change.end():])
+                        if depth and _quantity(*depth.groups())[1] == 'mm':
+                            patch['depth'] = _quantity(*depth.groups())[0]
+                        elif re.search(r'深|\d', text[change.end():]):
+                            limits['depth'] = text
+                    populations[0] = (origin, {**group, **patch})
+                    current = [r for r in current if r['kind'] not in ('hole_through', 'hole_depth')]
+                result.setdefault('bore_update_sources', {})[origin] = (sid, text)
+            for row in old:
+                active.remove(row)
+            result.setdefault('superseded', []).extend(old)
+            fields = {'all'} if removal else {r['kind'].removeprefix('hole_') for r in edits}
+            for origin, group in populations:
+                retired.setdefault(origin, set()).update(fields)
+            if removal:
+                populations.clear()
+                # An explicit solid plate excludes both blind and through holes.
+                for kind in (True, False) if all_bores else (through,):
+                    exclusions[kind] = (sid, removal[0])
+                current = []
+                limits.pop('added_holes', None)
+                limits.pop('depth', None)
+            else:
+                if 'hole_depth' in changed and not change:
+                    limits.pop('depth', None)
+                result.setdefault('revised_ids', []).extend(e['requirement_id'] for e in edits)
+                # Ignore the old half of “一个通孔改成两个通孔”.
+                current = [r for r in current if (r['kind'] not in changed or r in edits)
+                           and not (r['kind'] == 'hole_through' and any(a['kind'] == r['kind'] for a in active))]
+        if adding:
+            for kind in (True, False):
+                if ('通孔' if kind else '盲孔') in text:
+                    exclusions.pop(kind, None)
+                    result.setdefault('reintroduced_bores', {})[kind] = sid
+            if active:
+                # A count for an additional group is not a whole-part total.
+                # Guard mixed populations until each can be located independently.
+                limits['added_holes'] = text
+        if not (removal or edits or change or edge):
+            populations.extend((sid, group) for _, group in feature_requirements(source, {}, sources)
+                               if group['feature'] == 'bore' and group.get('count') != 0)
+        active.extend(r for r in current if not _negated(text, r['source_span'][0]))
+    if limits:
+        result.setdefault('revision_limits', []).extend(limits.values())
+    if retired:
+        result['retired_bore_fields'] = {sid: sorted(fields) for sid, fields in retired.items()}
+    if exclusions:
+        result['bore_exclusions'] = [(sid, quote, kind) for kind, (sid, quote) in exclusions.items()]
+    kept = {r['requirement_id'] for r in active}
+    result['requirements'] = [r for r in rows if not r['kind'].startswith('hole_') or r['requirement_id'] in kept]
+
+
+def _resolve_other_features(result, sources, source, limits):
+    sid, text = source['source_input_id'], source['text']
+    if (match := _OUTER_REVISION.search(text)) and not _negated(text, match.start()):
+        if any(s['source_input_id'] == 'basis-preserve' and '外径' in s['text'] for s in sources):
+            result['revision_question'] = '请明确外径的新尺寸与原保留要求如何处理。'
+        elif any(axis == 'x' for axis, _, _ in explicit_extents(source, sources)):
+            result['outer_source'] = sid
+    for feature, noun in (('blend', '圆角'), ('pocket', '凹槽|凹腔|内腔'), ('projection', '凸台|筋|立柱')):
+        removed = re.search(_REMOVE_FEATURE + rf'(?:全部|所有)?(?:{noun})', text)
+        if removed and not _negated(text, removed.start()):
+            # A cancelled positive feature can no longer authorize a repair.
+            # This kernel cannot certify absence of arbitrary non-bore shapes.
+            result.setdefault('retired_features', {})[feature] = sid
+            limits[feature] = removed[0]
+
+
+def _audit_revision_coverage(result, sources):
+    """Each changed property needs its own evidence, even in a multi-edit answer."""
+    pending = {}
+    for source in sources:
+        sid, text = source['source_input_id'], source['text']
+        if not sid.startswith('answer-') or source['source_kind'] != 'confirmed':
+            continue
+        rows = [r for r in (*result['requirements'], *result.get('superseded', ()))
+                if r['source_input_id'] == sid]
+        for clause in _BREAK.split(text):
+            if re.search(rf'(?:{_EDGE_DISTANCE}|孔边距)\s*{_REVISION}', clause) and not _NEGATED.search(clause):
+                if _EDGE_CHANGE.search(clause):
+                    pending.pop('edge_offset', None)
+                else:
+                    pending['edge_offset'] = clause
+                continue
+            prop = re.search(rf'{_PROPERTY}|外径|直径|半径|圆角|孔数|孔位|孔距|厚度', clause, re.I)
+            if not prop or _NEGATED.search(clause) or _ADD_BORE.search(clause) or _BORE_CHANGE.search(clause):
+                continue
+            key = _PROPERTIES.get(prop[0].lower(), (prop[0],))[0]
+            if (any(r['source_quote'].strip() in clause and _revises(r, text) for r in rows)
+                    or any(origin == sid and quote in clause for origin, quote, _ in result.get('bore_exclusions', ()))
+                    or prop[0] == '外径' and result.get('outer_source') == sid):
+                pending.pop(key, None)
+            elif re.search(r'改|换成|恢复|还原|调整|还是|变更|更正|设为|增至|减至|back to|change', clause, re.I):
+                pending[key] = clause
+    if pending:
+        result.setdefault('revision_limits', []).extend(pending.values())
+        # An unsupported replacement is not permission to repair back to an
+        # earlier nominal. Keep its limits and independent requirements.
+        withheld = [r for r in result['requirements'] if r['property'] in pending
+                    and r['comparison']['op'] == 'eq' and r['kind'] == 'overall_dimension'
+                    and is_whole_world_scope(r['scope']) and r['source_input_id'] != 'basis-preserve'
+                    and r['requirement_id'] not in result.get('component_dimensions', {})]
+        if withheld:
+            ids = {r['requirement_id'] for r in withheld}
+            withheld += [r for r in result['requirements']
+                         if ids.intersection((r.get('derivation') or {}).get('source_refs', ()))]
+            result.setdefault('superseded', []).extend(withheld)
+            result['requirements'] = [r for r in result['requirements'] if r not in withheld]
+        if 'edge_offset' in pending:
+            result['unverified_edge_offset'] = True
+
+
+def active_feature_requirements(source, records, sources, extracted):
+    """Do not let a second pass over source text reinstate a retired check."""
+    sid = source['source_input_id']
+    retired = extracted.get('retired_bore_fields', {}).get(sid, ())
+    for origin, quote, through in extracted.get('bore_exclusions', ()):
+        if origin == sid:
+            yield quote, dict(feature='bore', count=0, through=through)
+    for quote, group in feature_requirements(source, records, sources):
+        feature = group['feature']
+        if feature == 'bore':
+            direct_exclusion = any(origin == sid and text in quote for origin, text, _ in extracted.get('bore_exclusions', ()))
+            if 'all' in retired or group.get('count') == 0 and (direct_exclusion or (
+                    _BORE_REMOVAL.search(quote) or _KEEP_BORE.search(quote)) and sid.startswith('answer-')):
+                continue
+            if group.get('count') == 0:
+                reintroduced = extracted.get('reintroduced_bores', {}).get(group['through'])
+                order = [s['source_input_id'] for s in sources]
+                if reintroduced and order.index(sid) < order.index(reintroduced) and sid != 'basis-preserve':
+                    continue
+            else:
+                group.update(extracted.get('bore_updates', {}).get(sid, {}))
+                for field in retired:
+                    group[field] = None
+                if extracted.get('unverified_edge_offset'):
+                    group.pop('edge_offset', None)
+        if feature == 'outer_cylinder' and extracted.get('outer_source', sid) != sid:
+            continue
+        if cutoff := extracted.get('retired_features', {}).get(feature):
+            order = [s['source_input_id'] for s in sources]
+            if order.index(sid) <= order.index(cutoff):
+                continue
+        yield quote, group
 
 
 def quoted_target_matches(text, quote, value, sources, *, dimension):
@@ -1035,17 +1459,21 @@ def quoted_target_matches(text, quote, value, sources, *, dimension):
     return False
 
 
-def design_constraints(objective, sources):
+def design_constraints(objective, sources, *, extracted=None):
     """An unresolved owner cannot turn a local dimension into a whole-solid test."""
-    extracted = extract_source_requirements(objective, requirement_sources=sources)
+    if extracted is None:
+        extracted = extract_source_requirements(objective, requirement_sources=sources)
     # Component diagnostics span the owner through its particular property.
     # Intervening requirements (including counts) may have their own authority.
     unbound = {(u['source_input_id'], u['source_span'][1]) for u in extracted['unsupported']
                if u['reason'] in {'component_scope_unbound', 'component_scope_ambiguous',
                                   'component_frame_unbound', 'feature_dimension_scope_unbound'}}
     records = {}
+    component_dimensions = extracted.get('component_dimensions', {})
     texts = {s['source_input_id']: s['text'] for s in sources}
     for row in extracted['requirements']:
+        if row['requirement_id'] in component_dimensions:
+            continue
         text = texts[row['source_input_id']]
         if row['kind'].startswith('hole_') and (_negated(text, row['source_span'][0]) or _NEGATED.match(row['source_quote'].strip())):
             continue
@@ -1065,7 +1493,7 @@ def design_constraints(objective, sources):
         if not local:
             continue
         groups = []
-        for quote, group in feature_requirements(source, {}, sources):
+        for quote, group in active_feature_requirements(source, {}, sources, extracted):
             if group['feature'] != 'bore':
                 continue
             groups.append(group)
@@ -1087,8 +1515,45 @@ def design_constraints(objective, sources):
                 records.pop(r['requirement_id'], None)
     contract = dict(schema_version='engineering-acceptance.v2', objective=objective,
                     source_context=extracted.get('source_context'))
+    _bind_revision_limits(contract, extracted)
     bind_verification_intent(contract, sources)
     return records, contract
+
+
+def _bind_revision_limits(contract, extracted):
+    limits = list(extracted.get('revision_limits', ()))
+    if components := extracted.get('component_dimensions'):
+        limits.append('需按部件独立核验：' + '，'.join(components.values()))
+    if limits:
+        contract['verification_limits'] = list(dict.fromkeys([*contract.get('verification_limits', ()), *limits]))
+        contract.pop('manual_review_only', None)
+
+
+def append_feature_checks(checks, sources, records, extracted, *, revisions_only=False):
+    """Use the same source-owned analytic checks for new designs and revised proposals."""
+    edits = extracted.get('bore_update_sources', {})
+    exclusions = {sid for sid, _, _ in extracted.get('bore_exclusions', ())}
+    existing_ids = {check.get('check_id') for check in checks}
+    index = len(checks)
+    for source in sources:
+        sid = source['source_input_id']
+        if revisions_only and sid not in edits and sid not in exclusions:
+            continue
+        for quote, pattern in active_feature_requirements(source, records, sources, extracted):
+            ref, kind = sid, source['source_kind']
+            if pattern['feature'] == 'bore' and pattern.get('count') != 0 and sid in edits:
+                ref, quote = edits[sid]
+                kind = 'confirmed'
+            elif revisions_only and not (pattern['feature'] == 'bore' and pattern.get('count') == 0):
+                continue
+            while f'f{index}' in existing_ids:
+                index += 1
+            checks.append(dict(check_id=f'f{index}', kind='feature_pattern', pattern=pattern,
+                               binding_ref=ref, source_kind=kind, description=quote, source_quote=quote,
+                               comparison=dict(op='eq', value=1, unit='count')))
+            index += 1
+    if not revisions_only:
+        bind_bore_inventory(checks)
 
 
 def explicit_extents(source, sources):
@@ -1110,7 +1575,7 @@ def explicit_extents(source, sources):
                 size, kind = _quantity(box[axis], box['unit'] or unit, units['scale'])
                 if kind == 'mm' and size > 0:
                     yield axis, size, box[0]
-    outer = list(re.finditer(rf'(?:外径|(?:法兰|圆盘|圆板|背板|圆环)的?直径|outer diameter)\s*(?:为|[:：=])?\s*'
+    outer = list(re.finditer(rf'(?:外径|(?:法兰|圆盘|圆板|背板|圆环)的?直径|outer diameter)\s*(?:{_REVISION}|为|[:：=])?\s*'
                              rf'({_NUMBER})\s*({_METRIC_UNIT})?', text, re.I))
     if len(outer) != 1:
         return
@@ -1196,7 +1661,8 @@ def feature_requirements(source, records, sources):
                     re.match(r'的?\s*(底板|背板)', text[b.end():])), None)
     base = _quantity(support['z'], support['unit'] or unit, units['scale'])[0] if support else None
     corners = r'(?:四|4)\s*(?:个)?角|four corners'
-    if re.search(r'圆(?:盘|法兰|背板|板|环)|\b(?:disc|disk)\b', text, re.I):
+    if re.search(r'圆(?:盘|法兰|背板|板|环)|\b(?:disc|disk)\b', text, re.I) or (
+            _OUTER_REVISION.search(text) and any(re.search('圆盘|圆板|圆环|法兰', s['text']) for s in sources)):
         for axis, value, quote in explicit_extents(source, sources):
             if axis == 'x' and not _BOX_DIMENSIONS.search(quote):
                 yield quote, dict(feature='outer_cylinder', diameter=value)
@@ -1321,7 +1787,9 @@ def feature_requirements(source, records, sources):
                 points, n, layout = locations, parent_count, parent_layout
             elif layout and n in (None, 1):
                 n = 4
-            centered = not (points or pitch or each) and bool(re.search(r'中心|居中|cent(?:er|re)ed', segment, re.I))
+            centered = not (points or pitch or each or layout) and bool(re.search(
+                r'中心(?!\s*(?:距|到|离|偏移))|居中|cent(?:er|re)ed', segment, re.I))
+            edge_offset = length(group, _EDGE_DISTANCE) if layout == 'corners' else None
             if centered and n is None:
                 n = 1
             if (not pitch and not points and not blind and not layout and not each and 'hole_through' in kinds
@@ -1341,6 +1809,7 @@ def feature_requirements(source, records, sources):
                 yield group, dict(feature='bore', diameter=diameter, through=not blind,
                                   depth=length(segment, '深(?:度)?|depth') if blind else None,
                                   count=n or len(points) or None, centers=points, centered=centered or None,
+                                  **({'edge_offset': edge_offset} if edge_offset is not None else {}),
                                   entrance=entrance, layout=layout, on_projection=True if each and parent_count else None,
                                   pitch_diameter=ring, equally_spaced=bool(pitch and '均布' in group))
 
@@ -1597,7 +2066,7 @@ def bind_acceptance_proposal(objective, acceptance, *, verified_state=None, requ
         {'source_input_id':'objective', 'source_kind':'user', 'text':objective}]
     saved = {source['source_input_id']: source for source in sources}
     quotes = {row.get('requirement_id') or row['obligation_id']: saved[row['source_input_id']]
-              for row in [*extracted['requirements'], *extracted['obligations']]}
+              for row in [*extracted['requirements'], *extracted['obligations']] if row.get('status') != 'superseded'}
     for check in acceptance.get('checks', []):
         ref = check.get('binding_ref')
         kind = check.get('source_kind', 'user')
@@ -1607,6 +2076,11 @@ def bind_acceptance_proposal(objective, acceptance, *, verified_state=None, requ
         source = quotes.get(ref) or saved.get(ref)
         if source is None or source['source_kind'] != kind or not check.get('source_quote') or check['source_quote'] not in source['text']:
             raise RequirementBindingError('requirement_binding_mismatch', 'quote the saved user input or answer that supplies this check')
+        if any(old['source_input_id'] == source['source_input_id'] and old['kind'] == check.get('kind')
+               and old['source_quote'] in check['source_quote']
+               and old['scope'].get('axis') == (check.get('scope') or {}).get('axis')
+               for old in extracted.get('superseded', ())):
+            raise RequirementBindingError('requirement_binding_mismatch', 'use the confirmed revised dimension')
         if ref in saved:
             matches = [r['requirement_id'] for r in extracted['requirements']
                        if r['source_input_id'] == ref and r['kind'] == check.get('kind')
@@ -1618,8 +2092,11 @@ def bind_acceptance_proposal(objective, acceptance, *, verified_state=None, requ
         acceptance['source_context'] = extracted['source_context']
     else:
         acceptance.pop('source_context', None)
+    records = {row['requirement_id']: row for row in extracted['requirements']}
+    _bind_revision_limits(acceptance, extracted)
+    append_feature_checks(acceptance.setdefault('checks', []), sources, records, extracted, revisions_only=True)
     bind_verification_intent(acceptance, sources)
-    return {row['requirement_id']: row for row in extracted['requirements']}
+    return records
 
 
 def require_bound_sources(objective, *, verified_state=None, requirement_sources=None):

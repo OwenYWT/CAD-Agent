@@ -6,8 +6,8 @@ The reviewer selects tests from the changed paths and the affected feature domai
 
 ```text
 git diff --check
-python .agents/skills/cad-agent-review/scripts/validate_feature_map.py
-python .agents/skills/cad-agent-review/scripts/scan_review_risks.py --base <base> --head HEAD --worktree
+python scripts/architecture/validate_feature_map.py
+python scripts/architecture/scan_review_risks.py --base <base> --head HEAD --worktree
 ```
 
 ## Frontend

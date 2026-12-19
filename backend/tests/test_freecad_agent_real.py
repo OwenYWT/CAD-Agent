@@ -3,6 +3,10 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from uuid import uuid4
+
+from app.freecad.semantic_state import measured_topology_bindings
+from tests.plate_geometry import assert_centered_cut
 
 import pytest
 
@@ -62,15 +66,18 @@ async def test_real_natural_language_to_freecad_plate_with_hole() -> None:
     )
     try:
         assert outcome.execution.result.status is ExecutionStatus.SUCCEEDED, (
-            outcome.execution.result.model_dump(mode="json")
+            outcome.execution.result.error
         )
         state = json.loads(
             outcome.execution.files["state"].read_text(encoding="utf-8")
         )
-        assert any(
-            item["type_id"] in {"PartDesign::Hole", "PartDesign::Pocket"}
-            for item in state["objects"]
-        )
+        components = [obj for obj in state["objects"] if obj.get("release_component")]
+        assert len(components) == 1
+        plate = components[0]
+        assert_centered_cut({
+            "shape": plate["shape"],
+            "topology_bindings": measured_topology_bindings(plate, uuid4()),
+        }, 3)
         assert outcome.execution.files["fcstd"].read_bytes().startswith(b"PK")
         assert outcome.execution.files["step"].stat().st_size > 1000
         assert outcome.execution.files["stl"].stat().st_size > 1000

@@ -1,6 +1,6 @@
 """
 Phase 2 集成测试
-需要: Docker 运行中 (部分测试), ANTHROPIC_API_KEY 环境变量 (LLM 测试)
+需要: 容器沙箱已运行 (部分测试), DeepSeek Flash 和显式实测开关 (LLM 测试)
 """
 import os
 from uuid import uuid4
@@ -10,8 +10,7 @@ from httpx import AsyncClient, ASGITransport
 
 from app.main import app
 
-DOCKER_AVAILABLE = os.path.exists("/var/run/docker.sock") or bool(os.environ.get("DOCKER_HOST"))
-HAS_API_KEY = bool(os.environ.get("ANTHROPIC_API_KEY"))
+RUN_PROVIDER = os.environ.get("CAD_AGENT_TEST_REAL_LLM") == "1"
 
 
 # === Auth integration tests ===
@@ -131,8 +130,7 @@ async def test_parts_api_bearings():
 # === Full pipeline (requires Docker + LLM) ===
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(not DOCKER_AVAILABLE, reason="Docker not available")
-@pytest.mark.skipif(not HAS_API_KEY, reason="ANTHROPIC_API_KEY not set")
+@pytest.mark.skipif(not RUN_PROVIDER, reason="set CAD_AGENT_TEST_REAL_LLM=1 for real DeepSeek and CAD")
 async def test_full_generation_with_validation():
     """End-to-end: generate → execute → validate geometry"""
     from app.agent.orchestrator import Orchestrator
@@ -144,14 +142,13 @@ async def test_full_generation_with_validation():
     )
     assert response.success
     assert response.code
-    if response.validation:
-        assert "is_watertight" in response.validation
-        assert "bounding_box" in response.validation
+    assert response.validation is not None
+    assert response.validation.is_watertight is True
+    assert response.validation.bounding_box is not None
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(not DOCKER_AVAILABLE, reason="Docker not available")
-@pytest.mark.skipif(not HAS_API_KEY, reason="ANTHROPIC_API_KEY not set")
+@pytest.mark.skipif(not RUN_PROVIDER, reason="set CAD_AGENT_TEST_REAL_LLM=1 for real DeepSeek and CAD")
 async def test_standard_parts_in_prompt():
     """Generate a part that references M5 screws — parts info should be injected"""
     from app.agent.orchestrator import Orchestrator

@@ -34,8 +34,8 @@ def main():
     if '/cad_live_c10_' not in os.environ.get('DATABASE_URL',''):
         raise ValueError('use an isolated C10 database')
     limits=Limits.environment()
-    if not os.environ['CAD_EVAL_PROVIDER_URL'].startswith('https://'):
-        raise ValueError('HTTPS provider required')
+    if os.environ['CAD_EVAL_PROVIDER_URL'].rstrip('/') not in {'https://api.deepseek.com', 'https://api.deepseek.com/v1'}:
+        raise ValueError('DeepSeek HTTPS provider required')
     if limits.reservation>limits.run:
         raise ValueError('one provider reservation exceeds the authorized run')
     args.report.mkdir(parents=True,exist_ok=False)
@@ -67,7 +67,7 @@ def main():
         with socket.socket() as sock:
             sock.bind(('127.0.0.1',0));return sock.getsockname()[1]
     gateway_port,api_port,web_port=port(),port(),port()
-    app=create_app(budget,os.environ['CAD_EVAL_PROVIDER_URL'],os.environ['MOONSHOT_API_KEY'],failures,changed=changed)
+    app=create_app(budget,os.environ['CAD_EVAL_PROVIDER_URL'],os.environ['DEEPSEEK_API_KEY'],failures,changed=changed)
     server=uvicorn.Server(uvicorn.Config(app,host='127.0.0.1',port=gateway_port,log_level='warning',access_log=False))
     thread=threading.Thread(target=server.run,daemon=True)
     runtime_private=args.ledger.with_suffix('.runtime-private.json')
@@ -76,8 +76,8 @@ def main():
             os.chmod(runtime_private,0o600)
             json.dump({'AUTH_TOKEN_SECRET':secrets.token_hex(32),'ADMIN_PASSWORD':secrets.token_urlsafe(24)},stream)
     env={**os.environ,**json.loads(runtime_private.read_text()),'APP_ENVIRONMENT':'test','AUTH_REQUIRED':'true','DURABLE_CONTROL_PLANE_ENABLED':'true',
-        'MOONSHOT_API_KEY':'local-budget-gateway','DASHSCOPE_API_KEY':'','AZURE_OPENAI_API_KEY':'','ANTHROPIC_API_KEY':'',
-        'LLM_PROVIDER':'moonshot','LLM_BASE_URL':f'http://127.0.0.1:{gateway_port}/v1',
+        'DEEPSEEK_API_KEY':'local-budget-gateway','DASHSCOPE_API_KEY':'','AZURE_OPENAI_API_KEY':'','ANTHROPIC_API_KEY':'',
+        'LLM_PROVIDER':'deepseek','LLM_BASE_URL':f'http://127.0.0.1:{gateway_port}/v1',
         'LLM_MODEL':limits.model,'VISION_MODEL':limits.model,
         'CAD_NATIVE_E2E_URL':f'http://127.0.0.1:{api_port}','CAD_NATIVE_E2E_WEB':f'http://127.0.0.1:{web_port}',
         'CAD_API_TARGET':f'http://127.0.0.1:{api_port}','CAD_C10_REPORT':str(args.report),

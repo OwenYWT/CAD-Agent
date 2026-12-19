@@ -10,6 +10,7 @@ import math
 import re
 from typing import Any
 
+from app.domain.requirement_basis import plate_dimension_keys
 from app.freecad.contracts import FreeCADOperationPlan
 from app.freecad.operation_identity import scope_plan_to_base
 
@@ -172,15 +173,8 @@ def _centered_hole_diameter(features: list[str]) -> float | None:
 
 
 def _plate_dimensions(dimensions: dict[str, float]) -> tuple[float, float, float] | None:
-    primary = {key: value for key, value in dimensions.items()
-               if key not in {"hole_diameter", "fillet_radius"}}
-    # Consume one complete coordinate convention. Never sort dimensions or
-    # silently discard coordinates, offsets, a second hole diameter, etc.
-    for keys in (("length", "width", "thickness"), ("width", "height", "depth"),
-                 ("width", "depth", "thickness")):
-        if set(primary) == set(keys):
-            return tuple(primary[key] for key in keys)
-    return None
+    keys = plate_dimension_keys(dimensions)
+    return tuple(dimensions[key] for key in keys) if keys else None
 
 
 def _feature_fields(value: str) -> tuple[str, dict[str, str]] | None:
@@ -526,6 +520,15 @@ def compile_common_generation(
     output_formats: tuple[str, ...],
 ) -> FreeCADOperationPlan | None:
     """Compile supported primitives from actual dimensions; return None if unsafe."""
+    contract = (requirements.get("design_brief") or {}).get("acceptance") or {}
+    if contract.get("schema_version") == "engineering-acceptance.v2":
+        # The rectangular template only proves a plain extrusion. More
+        # specific intent (even if missing from features) belongs to the agent.
+        if (contract.get("verification_limits") or contract.get("unresolved")
+                or not contract.get("checks")
+                or any(c["kind"] not in {"overall_dimension", "solid_count", "cube_shape", "cube_edge"}
+                       for c in contract["checks"])):
+            return None
     part_type = str(requirements.get("part_type") or "").lower()
     try:
         dimensions = {str(key).lower(): float(value)
@@ -542,6 +545,8 @@ def compile_common_generation(
 
     operations: list[dict[str, Any]]
     if part_type == "box":
+        if set(dimensions) != {"length", "width", "height"}:
+            return None  # A plain pad cannot consume a wall, cavity or other design parameter.
         length = dimensions.get("length")
         width = dimensions.get("width")
         height = dimensions.get("height")

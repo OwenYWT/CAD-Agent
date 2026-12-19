@@ -247,6 +247,10 @@ def test_floor_plan_gate_measures_walls_door_swing_and_required_annotations(tmp_
     assert any(f"ARC {arc.dxf.handle}" in issue and "270deg" in issue and "700mm" in issue for issue in bad.issues)
     arc.dxf.start_angle,arc.dxf.end_angle = 90,180
     assert measure().outcome == "passed"
+    partition = m.add_lwpolyline([(2000, 50), (2000, 1950)], dxfattribs={"layer":"WALL", "const_width":50})
+    assert any("wall_thickness_mismatch" in issue for issue in measure().issues)
+    partition.dxf.const_width = 100
+    assert measure().outcome == "passed"
     off_by_one = validate_geometry_files([{"path":str(path),"format":"dxf","role":"drawing"}],
                                          expected_dimensions={"x":3001,"y":2000})
     assert any("axis_mismatch:x" in issue for issue in off_by_one["issues"])
@@ -277,6 +281,11 @@ def test_multiview_dxf_requires_distinct_measured_projections_and_anchored_dimen
     for x in (100,104):
         m.add_line((x,0),(x,80),dxfattribs={"layer":"FRONT"})
     m.add_linear_dim(override={"dimlfac":1},base=(100,90),p1=(100,80),p2=(104,80),dxfattribs={"layer":"FRONT_DIMENSIONS"}).render()
+    assert measure()["outcome"] == "passed"
+    dividers = [m.add_line((x,180),(x,320), dxfattribs={"layer":"TOP"}) for x in (125,129)]
+    assert "drawing:partition_projection_mismatch:front:top" in measure()["issues"]
+    for edge in dividers:
+        edge.translate(-25,0,0)
     assert measure()["outcome"] == "passed"
     dim.dimension.dxf.text = "999"
     assert any("view_dimensions_missing:SIDE" in issue for issue in measure()["issues"])

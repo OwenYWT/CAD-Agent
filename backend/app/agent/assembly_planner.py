@@ -38,15 +38,10 @@ ASSEMBLY_DECOMPOSE_PROMPT = """\u4f60\u662f CAD \u88c5\u914d\u4f53\u8bbe\u8ba1\u
 
 \u8f93\u51fa JSON\uff08\u4e0d\u8981\u8f93\u51fa\u5176\u4ed6\u6587\u5b57\uff09:
 {
-    "assembly_description": "\u56db\u4e2a\u72ec\u7acb\u6b63\u65b9\u4f53\u7531\u4e0a\u5230\u4e0b\u5806\u53e0",
+    "assembly_description": "两个边长 20 mm 的独立正方体上下堆叠",
     "parts": [
-        {
-            "name": "cube_top",
-            "description": "\u9876\u90e8\u72ec\u7acb\u6b63\u65b9\u4f53\uff0c\u8fb9\u957f20mm",
-            "dimensions": {"side": 20},
-            "position": [0, 0, 120],
-            "color": "steelblue"
-        }
+        {"name":"base","description":"下方正方体，边长20mm","dimensions":{"side":20},"position":[0,0,0],"color":"silver"},
+        {"name":"top","description":"上方正方体，边长20mm","dimensions":{"side":20},"position":[0,0,20],"color":"steelblue"}
     ]
 }"""
 

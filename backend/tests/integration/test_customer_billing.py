@@ -256,11 +256,11 @@ async def test_subscription_quota_is_checked_in_real_provider_reservation(reques
     job = await model_jobs.claim()
     assert str(job["id"]) == request_job["job_id"]
     budget = PgProviderBudget(job)
-    await budget.prepare_request({"model": "kimi-k2.7-code", "messages": []}, provider="moonshot")
+    await budget.prepare_request({"model": "deepseek-flash", "messages": []}, provider="deepseek")
 
     async def reserve(logical):
         return await budget.reserve_attempt(logical_call_id=logical, attempt=1,
-            request_digest="quota", provider="moonshot", model="kimi-k2.7-code")
+            request_digest="quota", provider="deepseek", model="deepseek-flash")
 
     results = await asyncio.gather(*(reserve(str(index)) for index in range(4)), return_exceptions=True)
     assert sum(isinstance(result, dict) for result in results) == 1

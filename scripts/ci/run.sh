@@ -9,7 +9,7 @@ export PYTHONPATH="$root:$root/backend${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1 APP_ENVIRONMENT=test
 # This entry only runs deterministic suites, including on a developer machine
 # that already has provider credentials. Paid evaluation has its own entry.
-export MOONSHOT_API_KEY= DASHSCOPE_API_KEY= AZURE_OPENAI_API_KEY= ANTHROPIC_API_KEY=
+export DEEPSEEK_API_KEY= DASHSCOPE_API_KEY= AZURE_OPENAI_API_KEY= ANTHROPIC_API_KEY=
 case "$command:$selection" in
   core:*) default_job=mcad-core ;; lifecycle:*) default_job=model-lifecycle ;;
   browser:*) default_job=browser-e2e ;; deploy:*) default_job=deploy-smoke ;;
@@ -53,7 +53,7 @@ case "$command" in
     case $selection in backend|frontend|architecture|all) ;; *) exit 2;; esac
     if [[ $selection == backend || $selection == all ]]; then
       cd "$root/backend"
-      export DURABLE_CONTROL_PLANE_ENABLED=false MOONSHOT_API_KEY= DASHSCOPE_API_KEY= AZURE_OPENAI_API_KEY=
+      export DURABLE_CONTROL_PLANE_ENABLED=false DEEPSEEK_API_KEY= DASHSCOPE_API_KEY= AZURE_OPENAI_API_KEY=
       stage backend-lint "$python" -m ruff check --select E9,F601,F63,F7,F82 app
       stage backend-types "$python" -m mypy --strict app/domain/identity.py app/domain/projects.py app/execution/canonical.py
       stage backend "$python" -m pytest -p scripts.ci.pytest_contract -m 'not docker and not llm' -q --junitxml="$report/backend.xml"
@@ -74,12 +74,12 @@ case "$command" in
     if [[ $selection == architecture || $selection == all ]]; then
       cd "$root"
       stage boundaries "$python" scripts/architecture/check_boundaries.py
-      stage feature-map "$python" .agents/skills/cad-agent-review/scripts/validate_feature_map.py
+      stage feature-map "$python" scripts/architecture/validate_feature_map.py
       stage ci-policy "$python" scripts/ci/check_policy.py
     fi
     ;;
   core)
-    export MOONSHOT_API_KEY= DASHSCOPE_API_KEY= AZURE_OPENAI_API_KEY=
+    export DEEPSEEK_API_KEY= DASHSCOPE_API_KEY= AZURE_OPENAI_API_KEY=
     export CAD_AGENT_TEST_EVIDENCE_DIR="$report/cad-artifacts" CAD_CONSTRAINT_REPORT="$report/constraint-chain"
     export CAD_CI_RETAIN_FAILURE_PLANS=1
     cd "$root/backend"

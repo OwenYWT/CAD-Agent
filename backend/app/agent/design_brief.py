@@ -105,6 +105,7 @@ def _dimensions_from_plan(plan: CADPlan) -> list[CriticalDimension]:
             reason="用户提供或需求分析推断的关键尺寸",
         )
         for name, value in plan.dimensions.items()
+        if plan.part_type != "profile_2d" or name not in {"scale_denominator", "dimension_unit_mm"}
     ]
 
 
@@ -122,9 +123,12 @@ def _localized_dimensions(items: list[CriticalDimension]) -> list[CriticalDimens
 
 def ensure_design_brief(plan: CADPlan) -> DesignBrief:
     existing = plan.design_brief or DesignBrief()
+    if existing.design_state is not None:
+        return existing
+    drawing = plan.part_type == "profile_2d"
     assumptions = _localized_list(
         existing.assumptions,
-        fallback=["按原型件用途和公制尺寸进行设计"],
+        fallback=[] if drawing else ["按原型件用途和公制尺寸进行设计"],
     )
     critical_dimensions = _localized_dimensions(existing.critical_dimensions or _dimensions_from_plan(plan))
     functional_requirements = _localized_list(
@@ -146,7 +150,8 @@ def ensure_design_brief(plan: CADPlan) -> DesignBrief:
     brief = DesignBrief(
         intent_summary=_localized_text(existing.intent_summary, plan.description),
         artifact_type=raw_artifact_type,
-        manufacturing_posture=existing.manufacturing_posture or "printable",
+        confirmed_inputs=existing.confirmed_inputs,
+        manufacturing_posture="二维图纸" if drawing else existing.manufacturing_posture or "printable",
         assumptions=assumptions,
         critical_dimensions=critical_dimensions,
         functional_requirements=functional_requirements,

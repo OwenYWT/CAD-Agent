@@ -50,8 +50,9 @@ def requirement_preview(
     request: RequirementPreviewRequest,
     principal: PrincipalContext = Depends(get_durable_principal),
 ):
-    from app.validation.requirement_binding import preview_requirements
-    return preview_requirements(request.objective)
+    # Legacy clients may ask for a preview before authorization. Never turn
+    # free text into confirmed dimensions, or spend AI budget on a keystroke.
+    return {'dimensions': '', 'complete': False}
 
 
 def _task_snapshot_marker(

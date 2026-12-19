@@ -4,11 +4,13 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator, model_serializer
+from pydantic.json_schema import SkipJsonSchema
 from app.contracts.acceptance_v2 import VersionedAcceptance
 
 from app.execution.contracts import ExecutionError
 from app.parameters import CADParameter, extract_parameters
 from app.config import settings
+from app.domain.design_state import DesignChoices, DesignState
 from app.domain.selection import SelectionContextV1
 from app.domain.requirement_basis import RequirementBasisV1
 
@@ -253,6 +255,9 @@ class DesignQuestion(BaseModel):
 
 
 class DesignBrief(BaseModel):
+    # Server-owned inputs for drawings without a solid acceptance contract.
+    design_state: SkipJsonSchema[DesignState | None] = None
+    confirmed_inputs: SkipJsonSchema[list[str]] = Field(default_factory=list)
     intent_summary: str = ""
     artifact_type: str = "custom"
     manufacturing_posture: str = "printable"
@@ -268,6 +273,10 @@ class DesignBrief(BaseModel):
     @model_serializer(mode="wrap")
     def preserve_legacy_wire(self, handler):
         result = handler(self)
+        if self.design_state is None:
+            result.pop('design_state', None)
+        if not self.confirmed_inputs:
+            result.pop("confirmed_inputs", None)
         if not self.part_references:
             result.pop('part_references', None)
         if self.acceptance is None:
@@ -325,6 +334,10 @@ class CADPlan(BaseModel):
 
 
 class ModificationPlan(BaseModel):
+    manufacturing_profile: SkipJsonSchema[ManufacturingProfile | None] = None
+    design_state: SkipJsonSchema[DesignState | None] = None
+    design_choices: SkipJsonSchema[DesignChoices | None] = None
+    confirmed_inputs: SkipJsonSchema[list[str]] = Field(default_factory=list)
     description: str
     modification_type: str  # "dimension_change"|"add_feature"|"remove_feature"|"redesign"
     target_params: dict[str, float] = {}
@@ -335,6 +348,14 @@ class ModificationPlan(BaseModel):
     @model_serializer(mode="wrap")
     def preserve_legacy_wire(self, handler):
         result=handler(self)
+        if self.design_state is None:
+            result.pop('design_state', None)
+        if self.design_choices is None or self.design_state is None:
+            result.pop('design_choices', None)
+        if self.manufacturing_profile is None:
+            result.pop("manufacturing_profile", None)
+        if not self.confirmed_inputs:
+            result.pop("confirmed_inputs", None)
         if not self.part_references:
             result.pop('part_references', None)
         if self.acceptance is None:

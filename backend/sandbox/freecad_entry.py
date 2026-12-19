@@ -47,7 +47,7 @@ from freecad_constraint_validation import (
 )
 from freecad_edge_scope import EdgeScopeError, resolve_edge_scope, verify_protected_faces
 from freecad_api import execute_program
-from step_import_normalization import StepNormalizationError, normalize_step_shape, verify_saved_import
+from step_import_normalization import StepNormalizationError, normalize_step_shape, step_length_unit, verify_saved_import
 
 
 INPUT_ROOT = Path("/sandbox/input")
@@ -1424,19 +1424,10 @@ def _validate_subtractive_effect(
 
 
 def _step_length_unit(base: Path) -> str:
-    from OCC.Core.IFSelect import IFSelect_RetDone
-    from OCC.Core.STEPControl import STEPControl_Reader
-    from OCC.Core.TColStd import TColStd_SequenceOfAsciiString
-
-    reader = STEPControl_Reader()
-    if reader.ReadFile(str(base)) != IFSelect_RetDone:
-        raise FreeCADRunnerError('native_import_invalid', 'STEP 文件无法解析')
-    lengths = TColStd_SequenceOfAsciiString()
-    reader.FileUnits(lengths, TColStd_SequenceOfAsciiString(), TColStd_SequenceOfAsciiString())
-    units = {lengths.Value(i).ToCString().strip().lower() for i in range(1, lengths.Length() + 1)}
-    if len(units) != 1 or not units <= {'millimetre', 'centimetre', 'metre', 'micrometre', 'inch', 'foot'}:
-        raise FreeCADRunnerError('native_import_unit_unknown', '无法确定唯一且受支持的 STEP 长度单位，请在原软件确认单位后重新导出')
-    return units.pop()
+    try:
+        return step_length_unit(base)
+    except StepNormalizationError as error:
+        raise FreeCADRunnerError(error.code, str(error), details=error.details) from error
 
 
 def _open_document(task: dict[str, Any], plan: dict[str, Any], *, import_evidence=None, import_units=None) -> Any:

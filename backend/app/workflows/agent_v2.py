@@ -73,6 +73,10 @@ def _expected_geometry_dimensions(requirements: dict[str, Any], acceptance: dict
                 continue
             result['xyz'[index]] = comparison['value']
         return result
+    current = requirements.get('modification_plan') or requirements
+    state = (current.get('design_brief') or {}).get('design_state') or current.get('design_state')
+    if state:
+        return dict(state['drawing_dimensions'])
     for key, value in dict(requirements.get("dimensions") or {}).items():
         try:
             numeric = float(value)
@@ -334,15 +338,23 @@ class McadAgentWorkflowV2:
 
     @staticmethod
     def _design_repair_context(plan: dict[str, Any]) -> str:
+        brief = plan["design_brief"]
+        if state := brief.get("design_state"):
+            return "Active requirements " + json.dumps([
+                {k: v for k, v in row.items() if k not in {"quote", "source_id"}} for row in state["active"]
+            ], ensure_ascii=False)
+        objective = (brief.get("acceptance") or {}).get("objective") or plan["objective"]
+        if brief.get("confirmed_inputs"):
+            objective += "\n用户补充（仅明确修订的部分优先）: " + json.dumps(brief["confirmed_inputs"], ensure_ascii=False)
         dimensions = [
             f"{item['name']}={item['value']} {item.get('unit') or 'mm'}"
-            for item in plan["design_brief"].get("critical_dimensions") or ()
+            for item in brief.get("critical_dimensions") or ()
             if item.get("value") is not None
         ]
         geometry_summary = summarize_geometry_plan(plan)
         verification_targets = build_verification_targets(plan)
         return (
-            f"Design objective: {plan['objective']}. "
+            f"Design objective: {objective}. "
             f"Required dimensions: {', '.join(dimensions) or 'not specified'}."
             + " Preserve every requested feature, count, position and depth. "
             + "Acceptance criteria: " + json.dumps(plan["design_brief"].get("acceptance_criteria", []), ensure_ascii=False)
@@ -421,12 +433,16 @@ class McadAgentWorkflowV2:
                     raise
                 if repair_count >= 2:
                     raise
+                if generated["mode"] == "2d":
+                    failure["mode"] = "2d"
                 failure["error_message"] = (
                     f"{failure['error_message']}\n"
                     f"{self._design_repair_context(plan)}"
                 )
                 if getattr(self, "_engineering_acceptance_v1", False):
                     failure["engineering_acceptance"] = (plan.get("design_brief") or {}).get("acceptance")
+                    if plan["design_brief"].get("design_state"):
+                        failure["active_context"] = self._design_repair_context(plan)
                 repair_index = repair_count + 1
                 repair_step_index = 10_000 + plan_step_index * 10 + repair_index
                 repaired = await self._activity(
@@ -589,6 +605,8 @@ class McadAgentWorkflowV2:
                 repair_index = repair_count + 1
                 if getattr(self, "_engineering_acceptance_v1", False):
                     failure["engineering_acceptance"] = (plan.get("design_brief") or {}).get("acceptance")
+                    if plan["design_brief"].get("design_state"):
+                        failure["active_context"] = self._design_repair_context(plan)
                 repair_step_index = 10_000 + repair_index
                 repaired = await self._activity(
                     "agent_v2.repair_operations",
@@ -883,6 +901,7 @@ class McadAgentWorkflowV2:
                 "execution_attempt_id": geometry.get("attempt_id"),
                 "category": "validation",
                 "error_code": "geometry_validation_failed",
+                **({"mode": "2d"} if modeled.get("mode") == "2d" else {}),
                 "error_message": (
                     "Geometry validation failed. Issues: "
                     + (
@@ -925,6 +944,8 @@ class McadAgentWorkflowV2:
                     expected_dimensions_mm=expected_dimensions,
                 ),
             }
+            if plan["design_brief"].get("design_state"):
+                failure["active_context"] = self._design_repair_context(plan)
             if generated.get('retained_cut_fields'):
                 failure['retained_cut_fields'] = generated['retained_cut_fields']
             repair_step_index = 10_000 + plan_step_index * 10 + repair_index
@@ -1155,6 +1176,7 @@ class McadAgentWorkflowV2:
                         "repair_step_key": repair_step_key,
                         **accounting,
                         "step_index": 40_000 + plan_step_index * 10 + visual_repairs,
+                        "design_context": self._design_repair_context(plan),
                         "issues": judgment.get("issues") or (),
                         "suggestions": judgment.get("suggestions") or (),
                     },
@@ -1408,9 +1430,11 @@ class McadAgentWorkflowV2:
             self._program_visual_repair = workflow.patched('agent-v2-program-visual-repair-v1')
             self._scoped_geometry_targets = workflow.patched('agent-v2-scoped-geometry-targets-v1')
             self._geometry_preview = workflow.patched('agent-v2-unverified-geometry-preview-v1')
+            design_state_v1 = workflow.patched('agent-v2-design-state-v1')
             self._phase = "requirements"
             requirements_input = (
                 {**request, "engineering_acceptance_v1": True,
+                 **({'design_state_v1': True} if design_state_v1 else {}),
                  **({'acceptance_bindings_v2': True} if acceptance_bindings_v2 else {}),
                  **({'all_3d_acceptance_v1': True} if all_3d_acceptance_v1 else {})}
                 if self._engineering_acceptance_v1 else request)

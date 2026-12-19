@@ -70,6 +70,40 @@ class TestDxfPromptSelection:
         from app.agent.prompts import EZDXF_CODEGEN_PROMPT
         assert "{examples}" in EZDXF_CODEGEN_PROMPT
 
+    @pytest.mark.asyncio
+    async def test_dxf_generation_and_repair_keep_user_scope_without_cadquery_examples(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from app.agent.code_gen import CodeGenerator
+        from app.models.schemas import CADPlan
+
+        generator = CodeGenerator()
+        generator._client = AsyncMock()
+        create = generator._client.chat.completions.create
+        create.return_value = SimpleNamespace(choices=[
+            SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content="import ezdxf"))
+        ])
+        example = {"description": "三维盒体", "code": "result = cq.Workplane().box(90, 50, 20)"}
+        objective = "画面宽 8 米的二维平面图，不要家具"
+        revision = "只把入户门移到东侧"
+        drawing = CADPlan(description="平面图", part_type="profile_2d", features=[],
+                          dimensions={"envelope_width_mm": 8000}, constraints=[revision])
+        code = await generator.generate_2d(drawing, [example], [{"role": "user", "content": objective}])
+        await generator.fix_error(code, {"type": "GeometryError", "message": "ARC 3E"}, plan=drawing)
+        solid = CADPlan(description="盒体", part_type="box", features=[], dimensions={"length": 90})
+        await generator.generate(solid, [example], [])
+
+        draw, repair, model = [call.kwargs["messages"] for call in create.await_args_list]
+        system = draw[0]["content"]
+        assert "import ezdxf" in system
+        assert example["code"] not in system
+        assert "明确修订" in system
+        assert objective in draw[1]["content"] and revision in draw[1]["content"]
+        assert repair[0]["content"].startswith(system)
+        assert "ARC 3E" in repair[0]["content"] and revision in repair[0]["content"]
+        assert example["code"] in model[0]["content"]
+
 
 class TestExecutorModeRouting:
     """Verify executor passes mode correctly."""

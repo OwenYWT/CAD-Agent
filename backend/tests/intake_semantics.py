@@ -239,3 +239,50 @@ class IntakeSemanticsOperations:
         source = plan.model_dump_json()
         return FreeCADOperationGenerationResult(operation_plan=plan, source_code=source,
             generator_kind='controlled-fillet-edit', provenance=fixture_provenance(source))
+
+
+def reviewed_bracket_provider(service):
+    """Current protocol fixture with independent numeric targets and a controlled
+    visual response. All CAD probes, DFM, artifact and release work stay real.
+    """
+    from app.validation.durable_visual import DurableVisualValidator, VisualJudgment
+
+    active, inspections = [], []
+    for kind, value, source_id, quote in (
+        ('mounting_plate_gauge', 5, 't1', '厚度5 mm'),
+        ('base_mount_hole_count', 4, 't1', '底部需要四个固定孔'),
+        ('motor_axis_height', 35, 't2', '轴心距底座安装面35 mm'),
+        ('base_pitch_short', 40, 't2', '底座孔距60×40 mm'),
+        ('base_pitch_long', 60, 't2', '底座孔距60×40 mm'),
+    ):
+        unit = 'count' if kind == 'base_mount_hole_count' else 'mm'
+        ref = dict(id=kind, source_id=source_id, quote=quote, condition=quote)
+        active.append(dict(**ref, part_id='bracket', feature_id=kind,
+                           values_mm={kind: value} if unit == 'mm' else {}))
+        inspections.append(dict(**ref, evidence='geometry', measurements=[
+            dict(kind=kind, comparison=dict(op='eq', value=value, unit=unit))]))
+    ref = dict(id='stiffening', source_id='t1', quote='增加加强筋', condition='增加加强筋')
+    active.append(dict(**ref, part_id='bracket', feature_id='rib'))
+    inspections.append(dict(**ref, evidence='visible'))
+    design = dict(description='NEMA 17 电机支架，带加强筋', part_type='assembly',
+                  manufacturing_profile=dict(process='cnc', material='6061', min_end_mill_diameter_mm=6,
+                                             nozzle_diameter_mm=None, layer_height_mm=None, build_volume_mm=[]),
+                  active=active)
+    service.provider = ProviderTurns(
+        [call('lookup_standard_part', dict(designation='NEMA 17'))],
+        [call('ask_design_question', dict(question=service.question))],
+        [call('submit_inspection', dict(obligations=inspections))],
+        [call('submit_design', design)],
+        [call('review_design', dict(decision='agree', explanation='已核对原话、补充尺寸及加工参数',
+                                    coverage={row['id']: [row['id']] for row in active}))])
+    service.planner._client = service.provider
+
+    class ControlledReview(DurableVisualValidator):
+        async def judge(self, *, design_brief, render_paths, **kwargs):
+            assert len(render_paths) == 4 and all(p.is_file() for p in render_paths)
+            evidence = design_brief['verified_geometry']['evidence']
+            assert len(evidence) == 5 and all(row['outcome'] == 'passed' for row in evidence)
+            return VisualJudgment(is_match=True, confidence=.95,
+                coverage={item['id']: 'passed' for item in active}), fixture_provenance('controlled-render-review')
+
+    return ControlledReview()

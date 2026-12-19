@@ -13,7 +13,7 @@ from typing import Iterable
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(__file__).resolve().parents[2]
 TEXT_SUFFIXES = {
     ".py", ".ts", ".tsx", ".js", ".jsx", ".json", ".md", ".yaml", ".yml",
     ".toml", ".ini", ".css", ".html", ".sql", ".sh", ".bat", ".ps1",

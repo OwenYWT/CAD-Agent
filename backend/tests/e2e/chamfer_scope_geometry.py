@@ -1,7 +1,7 @@
 """Independent final-solid oracle; executed inside the real FreeCAD runtime.
 
 The reference selects box perimeter by coordinates, independently of production
-topology classification. Both the saved Body Tip and reimported STEP are checked.
+topology classification. Both the saved final component and reimported STEP are checked.
 """
 import json
 import os
@@ -139,8 +139,9 @@ def adversarial_topologies():
 if __name__ == '__main__':
     if os.environ.get('CAD_SCOPE_VERIFY_ARTIFACTS'):
         doc = App.openDocument('/sandbox/input/model.FCStd')
-        bodies = [o for o in doc.Objects if o.TypeId == 'PartDesign::Body']
-        assert len(bodies) == 1
+        from freecad_scene import component_shapes
+        components = component_shapes(doc)
+        assert len(components) == 1
         reference = Part.makeBox(100,60,10).cut(Part.makeCylinder(4,10,App.Vector(50,30,0)))
         outer = [e for e in reference.Edges if e.Curve.TypeId == 'Part::GeomLine'
                  and len(e.Vertexes) == 2 and sum(
@@ -150,7 +151,7 @@ if __name__ == '__main__':
         assert len(outer) == 12
         reference = reference.makeChamfer(1,outer)
         facts = {}
-        for kind,shape in [('body_tip',bodies[0].Tip.Shape.copy()),
+        for kind,shape in [('native_component', components[0][1].copy()),
                            ('step',Part.read('/sandbox/input/model.step'))]:
             b = shape.BoundBox
             assert all(abs(actual-wanted)<1e-6 for actual,wanted in

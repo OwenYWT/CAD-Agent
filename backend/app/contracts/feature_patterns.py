@@ -80,6 +80,12 @@ def _projection_layout(pattern, row, tolerance):
     return True
 
 
+def _bore_center(pattern, observation):
+    if pattern.get('center_frame') == 'bounds_center':
+        return [v - o for v, o in zip(observation['center'], observation['origin'], strict=True)]
+    return observation['center']
+
+
 def select_bores(pattern, observations, tolerance):
     """Select by location first so a wrong diameter at a requested point stays visible."""
     centers = pattern.get('centers')
@@ -90,7 +96,7 @@ def select_bores(pattern, observations, tolerance):
     if centers or pattern.get('centered') or pitch is not None:
         rows = [r for r in rows if abs(r['axis'][2]-1) <= tolerance
                 and (not pattern.get('centered') or math.dist(r['center'], r['origin']) <= tolerance)
-                and (not centers or any(math.dist(r['center'], point) <= tolerance for point in centers))
+                and (not centers or any(math.dist(_bore_center(pattern, r), point) <= tolerance for point in centers))
                 and (pitch is None or abs(2*math.hypot(*r['center'])-pitch) <= tolerance)]
     else:
         rows = [r for r in rows if (diameter is None or abs(r['diameter']-diameter) <= tolerance)
@@ -144,10 +150,16 @@ def pattern_matches(pattern, observations, tolerance):
         return False
     if pattern.get('through') is not None and any(r['through'] is None for r in rows):
         return None
-    if count is not None and len(rows) != count or not _positions([r['center'] for r in rows], centers, tolerance):
+    if count is not None and len(rows) != count or not _positions([_bore_center(pattern, r) for r in rows], centers, tolerance):
         return False
     if pattern.get('layout') == 'corners' and not _corners([r['center'] for r in rows], rows[0]['origin'], tolerance):
         return False
+    if pattern.get('edge_offset') is not None:
+        if any(len(row.get('edge_distances', ())) != 2 for row in rows):
+            return None
+        if any(abs(row['axis'][2]-1) > tolerance or any(
+                not matches('edge_offset', d) for d in row['edge_distances']) for row in rows):
+            return False
     if pattern.get('equally_spaced') and len(rows) > 1:
         angles = [math.atan2(*reversed(r['center'])) for r in rows]
         if not _spacing(angles, pattern['pitch_diameter']/2, tolerance):

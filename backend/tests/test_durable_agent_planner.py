@@ -484,6 +484,10 @@ async def test_ambiguous_floor_proposal_asks_then_uses_confirmed_profile_without
     plan = await planner.plan_new([{"role":"user","content":objective+"，只需二维 DXF"}],
                                   requirement_sources=sources, **options)
     assert plan.part_type == "profile_2d"
-    tools = planner._client.requests[-1]["tools"]
+    sent = planner._client.requests[-1]
+    system = sent["messages"][0]["content"]
+    assert "ask_design_question" in system and "submit_cad_plan" in system
+    assert "user revisions" in system and "unspecified details" in system
+    tools = sent["tools"]
     assert "ask_design_question" in {t["function"]["name"] for t in tools}
     assert set(tools[0]["function"]["parameters"]["$defs"]) == {"DesignBrief"}

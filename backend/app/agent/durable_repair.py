@@ -210,10 +210,8 @@ class DurableRepairSourceGenerator:
         reset_chat_completion_provenance()
         error = {
             "type": str(failure.get("runtime_error_type") or failure["error_code"]),
-            "message": (
-                f"{failure['error_message']}\n"
-                f"Durable repair strategy: {decision.strategy}"
-            ),
+            # Persist routing identifiers for history, never present them as CAD instructions.
+            "message": failure["error_message"],
             "traceback": "",
             "gate": (
                 "InvalidCode"
@@ -225,6 +223,8 @@ class DurableRepairSourceGenerator:
         }
         if failure.get("repair_context") is not None:
             error["context"] = failure["repair_context"]
+        if failure.get("mode") == "2d":
+            error["mode"] = "2d"
         repaired = await self.code_generator.fix_error(source_code, error)
         if not repaired.strip():
             raise ValueError("repair provider returned empty source")

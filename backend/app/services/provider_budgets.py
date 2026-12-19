@@ -48,27 +48,28 @@ def freeze_policy(*, mode, request_limit, month_request_limit, cost_contract=Non
         cost = deepcopy(cost_contract)
         # Other providers require their own audited pricing/bound adapter. A
         # generic max_tokens field is not proof that reasoning is also bounded.
-        if (not isinstance(cost, dict) or cost['provider'] != 'moonshot'
-                or cost['model'] != 'kimi-k2.7-code' or cost['currency'] != 'CNY'
+        if (not isinstance(cost, dict) or cost['provider'] != 'deepseek'
+                or cost['model'] != 'deepseek-flash' or cost['currency'] != 'CNY'
                 or cost['output_parameter'] != 'max_tokens'
                 or cost['reasoning_included_in_output'] is not True
                 or any(not cost[k] for k in ('price_version', 'bound_version'))
-                or not (cost['price_source'].startswith('https://platform.kimi.com/docs/')
-                        or cost['price_source'] in {'https://platform.kimi.com/', 'https://platform.kimi.com'})
-                or not cost['bound_source'].startswith('https://platform.kimi.com/docs/')):
+                or any(not str(cost[k]).startswith('https://api-docs.deepseek.com/')
+                       for k in ('price_source', 'bound_source'))):
             raise ValueError('unsupported billing contract')
-        for key in ('input_bound', 'output_bound'):
-            if type(cost[key]) is not int or not 0 < cost[key] <= 262144:
-                raise ValueError('invalid token bound')
-        # Use the full documented context and at least the documented default
-        # output allowance. Never silently shrink generation to fit money left.
-        if cost['input_bound'] != 262144 or not 32768 <= cost['output_bound'] <= cost['input_bound']:
+        # Flash 1214: reserve the entire 1M context and at least the default
+        # thinking output. Explicit max_tokens bounds the combined completion.
+        if (type(cost['input_bound']) is not int or cost['input_bound'] != 1048576
+                or type(cost['output_bound']) is not int or not 65536 <= cost['output_bound'] <= 393216):
             raise ValueError('unproven token bound')
         expiry = datetime.fromisoformat(cost['valid_until'].replace('Z', '+00:00'))
         if expiry.tzinfo is None or expiry <= datetime.now(timezone.utc):
             raise ValueError('expired billing contract')
         for key in ('task_limit', 'month_limit', 'input_per_million', 'output_per_million'):
             cost[key] = str(_amount(cost[key]))
+        # Use peak uncached prices as a floor. Cache and off-peak savings are
+        # not guaranteed when a queued job finally reaches the provider.
+        if Decimal(cost['input_per_million']) < 2 or Decimal(cost['output_per_million']) < 8:
+            raise ValueError('underpriced Flash contract')
         if Decimal(cost['task_limit']) > Decimal(cost['month_limit']):
             raise ValueError('task limit exceeds monthly authorization')
         reservation = (cost['input_bound'] * Decimal(cost['input_per_million'])
@@ -94,6 +95,8 @@ def prepare_request(policy, params, *, provider):
             or any(k in params.get('extra_body', {}) for k in
                    ('model', 'max_tokens', 'max_completion_tokens', 'max_output_tokens', 'tools', 'n', 'prompt_cache_options'))):
         raise _error('provider_cost_bound_unavailable', 'Unbounded provider option or separately billed tool')
+    if params.get('reasoning_effort') == 'max' and cost['output_bound'] < 131072:
+        raise _error('provider_cost_bound_unavailable', 'Flash max effort requires a 128K output bound')
     params[cost['output_parameter']] = cost['output_bound']
     return params
 

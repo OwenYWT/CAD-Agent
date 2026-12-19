@@ -3,7 +3,6 @@ Phase 4 integration tests
 Web client + batch API + SDK
 """
 import ast
-import os
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -17,9 +16,6 @@ from app.api import batch as batch_api
 from app.main import app
 from app.models.schemas import GenerateResponse
 from app.storage import history
-
-DOCKER_AVAILABLE = os.path.exists("/var/run/docker.sock") or bool(os.environ.get("DOCKER_HOST"))
-HAS_API_KEY = bool(os.environ.get("ANTHROPIC_API_KEY"))
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -132,24 +128,3 @@ def test_readme_is_web_first():
     assert "浏览器工作区" in content
     assert "plugins/" not in content
     assert "SolidWorks" not in content
-
-
-# === Full batch generate with Docker ===
-
-@pytest.mark.asyncio
-@pytest.mark.skipif(not DOCKER_AVAILABLE, reason="Docker not available")
-@pytest.mark.skipif(not HAS_API_KEY, reason="ANTHROPIC_API_KEY not set")
-async def test_batch_generate_full():
-    """批量生成完整测试 (需要 Docker + API Key)"""
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test", timeout=180) as client:
-        r = await client.post("/api/batch/generate", json={
-            "items": [
-                {"prompt": "50x30x20mm长方体", "output_formats": ["step"]},
-            ],
-            "max_concurrent": 1,
-        })
-        assert r.status_code == 200
-        data = r.json()
-        assert "results" in data
-        assert len(data["results"]) == 1

@@ -161,7 +161,7 @@ def test_dxf_prompt_keeps_durable_generate_path(client, durable_ws):
     submitted = durable_ws.calls["submit"][0][1]
     assert submitted["operation"] == "generate"
     assert submitted["output_formats"] == ["dxf"]
-    assert "二维 DXF" in submitted["objective"]
+    assert submitted["objective"] == "绘制法兰轮廓"
 
 
 @pytest.mark.parametrize(

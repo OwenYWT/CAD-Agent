@@ -4,6 +4,7 @@ Only provider proposals are controlled. No API, workflow, validation, storage,
 review or scene response is replaced. This is not a live AI benchmark.
 """
 import asyncio
+from contextlib import asynccontextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -23,6 +24,21 @@ from app.workers.workflow_worker import build_agent_v2_workflow_worker, build_wo
 from tests.intake_semantics import intake_case, IntakeSemanticsRequirements, IntakeSemanticsOperations
 from tests.rectangular_assembly import assembly_case, AssemblyRequirements, AssemblyOperations
 from tests.e2e.runtime_fixture import wait_for_task
+
+
+@asynccontextmanager
+async def intake_worker(client, planner, operations, name):
+    from tests.constraint_incident import historical_planner_protocol
+    from tests.intake_semantics import reviewed_bracket_provider
+
+    current = name == 'motor_bracket'
+    options = {}
+    if current:
+        options['durable_visual'] = reviewed_bracket_provider(planner)
+    with nullcontext() if current else historical_planner_protocol():
+        async with build_agent_v2_workflow_worker(client, backend=get_execution_backend(),
+                durable_planner=planner, freecad_operations=operations, **options):
+            yield
 
 
 async def verify_manual_basis(page):
@@ -175,8 +191,7 @@ async def main(names=('fdm','diameter','assembly','passage','cube','cube_split',
                     else:
                         objective = '我想打印一个方口空心花器。筒身带有模拟布料垂落的纵向褶皱，底部随褶皱自然分开，仿佛一块布包裹方筒垂坠而下，软硬质感形成有趣反差。'
                         planner.question = '外摆分开时，内腔底部也要开口还是要保留封底？你希望方口有多宽、花器有多高？'
-                async with build_agent_v2_workflow_worker(client, backend=get_execution_backend(),
-                        durable_planner=planner,freecad_operations=operations):
+                async with intake_worker(client, planner, operations, name):
                     await page.get_by_role('button',name='新建设计',exact=True).click()
                     await page.get_by_role('textbox',name='工程需求',exact=True).fill(objective)
                     if direct:
@@ -242,9 +257,12 @@ async def main(names=('fdm','diameter','assembly','passage','cube','cube_split',
                         report = await conn.scalar(text("SELECT evidence FROM agent_validation_evidence WHERE workflow_run_id=:id AND gate='geometry' ORDER BY created_at DESC LIMIT 1"),{'id':UUID(workflow_id)})
                         if name == 'motor_bracket':
                             measured = (await conn.execute(text("SELECT evidence FROM agent_validation_evidence WHERE workflow_run_id=:id AND gate='dfm' ORDER BY created_at"), {'id': UUID(workflow_id)})).scalars().all()
-                            assert [row['metrics']['min_internal_radius_mm'] for row in measured] == [2, 4]
-                            assert [row['outcome'] for row in measured] == ['failed','indeterminate']
-                            assert operations.repairs == 1
+                            # Advisory DFM must report the incompatibility without
+                            # silently changing the submitted design to a larger radius.
+                            assert [row['metrics']['min_internal_radius_mm'] for row in measured] == [2]
+                            assert [row['outcome'] for row in measured] == ['failed']
+                            assert 'cnc_min_fillet' in json.dumps(measured[0])
+                            assert operations.repairs == 0
                     assert saved['objective'] == objective
                     if direct:
                         assert not (saved.get('operation_context') or {}).get('requirement_basis')
@@ -270,18 +288,22 @@ async def main(names=('fdm','diameter','assembly','passage','cube','cube_split',
                                 await expect(isolation).not_to_contain_text('1 mm')
                                 await expect(card.get_by_test_id('engineering-measurement').filter(has_text='groove_depth')).to_contain_text('1.5 mm')
                         elif name in {'motor_bracket','draped_vase'}:
-                            profile = saved['manufacturing_profile']
+                            profile = saved.get('manufacturing_profile') or {}
                             rows = card.get_by_test_id('engineering-measurement')
                             if name == 'motor_bracket':
                                 assert 'min_end_mill_diameter_mm' not in profile
                                 planned = (await api.get('/api/tasks/'+workflow_id+'/snapshot')).raise_for_status().json()
+                                state = planned['agent']['plan']['design_brief']['design_state']
+                                assert [row['text'] for row in state['inputs']] == [objective, answer]
                                 refs = planned['agent']['plan']['design_brief']['part_references']
                                 assert [ref['designation'] for ref in refs] == ['17HS19-2004S1'] and refs[0]['mount_pitch_mm'] == [31, 31]
                                 candidate = planned['change_set']['candidate_revision_id']
                                 profile = (await api.get(path+'/revisions/'+candidate)).raise_for_status().json()['manufacturing_profile']
                                 assert (profile['process'],profile['material'],profile['min_end_mill_diameter_mm']) == ('cnc','6061',6)
-                                await expect(rows.filter(has_text='motor_axis_height').first).to_contain_text('35 mm')
+                                await expect(rows.filter(has_text='轴心距底座安装面').first).to_contain_text('目标：35 mm；实测：35 mm')
                             else:
+                                candidate = (await api.get('/api/tasks/'+workflow_id+'/snapshot')).raise_for_status().json()['change_set']['candidate_revision_id']
+                                profile = (await api.get(path+'/revisions/'+candidate)).raise_for_status().json()['manufacturing_profile']
                                 assert profile['process'] == 'fdm' and profile['nozzle_diameter_mm'] == 0.4
                                 await expect(rows.filter(has_text='sealed_cavity').first).to_contain_text('目标：满足；实测：满足')
                         elif name == 'passage':
@@ -341,7 +363,8 @@ async def main(names=('fdm','diameter','assembly','passage','cube','cube_split',
                             if name == 'assembly':
                                 await expect(card.get_by_test_id('engineering-measurement').filter(has_text='mounting_holes_isolated')).to_contain_text('满足')
                         release = await verify_manufacturing_release(page,api,path,document,name,out) if name in {'motor_bracket','draped_vase'} else {}
-                    assert operations.calls == (2 if direct else 1) and len(planner.provider.requests) == 1
+                    assert operations.calls == (2 if direct else 1)
+                    assert len(planner.provider.requests) == (5 if name == 'motor_bracket' else 1)
                     cases.append({'case':name,'workflow_id':workflow_id,'review_commit_reload':True, **release})
                     await page.screenshot(path=str(out/(name+'-reloaded.png')))
             assert not errors,errors

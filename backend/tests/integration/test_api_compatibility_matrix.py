@@ -31,7 +31,6 @@ from app.repositories.revisions import create_initial_branch
 from app.services.durable_submission import ensure_workspace_identity
 from app.storage import postgres_history
 from app.temporal_client import get_temporal_client, reset_temporal_client
-from app.validation.durable_visual import DurableVisualReport, VisualJudgment
 from app.workers.workflow_worker import (
     build_agent_v2_workflow_worker,
     build_workflow_worker,
@@ -54,31 +53,6 @@ pytestmark = [
     ),
     pytest.mark.slow,
 ]
-
-
-class _PassingVisualProvider:
-    """Keep this API gate focused on the real planner/codegen provider."""
-
-    async def report(self, *, renders, runtime_provenance, **_kwargs):
-        return DurableVisualReport(
-            schema_version="durable-visual-report.v1",
-            outcome="passed",
-            renders=renders,
-            judgment=VisualJudgment(is_match=True, confidence=0.99),
-            runtime_provenance=runtime_provenance,
-            provider_provenance={
-                "provider": "controlled-api-matrix",
-                "model": "controlled-api-matrix",
-                "provider_response_id": "api-matrix-visual",
-                "request_hash": "a" * 64,
-                "response_hash": "b" * 64,
-                "finish_reason": "stop",
-                "usage": {},
-            },
-        )
-
-    async def repair(self, **_kwargs):
-        raise AssertionError("passing visual result must not invoke repair")
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -652,6 +626,19 @@ async def test_conversational_ws_submits_once_then_replays_after_disconnect():
 )
 @pytest.mark.asyncio(loop_scope="module")
 async def test_real_generate_runs_llm_inside_temporal_before_podman():
+    await _real_generate_with_review(batch=False)
+
+
+@pytest.mark.skipif(
+    not RUN_LLM,
+    reason="set CAD_AGENT_TEST_LLM=1 for the real planner/codegen provider",
+)
+@pytest.mark.asyncio(loop_scope="module")
+async def test_real_generate_runs_llm_batch_generate_full():
+    await _real_generate_with_review(batch=True)
+
+
+async def _real_generate_with_review(*, batch: bool):
     owner, project_id, initial = await _seed_project()
     temporal = await get_temporal_client()
     transport = httpx.ASGITransport(app=create_app())
@@ -670,20 +657,19 @@ async def test_real_generate_runs_llm_inside_temporal_before_podman():
     }
 
     async with (
-        build_agent_v2_workflow_worker(
-            temporal,
-            durable_visual=_PassingVisualProvider(),
-        ),
+        build_agent_v2_workflow_worker(temporal),
         httpx.AsyncClient(
             transport=transport,
             base_url="http://test",
             timeout=180,
         ) as client,
     ):
+        if batch:
+            request.update(prompt="50x30x20mm长方体", output_formats=["step"])
         generated = await client.post(
-            "/api/generate",
+            "/api/batch/generate" if batch else "/api/generate",
             headers=headers,
-            json=request,
+            json={"items": [request], "max_concurrent": 1} if batch else request,
         )
         failure_evidence = None
         if generated.status_code != 200:
@@ -717,10 +703,13 @@ async def test_real_generate_runs_llm_inside_temporal_before_podman():
             failure_evidence,
         )
         body = generated.json()
-        assert body["success"] is True
+        if batch:
+            assert len(body["results"]) == 1
+            body = body["results"][0]
+        assert body["success"] is True, body.get("error")
         assert body["code"]
         assert body["design_brief"]
-        assert set(body["files"]) == {"step", "stl"}
+        assert set(body["files"]) == set(request["output_formats"])
 
         events = await client.get(
             f"/api/tasks/{body['workflow_run_id']}/events",
@@ -759,6 +748,7 @@ async def test_real_generate_runs_llm_inside_temporal_before_podman():
 
 @pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.parametrize('endpoint', ['/api/generate', '/api/generate/async', '/api/batch/generate'])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_public_generation_routes_preserve_cross_field_basis_and_profile(endpoint):
     """Controlled proposals, real HTTP parsing, storage, Temporal and FreeCAD."""
     from app.domain.requirement_basis import RequirementBasisV1
@@ -819,6 +809,7 @@ async def test_public_generation_routes_preserve_cross_field_basis_and_profile(e
 
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('profile_mode', ['explicit', 'inherit', 'change'])
+@pytest.mark.usefixtures("pre_design_state_history")
 async def test_public_modify_preserves_versioned_profile_through_commit_and_reload(profile_mode):
     """Controlled planner replies; real native edits, independent gates and storage."""
     from app.agent.durable_plan import GateMode, ValidationGatePolicy
@@ -974,4 +965,4 @@ async def test_native_worker_reports_the_installed_freecad_runtime():
         first, second = await asyncio.gather(inspect_worker_runtime(), inspect_worker_runtime())
     assert first == second
     assert first["image_digest"] == get_execution_backend().runtime_snapshot().image_digest
-    assert first["versions"]["freecad"] == "1.1.4"
+    assert first["versions"]["freecad"] == "26.3.0"

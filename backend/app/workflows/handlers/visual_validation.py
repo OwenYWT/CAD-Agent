@@ -428,6 +428,7 @@ async def agent_repair_visual(payload: dict[str, Any], *, durable_visual: Durabl
     try:
         repaired, provenance = await durable_visual.repair(
             source_code=str(source["source_code"]),
+            design_context=payload.get("design_context", ""),
             issues=tuple(str(item) for item in payload.get("issues") or ()),
             suggestions=tuple(
                 str(item) for item in payload.get("suggestions") or ()

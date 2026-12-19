@@ -30,16 +30,16 @@
     }
   },
   "freecad": {
-    "version": "1.1.4",
+    "version": "26.3.0",
     "distribution": "official-appimage",
     "asset_by_platform": {
       "linux/amd64": {
-        "filename": "FreeCAD_1.1.4-Linux-x86_64-py311.AppImage",
-        "sha256": "f6dc6ba676e5ac96a565ebc8d657232f94c6158e85b4352141bd1a46f6b43434"
+        "filename": "FreeCAD_26.3-Linux-x86_64.AppImage",
+        "sha256": "e2028091b1e4168ce75f62f49e9a6694932f7865911a712efed1368ee96c39b2"
       },
       "linux/arm64": {
-        "filename": "FreeCAD_1.1.4-Linux-aarch64-py311.AppImage",
-        "sha256": "675d1a4295b2183e0e1d816a4b5557dcb63aeced4e60aaa28d6c3686f4c71dc9"
+        "filename": "FreeCAD_26.3-Linux-aarch64.AppImage",
+        "sha256": "6615a77b55c613bb5b9faeff87c37ef74cd6c67458b3c2af619fa1ebdfe8c181"
       }
     },
     "command": "/opt/freecad/bin/FreeCADCmd",
