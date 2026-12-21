@@ -152,6 +152,41 @@ unsampled region. This is minimum Euclidean clearance, not normal wall thickness
     }
 
 
+def _outer_chamfer_reference(shape, setback, tolerance):
+    """Construct the required cut on the baseline, independently of the submitted part."""
+    solids = shape.Solids()
+    if len(solids) != 1:
+        raise MeasurementSelectionError('outer chamfer requires a single baseline solid')
+    solid = solids[0]
+    inventory = []
+    _cylindrical_voids(solid, tolerance, boundary_faces=inventory)
+    vertices = [v.Center() for v in solid.Vertices()]
+    for face, info in zip(solid.Faces(), inventory):
+        if face.geomType() == 'CYLINDER' and info['classification'] == 'inward_round':
+            continue
+        if face.geomType() != 'PLANE' or any(
+                (p - face.Center()).dot(face.normalAt()) > tolerance for p in vertices):
+            raise MeasurementSelectionError('outer chamfer needs supporting planes and cylindrical bores')
+    edges, indices = [], []
+    for i, edge in enumerate(solid.Edges()):
+        adjacent = edge.ancestors(solid, 'Face').Faces()
+        if len(adjacent) == 2 and all(face.geomType() == 'PLANE' for face in adjacent):
+            if edge.geomType() != 'LINE' or any(
+                    not any(e.isSame(edge) for e in f.outerWire().Edges()) for f in adjacent):
+                raise MeasurementSelectionError('ambiguous outer edge')
+            edges.append(edge)
+            indices.append(i)
+    if not edges:
+        raise MeasurementSelectionError('no eligible outer edges')
+    try:
+        expected = solid.chamfer(setback, None, edges)
+    except Exception as exc:
+        raise MeasurementSelectionError('unable to construct the required outer chamfer') from exc
+    if not expected.isValid() or len(expected.Solids()) != 1 or not 0 < expected.Volume() < solid.Volume():
+        raise MeasurementSelectionError('invalid reference chamfer')
+    return expected, indices
+
+
 def _planar_gap(shape, scope, tolerance):
     """Bind an unambiguous planar opening to real faces, independently of nominal.
 
@@ -162,6 +197,8 @@ def _planar_gap(shape, scope, tolerance):
     if shape.isNull() or not shape.isValid() or not shape.Solids():
         raise MeasurementKernelError('planar gap requires valid material BRep', stage='input')
     axis = _unit(scope['axis']) if scope.get('axis') else None
+    datum = scope.get('gap_datum_mm')
+    station = cq.Vertex.makeVertex(*datum) if datum is not None else None
     region = None
     if scope.get('region_min_mm') is not None:
         lo, hi = scope['region_min_mm'], scope['region_max_mm']
@@ -194,6 +231,7 @@ def _planar_gap(shape, scope, tolerance):
                 empty_intersections += 1
                 continue
             volume, error, area = 0.0, 0.0, 0.0
+            contains_station = station is None
             for patch in patches:
                 try:
                     prism = cq.Solid.extrudeLinear(patch.outerWire(), patch.innerWires(), normal * distance)
@@ -202,12 +240,15 @@ def _planar_gap(shape, scope, tolerance):
                         native_error=f'{type(exc).__name__}: {exc}') from exc
                 if not prism.isValid() or len(prism.Solids()) != 1:
                     raise MeasurementKernelError('planar gap normal prism is invalid', stage='normal_prism')
+                if station is not None and prism.isInside(cq.Vector(*datum), tolerance):
+                    contains_station |= all(face.distance(station) > tolerance for face in prism.Faces())
                 material = _measurement_common(prism, shape, 'intervening_material')
                 volume += sum(abs(solid.Volume()) for solid in material.Solids()) if material is not None else 0.
                 error += prism.Area()*tolerance
                 area += patch.Area()
-            if volume <= error:
+            if contains_station and volume <= error:
                 pairs.append({'face_indices': [i, j], 'distance_mm': distance,
+                    **({'gap_datum_mm':datum} if datum is not None else {}),
                     'axis': normal.toTuple(), 'overlap_area_mm2': area,
                     'intervening_material_mm3': volume, 'boolean_volume_tolerance_mm3': error})
     if len(pairs) != 1:
@@ -756,9 +797,52 @@ def _through_passage(shape, passage, tolerance, exterior):
         'scope': 'complete local material passage and exterior-connected end sections'}
 
 
+def _protected_members(shape, region, stage, *, outside):
+    # Booleans on a compound can lose members when two of them intersect.
+    for solid in shape.Solids():
+        part = _measurement_boolean(solid, region, stage, difference=outside) if region is not None else solid
+        if part is not None:
+            yield from part.Solids()
+
+
+def _difference_volume(parts, tools, stage):
+    total = 0.
+    for part in parts:
+        bounds = part.BoundingBox()
+        for tool in tools:
+            if part is None or not part.Solids():
+                break
+            if not bounds.wrapped.IsOut(tool.BoundingBox().wrapped):
+                part = _measurement_boolean(part, tool, stage, difference=True)
+        if part is not None:
+            total += sum(abs(s.Volume()) for s in part.Solids())
+    return total
+
+
+def _select_component(source_shape, component_region, tolerance):
+    import cadquery as cq
+    lo, hi = component_region['min_mm'], component_region['max_mm']
+    if any(b-a <= tolerance for a, b in zip(lo, hi)):
+        raise MeasurementSelectionError('component region has no volume')
+    region = cq.Solid.makeBox(*(b-a for a, b in zip(lo, hi)), cq.Vector(*lo))
+    matches = []
+    for index, solid in enumerate(source_shape.Solids()):
+        overlap = _measurement_common(solid, region, 'component_selection')
+        if overlap is not None and any(s.Volume() > 0 for s in overlap.Solids()):
+            matches.append((index, solid))
+    if len(matches) != 1:
+        raise MeasurementSelectionError('component region must identify exactly one whole solid',
+            details={'reason':'ambiguous_pair' if matches else 'selected_object_missing',
+                     'stage':'component_selection','candidate_count':len(matches)})
+    index, shape = matches[0]  # Retain the entire solid, including out-of-region material.
+    return shape, {'solid_index':index, 'region':component_region,
+        'method':'unique_positive_volume_overlap', 'clipped':False,
+        'actual_bounds_mm':list(_geometric_bounds(shape)), 'selection_uses_nominal':False}
+
+
 def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.v1',
                    comparison_policy_id=None, binding_context=None, acceptance_digest=None, artifact_sha256=None,
-                   bound_shapes=None):
+                   bound_shapes=None, baseline_shape=None):
     import cadquery as cq
     from OCP.Precision import Precision
 
@@ -801,23 +885,7 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
             if component_region:
                 if acceptance_version != 'engineering-acceptance.v2' or frame != 'world' or scope.get('object_ref'):
                     raise MeasurementSelectionError('component region lacks explicit world authority')
-                lo, hi = component_region['min_mm'], component_region['max_mm']
-                if any(b-a <= tolerance for a, b in zip(lo, hi)):
-                    raise MeasurementSelectionError('component region has no volume')
-                region = cq.Solid.makeBox(*(b-a for a, b in zip(lo, hi)), cq.Vector(*lo))
-                matches = []
-                for index, solid in enumerate(source_shape.Solids()):
-                    overlap = _measurement_common(solid, region, 'component_selection')
-                    if overlap is not None and any(s.Volume() > 0 for s in overlap.Solids()):
-                        matches.append((index, solid))
-                if len(matches) != 1:
-                    raise MeasurementSelectionError('component region must identify exactly one whole solid',
-                        details={'reason':'ambiguous_pair' if matches else 'selected_object_missing',
-                                 'stage':'component_selection','candidate_count':len(matches)})
-                index, shape = matches[0]  # Retain the entire solid, including out-of-region material.
-                row['details']['component_selection'] = {'solid_index':index, 'region':component_region,
-                    'method':'unique_positive_volume_overlap', 'clipped':False,
-                    'actual_bounds_mm':list(_geometric_bounds(shape)), 'selection_uses_nominal':False}
+                shape, row['details']['component_selection'] = _select_component(source_shape, component_region, tolerance)
             if frame=='selected_object':
                 reference=scope.get('object_ref') or {}
                 selected=(bound_shapes or {}).get(reference.get('feature_id'))
@@ -880,7 +948,10 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                 if isinstance(certificate, Exception):
                     raise certificate
                 row['method'] = 'complete_rectangular_assembly_material_and_void_inventory'
-                row['measured'] = certificate['values'][scope['assembly_measurement']]
+                measurement = scope['assembly_measurement']
+                if measurement not in certificate['values']:
+                    raise MeasurementSelectionError(f'no measured assembly feature for {measurement}')
+                row['measured'] = certificate['values'][measurement]
                 row['details']['rectangular_assembly'] = certificate
             elif kind in {'square_mouth', 'square_mouth_width', 'sealed_cavity'}:
                 rim, lengths, bounds = _square_rim(shape, tolerance)
@@ -977,6 +1048,58 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                 row['details']['region_mm']=[lo,hi]
                 row['details']['probe_components']=membership
                 row['measured']=[int(len(set(membership))==1)]
+            elif kind == 'interference_volume':
+                if scope.get('component_pair'):
+                    (left, a), (right, b) = [_select_component(source_shape, region, tolerance)
+                                             for region in scope['component_pair']]
+                    if a['solid_index'] == b['solid_index']:
+                        raise MeasurementSelectionError('both selectors resolved to the same solid')
+                    row['details']['component_pair'] = [a, b]
+                    row['method'] = 'occt_component_intersection'
+                else:
+                    lo, hi = scope['region_min_mm'], scope['region_max_mm']
+                    left = shape
+                    right = cq.Solid.makeBox(*(b-a for a,b in zip(lo, hi)), cq.Vector(*lo))
+                    row['method'] = 'occt_frozen_volume_intersection'
+                collision = _measurement_common(left.copy(), right.copy(), 'mating_volume')
+                overlap = sum(abs(s.Volume()) for s in collision.Solids()) if collision is not None else 0.
+                row['measured'] = [overlap]
+                row['details']['intersection_mm3'] = overlap
+                row['details']['numerical_tolerance_mm3'] = 0.
+            elif kind == 'unchanged_material':
+                if baseline_shape is None or not baseline_shape.isValid() or not baseline_shape.Solids():
+                    raise MeasurementSelectionError('no verified base STEP for material comparison')
+                edit = scope.get('allowed_change')
+                setback = scope.get('outer_chamfer_mm')
+                restore = scope.get('restore_revision_id')
+                before, after = baseline_shape.copy(), shape.copy()
+                if restore and binding_context['baseline_step']['revision_id'] != restore:
+                    raise MeasurementSelectionError('restore target differs from the frozen prior revision')
+                if setback is not None:
+                    before, edges = _outer_chamfer_reference(before, setback, tolerance)
+                region = None
+                if edit and 'radius_mm' in edit:
+                    start, end = cq.Vector(*edit['start_mm']), cq.Vector(*edit['end_mm'])
+                    region = cq.Solid.makeCylinder(edit['radius_mm'], (end-start).Length, start, end-start)
+                elif not restore and (edit or setback is None):
+                    lo, hi = (edit['min_mm'], edit['max_mm']) if edit else (scope['region_min_mm'], scope['region_max_mm'])
+                    region = cq.Solid.makeBox(*(b-a for a,b in zip(lo, hi)), cq.Vector(*lo))
+                base = list(_protected_members(before, region, 'protected_base', outside=bool(edit)))
+                result = list(_protected_members(after, region if setback is None else None,
+                                                 'protected_candidate', outside=bool(edit)))
+                if not base and (not edit or setback is not None):
+                    raise MeasurementSelectionError('protected region contains no base material')
+                removed = _difference_volume(base, result, 'removed_material')
+                added = _difference_volume(result, base, 'added_material')
+                row['method'] = ('occt_restored_material_symmetric_difference' if restore else
+                                 'occt_outer_chamfer_symmetric_difference' if setback is not None else
+                                 'occt_outside_edit_symmetric_difference' if edit else 'occt_regional_symmetric_difference')
+                row['measured'] = [removed + added]
+                row['details']['material_difference'] = {
+                    'baseline': binding_context['baseline_step'], 'base_mm3': sum(abs(s.Volume()) for s in base),
+                    **({'outer_chamfer_mm': setback, 'baseline_edges': edges} if setback is not None else {}),
+                    'removed_mm3': removed, 'added_mm3': added}
+                row['details']['numerical_tolerance_mm3'] = 0.
             elif kind == 'volume':
                 row['method'] = 'brep_material_volume'
                 row['measured'] = [sum(s.Volume() for s in shape.Solids())]
@@ -1239,7 +1362,7 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                     except ImportError:
                         from app.contracts.acceptance_comparison import compare_feature_measurement
                     compared = compare_feature_measurement(check, row['measured'],
-                        row['details']['numerical_tolerance_mm3' if kind == 'volume' else 'numerical_tolerance_mm'],
+                        row['details']['numerical_tolerance_mm3' if check['comparison']['unit'] == 'mm3' else 'numerical_tolerance_mm'],
                         feature_count=row['details'].get('feature_count'),
                         policy_id=comparison_policy_id)
                     row['outcome'] = compared.pop('outcome')

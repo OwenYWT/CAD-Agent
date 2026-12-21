@@ -1,5 +1,6 @@
 """Real native perturbations include downstream editable feature parameters."""
 import json
+import math
 import sys
 sys.path.insert(0, '/opt/cad-agent')
 import FreeCAD as App
@@ -8,7 +9,41 @@ import Sketcher
 import freecad_entry as runner
 from freecad_failure_snapshot import sketch_snapshot, geometry_snapshot
 from freecad_constraint_relationships import native_args
-from freecad_constraint_validation import verify_document, downstream_parameters
+from freecad_constraint_validation import (
+    ConstraintVerificationError, validate_sketch, verify_document, downstream_parameters,
+)
+
+# The abscissa of a circular endpoint follows the radius and the driven ordinate.
+document = App.newDocument('ArcProof')
+try:
+    sketch = document.addObject('Sketcher::SketchObject', 'Arc')
+    circle = Part.Circle(App.Vector(), App.Vector(0, 0, 1), 5)
+    sketch.addGeometry(Part.ArcOfCircle(circle, 0, math.pi), False)
+    sketch.addConstraint(Sketcher.Constraint('Coincident', 0, 3, -1, 1))
+    sketch.addConstraint(Sketcher.Constraint('Radius', 0, 5.0))
+    sketch.addConstraint(Sketcher.Constraint('DistanceY', 0, 1, 0.0))
+    sketch.addConstraint(Sketcher.Constraint('DistanceY', 0, 2, 0.0))
+    document.recompute()
+    proof = {'target': {'terms': {'0:sx': '1', '0:cx': '-1'}, 'value': '5'},
+             'supports': [{'arc': [0, 'start', 0], 'coefficient': '1'}]}
+    specification = {'construction_geometry': geometry_snapshot(sketch), 'derivations': [proof],
+        'constraints': [{'logical_id': row['logical_id'], 'native_index': row['index'],
+                         'args': {**native_args(row), 'driving': True}}
+                        for row in sketch_snapshot(sketch, None)['constraints']]}
+    validate_sketch(sketch, specification, nominal=True)
+    sketch.setDatum(2, App.Units.Quantity('3 mm'))
+    document.recompute()
+    validate_sketch(sketch, specification, nominal=False)
+    assert abs(sketch.Geometry[0].StartPoint.x - 4) < 1e-7
+    specification['construction_geometry'][0]['start'][0] *= -1
+    try:
+        validate_sketch(sketch, specification, nominal=False)
+    except ConstraintVerificationError as exc:
+        assert 'arc endpoint' in str(exc)
+    else:
+        raise AssertionError('reversed arc branch was accepted')
+finally:
+    App.closeDocument(document.Name)
 
 document = App.newDocument('ParameterProof')
 try:

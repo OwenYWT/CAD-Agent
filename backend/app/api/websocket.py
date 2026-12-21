@@ -9,7 +9,7 @@ from sqlalchemy import text as sql_text
 from app.agent import run_store
 from app.api.auth import verify_ws_token, get_ws_user_id, rate_limiter, websocket_auth_token
 from app.api.error_messages import public_generation_error
-from app.models.schemas import DurableRequestIdentity
+from app.models.schemas import DurableRequestIdentity, validate_output_formats
 from app.domain.requirement_basis import RequirementBasisV1
 from app.config import settings
 from app.db import tenant_transaction
@@ -175,6 +175,13 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
         structured_modification = None
         revision_restore = None
         restore_context = None
+        requested_formats = None
+        if msg_type in {"user_message", "modify_part"} and "output_formats" in data:
+            requested_formats = data["output_formats"]
+            if not isinstance(requested_formats, list) or not requested_formats or not all(
+                    isinstance(f, str) for f in requested_formats):
+                raise ValueError("output_formats must be a nonempty list of formats")
+            validate_output_formats(requested_formats)
         if msg_type == "user_message":
             text = str(data.get("text") or "")
             capability = data.get("capability", "auto")
@@ -326,6 +333,7 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                 generation_backend=(
                     "cadquery"
                     if data.get("capability", "auto") == "dxf"
+                    or (requested_formats and set(requested_formats) <= {"dxf", "svg"})
                     else "auto"
                 ),
             )
@@ -438,7 +446,8 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
             idempotency_key=str(durable_identity["idempotency_key"]),
             operation=operation,
             objective=objective,
-            output_formats=output_formats,
+            output_formats=requested_formats or output_formats,
+            output_formats_explicit=requested_formats is not None,
             code=code,
             manufacturing_profile=profile,
             modeling_backend=(

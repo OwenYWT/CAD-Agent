@@ -143,7 +143,27 @@ def test_first_prompt_creates_workspace_then_submits(client, durable_ws):
     submitted = durable_ws.calls["submit"][0][1]
     assert submitted["operation"] == "generate"
     assert submitted["objective"] == "创建一个安装支架"
+    assert submitted["output_formats_explicit"] is False
     assert submitted["idempotency_key"] == "first-prompt-1"
+
+
+@pytest.mark.parametrize("formats", [["step", "stl"], ["stl", "step"], ["step"], ["dxf"]])
+def test_websocket_keeps_explicit_output_formats(client, durable_ws, formats):
+    with client.websocket_connect("/ws/session-formats") as socket:
+        socket.send_json({"type": "user_message", "panel_id": "panel-formats", "text": "制作一块板",
+                          "output_formats": formats, **_identity()})
+        assert socket.receive_json()["type"] == "task_submitted"
+    submitted = durable_ws.calls["submit"][0][1]
+    assert submitted["output_formats"] == formats and submitted["output_formats_explicit"]
+
+
+@pytest.mark.parametrize("formats", [[], None, "step", ["unknown"], [42]])
+def test_websocket_invalid_explicit_formats_cannot_fall_back_to_defaults(client, durable_ws, formats):
+    with client.websocket_connect("/ws/session-invalid-formats") as socket:
+        socket.send_json({"type": "user_message", "panel_id": "panel-formats", "text": "制作一块板",
+                          "output_formats": formats, **_identity()})
+        assert socket.receive_json()["data"]["error"]["type"] == "ValidationError"
+    assert not durable_ws.calls["submit"]
 
 
 def test_dxf_prompt_keeps_durable_generate_path(client, durable_ws):
@@ -171,6 +191,7 @@ def test_dxf_prompt_keeps_durable_generate_path(client, durable_ws):
             "type": "modify_part",
             "part_name": "支架",
             "instruction": "宽度增加 2 mm",
+            "output_formats": ["stl", "step"],
             "code": "result = box(10, 10, 10)",
             "base_revision_id": str(uuid4()),
         }, "modify"),
@@ -201,6 +222,9 @@ def test_existing_project_writes_submit_durable(
 
     assert message["type"] == "task_submitted"
     assert durable_ws.calls["submit"][0][1]["operation"] == operation
+    if operation == "modify":
+        submitted = durable_ws.calls["submit"][0][1]
+        assert submitted["output_formats_explicit"] and submitted["output_formats"] == ["stl", "step"]
 
 
 def test_freecad_part_edit_uses_verified_revision_artifact_without_browser_code(

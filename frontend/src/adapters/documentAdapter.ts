@@ -1,4 +1,11 @@
-import type { CloudDocument, DocumentEvent, DocumentDelta, FeatureAnnotationDelta } from "../types/document.ts";
+import type { CloudDocument, DocumentEvent, DocumentDelta, FeatureAnnotationDelta, SelectionContext } from "../types/document.ts";
+
+export function upstreamParameters(document?: CloudDocument | null, selection?: SelectionContext | null) {
+  if (!document?.parameter_state_sha256 || !selection || selection.topology_selector ||
+      document.head_revision_id !== selection.revision_id || document.state_version !== selection.state_version) return [];
+  const upstream = new Set(document.features.filter(f => selection.feature_ids.includes(f.id)).flatMap(f => f.dependencies));
+  return document.features.filter(f => upstream.has(f.id)).flatMap(f => f.parameters.filter(p => p.editable));
+}
 
 export function applyDocumentEvent(current: CloudDocument, event: DocumentEvent): CloudDocument {
   if (event.sequence <= current.event_sequence) return current;

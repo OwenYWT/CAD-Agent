@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import sys
 import traceback
@@ -54,51 +55,10 @@ INPUT_ROOT = Path("/sandbox/input")
 OUTPUT_ROOT = Path("/sandbox/output")
 LEDGER_NAME = "CADAgentLedger"
 NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,79}$")
-ACTION_KEYS: dict[str, tuple[set[str], set[str]]] = {
-    "document.inspect": (set(), set()),
-    "api.execute": ({"source", "environment", "modules"}, {"source"}),
-    "sketch.create": (
-        {"name", "body", "plane", "offset_mm", "reversed", "frame"},
-        {"name"},
-    ),
-    "sketch.add_geometry": ({"sketch", "geometry"}, {"sketch", "geometry"}),
-    "sketch.add_profile": ({"sketch", "geometry"}, {"sketch", "geometry"}),
-    "sketch.add_constraint": (
-        {"sketch", "kind", "first", "second", "value_mm", "driving", "logical_id", "center_of"},
-        {"sketch", "kind", "first"},
-    ),
-    "sketch.set_constraint": ({"sketch","constraint_index","expected_type","value_mm","value_deg"}, {"sketch","constraint_index","expected_type"}),
-    "sketch.patch_relations": ({'sketch','expected_constraints_sha256','changes'}, {'sketch','expected_constraints_sha256','changes'}),
-    "feature.pad": ({"name", "profile", "length_mm", "reversed"}, {"name", "profile", "length_mm"}),
-    "feature.loft": ({"name", "profiles", "subtractive", "ruled"}, {"name", "profiles"}),
-    "feature.sweep": ({"name", "profile", "path", "subtractive"}, {"name", "profile", "path"}),
-    "feature.revolve": ({"name", "profile", "axis", "angle_deg", "reversed", "subtractive"}, {"name", "profile", "axis", "angle_deg"}),
-    "feature.polar_pattern": ({"name", "originals", "axis", "occurrences", "angle_deg", "reversed"}, {"name", "originals", "axis", "occurrences", "angle_deg"}),
-    "feature.linear_pattern": ({"name", "originals", "axis", "occurrences", "length_mm", "reversed"}, {"name", "originals", "axis", "occurrences", "length_mm"}),
-    "feature.pocket": (
-        {"name", "profile", "length_mm", "through_all", "reversed"},
-        {"name", "profile"},
-    ),
-    "feature.hole": (
-        {"name", "profile", "diameter_mm", "depth_mm", "through_all", "reversed", "cut"},
-        {"name", "profile", "diameter_mm"},
-    ),
-    "feature.fillet": (
-        {"name", "target", "radius_mm", "use_all_edges", "selector"},
-        {"name", "target", "radius_mm"},
-    ),
-    "feature.chamfer": (
-        {"name", "target", "size_mm", "use_all_edges", "selector", "edge_scope"},
-        {"name", "target", "size_mm"},
-    ),
-    "property.set": (
-        {"object", "property", "value", "expected_property_type", "unit"},
-        {"object", "property", "value"},
-    ),
-    "document.export": ({"formats", "basename", "objects"}, {"formats"}),
-    "assembly.instance": ({"object", "source", "translation_mm", "rotation_axis", "rotation_deg"}, {"object", "source", "translation_mm"}),
-    "assembly.place": ({"object", "translation_mm", "rotation_axis", "rotation_deg"}, {"object", "translation_mm"}),
-}
+# The host packages the same argument schemas advertised to the planner.
+_ACTIONS = json.loads(Path("/opt/cad-agent/freecad-capabilities.json").read_text())["actions"]
+ACTION_KEYS = {action: (set(schema["properties"]), set(schema.get("required", ())))
+               for action, schema in _ACTIONS.items()}
 
 
 class FreeCADRunnerError(RuntimeError):
@@ -407,6 +367,8 @@ def _sketch_add_profile(document: Any, args: dict[str, Any]) -> dict[str, Any]:
     Each degree of freedom is constrained exactly once, including signed origins.
     """
     geometry = args["geometry"]
+    if args.get('center_of') and geometry.get('kind') != 'circle':
+        raise FreeCADRunnerError('sketch_relation_unsupported', 'center_of requires a circular profile')
     if geometry.get("kind") in {"arc", "regular_polygon"}:
         return _sketch_add_curve_profile(document, args)
     if geometry.get("kind") not in {"circle", "rectangle"}:
@@ -414,14 +376,14 @@ def _sketch_add_profile(document: Any, args: dict[str, Any]) -> dict[str, Any]:
     result = _sketch_add_geometry(document, args)
     indexes = result["geometry_indexes"]
     sketch = args["sketch"]
-    def constrain(kind, index, value=None, point=None, second=None):
+    def constrain(kind, index, value=None, point=None, second=None, center_of=None):
         return _sketch_add_constraint(document, {"sketch": sketch, "kind": kind,
             "first": {"geometry_index": index, "point_position": point},
-            "value_mm": value, "second": second})
+            "value_mm": value, "second": second, "center_of": center_of})
     if geometry["kind"] == "circle":
         index = indexes[0]
         for kind, axis in (("distance_x", "x"), ("distance_y", "y")):
-            constrain(kind, index, geometry["center"][axis], 3)
+            constrain(kind, index, geometry["center"][axis], 3, center_of=args.get("center_of"))
         constrain("radius", index, geometry["radius_mm"])
     else:
         for position, index in enumerate(indexes):
@@ -1224,7 +1186,10 @@ def _assembly_instance(document, args):
 def _assembly_place(document, args):
     link = _object(document, args['object'], 'instance')
     if link.TypeId != 'App::Link' or getattr(link, 'ElementCount', 0):
-        raise FreeCADRunnerError('invalid_instance_target', 'placement target must be one explicit instance')
+        raise FreeCADRunnerError('invalid_instance_target',
+            f'assembly.place requires one App::Link, got {link.Name} ({link.TypeId}). '
+            'Use assembly.instance for a new placement and export the intended instance.',
+            details={'object': link.Name, 'type_id': link.TypeId})
     link.Placement = _instance_placement(args)
     return {'object': link.Name}
 
@@ -1636,12 +1601,14 @@ def _validate_plan(task: dict[str, Any]) -> dict[str, Any]:
             raise FreeCADRunnerError("invalid_plan", f"duplicate operation ID: {op_id}")
         seen.add(op_id)
         action = operation["action"]
-        if action not in ACTION_KEYS:
+        if action not in DISPATCH or action not in ACTION_KEYS:
             raise FreeCADRunnerError("invalid_plan", f"unsupported FreeCAD action: {action}")
         _keys(action, operation["args"])
     exports = [operation for operation in operations if operation["action"] == "document.export"]
     if len(exports) != 1 or operations[-1]["action"] != "document.export":
         raise FreeCADRunnerError("invalid_plan", "plan requires one final document.export")
+    if os.environ.get('FREECAD_ALLOW_PROGRAMS', '1') != '1' and any(op['action']=='api.execute' for op in operations):
+        raise FreeCADRunnerError('freecad_program_disabled', '当前执行环境仅允许结构化 FreeCAD 操作')
     if any(op['action']=='api.execute' for op in operations) and [op['action'] for op in operations] != ['api.execute','document.export']:
         raise FreeCADRunnerError('invalid_plan','API plans require api.execute followed by document.export')
     if any(op['action']=='api.execute' for op in operations) and not exports[0]['args'].get('objects'):
@@ -1655,6 +1622,7 @@ def _validate_plan(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_task(task: dict[str, Any]) -> dict[str, Any]:
+    from freecad_parameter_probe import check_native_edits, check_parameters, finish_sketch_edit, sketch_checkpoint
     plan = _validate_plan(task)
     import_evidence = {}
     import_units = {}
@@ -1677,6 +1645,8 @@ def run_task(task: dict[str, Any]) -> dict[str, Any]:
     try:
         try:
             references = NativeReferences(document, task['params'].get('native_topology'), fcstd_sha256=checkpoint_hash)
+            if task['params'].get('import_format') == 'fcstd':
+                references.invalidate()
         except NativeReferenceError as exc:
             raise FreeCADRunnerError(exc.code, str(exc)) from exc
         if repair_contract:
@@ -1687,7 +1657,9 @@ def run_task(task: dict[str, Any]) -> dict[str, Any]:
                 or profile_contract['execution_checkpoint_hash'] != checkpoint_hash
                 or profile_contract['acceptance_hash'] != task['params'].get('profile_acceptance_hash')):
             raise ConstraintVerificationError('profile replan baseline does not match the execution')
-        for operation in plan["operations"]:
+        edits = {"property.set", "sketch.set_constraint", "assembly.place"}
+        pending_edits = []
+        for index, operation in enumerate(plan["operations"]):
             op_id = str(operation["op_id"])
             action = str(operation["action"])
             digest = _operation_digest(operation)
@@ -1728,6 +1700,7 @@ def run_task(task: dict[str, Any]) -> dict[str, Any]:
                                 setattr(obj, name, value)
                     validation = _validate_document(document, op_id=op_id, action=action)
                     ledger = _ledger(document)
+                    finish_sketch_edit(ledger, None)
                     ledger.OperationRecords = [*records, f'{op_id}:{digest}']
                 except Exception as exc:
                     if isinstance(exc,FreeCADRunnerError):
@@ -1739,7 +1712,8 @@ def run_task(task: dict[str, Any]) -> dict[str, Any]:
 
             before_objects = {obj.Name for obj in document.Objects}
             before_constraints = constraint_counts(document)
-            document.openTransaction(f"CAD Agent {op_id}")
+            if not pending_edits:
+                document.openTransaction(f"CAD Agent {op_id}")
             try:
                 operation_args = _keys(action, operation["args"])
                 if repair_contract:
@@ -1765,9 +1739,30 @@ def run_task(task: dict[str, Any]) -> dict[str, Any]:
                         ),
                         '_native_references': references,
                     }
+                if not pending_edits:
+                    checkpoint = (sketch_checkpoint(document, operation_args["sketch"])
+                                  if action == "sketch.set_constraint" else None)
+                elif checkpoint and (action != "sketch.set_constraint" or operation_args["sketch"] != checkpoint[0].Name):
+                    checkpoint = None
                 result = DISPATCH[action](document, operation_args)
+                if action in edits:
+                    # Trial and execution validate the same final state. Intermediate
+                    # dimensions can cross, even when the finished profile is valid.
+                    pending_edits.append((operation, digest, result["object"]))
+                    following = plan["operations"][index + 1]  # export is always last
+                    if following["action"] in edits and following["op_id"] not in base_ledger:
+                        continue
+                if action not in {"document.inspect", "document.export"}:
+                    finish_sketch_edit(ledger, checkpoint)
                 record_created_constraints(document, operation, before_constraints, plan_hash)
                 validation = _validate_document(document, op_id=op_id, action=action)
+                if pending_edits:
+                    check_parameters(document, [op["args"] for op, _, _ in pending_edits
+                                                if op["args"].get("expected_property_type")], applied=True)
+                    check_native_edits(document,
+                        [op["args"] for op, _, _ in pending_edits if op["action"] == "sketch.set_constraint"],
+                        [(document.getObject(name), _instance_placement(op["args"]))
+                         for op, _, name in pending_edits if op["action"] == "assembly.place"])
                 if subtractive_baseline is not None:
                     _validate_subtractive_effect(
                         document,
@@ -1783,6 +1778,7 @@ def run_task(task: dict[str, Any]) -> dict[str, Any]:
                 references.verify_uses(document, str(task['params'].get('expected_revision_id') or ''))
                 ledger.OperationRecords = [
                     *list(getattr(ledger, "OperationRecords", ())),
+                    *(f"{op['op_id']}:{sha}" for op, sha, _ in pending_edits[:-1]),
                     f"{op_id}:{digest}",
                 ]
                 document.commitTransaction()
@@ -1834,6 +1830,11 @@ def run_task(task: dict[str, Any]) -> dict[str, Any]:
                     action=action,
                     details={"exception_type": type(exc).__name__},
                 ) from exc
+            for op, _, name in pending_edits[:-1]:
+                operation_results.append({"op_id": op["op_id"], "action": op["action"],
+                                          "status": "succeeded", "object": name})
+                validations.append({**validation, "op_id": op["op_id"], "action": op["action"]})
+            pending_edits.clear()
             operation_results.append(
                 {
                     "op_id": op_id,
@@ -1914,6 +1915,10 @@ def main() -> int:
             raise FreeCADRunnerError("invalid_task", "capability task must be an object")
         if task.get('operation') == 'bom':
             result = run_bom(task)
+        elif task.get('operation') == 'parameter_probe':
+            from freecad_parameter_probe import run_probe
+            result = run_probe(task, INPUT_ROOT, OUTPUT_ROOT, dispatch=DISPATCH,
+                               validate=_validate_document)
         elif task.get('operation') == 'scene':
             result = run_scene(task)
         elif task.get('operation') == 'engineering':

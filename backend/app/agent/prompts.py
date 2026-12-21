@@ -60,7 +60,9 @@ PLANNER_PRESENTATION_RULES = """
 - 仅当要求冲突或缺少继续所必需的事实时，才在问题前加“必须确认：”。其余问题可选。"""
 
 PLANNER_SYSTEM_PROMPT = (PLANNER_REQUIREMENTS_RULES + PLANNER_LEGACY_JSON_FORMAT
-                         + PLANNER_PRESENTATION_RULES)
+                         + PLANNER_PRESENTATION_RULES + """
+- 对可编辑草案，若用户给出了标准件规格，可按用途选择有依据的常规配合方案，将选用的尺寸和依据列为设计假设。
+  需要匹配特定实物、存在冲突或缺乏可靠依据时，明确询问，保留尚未确认的精度与公差。""")
 
 CODEGEN_SYSTEM_PROMPT = """你是一个专业的机械工程师和 CadQuery 编程专家。
 保持用户明确的几何、精度和排除项。只在授权范围内简化齿形、螺纹等特征。未指定的细节与构造方式自行选择。

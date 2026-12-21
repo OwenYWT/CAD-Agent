@@ -548,6 +548,14 @@
             }
           ],
           "default": null,
+          "properties": {
+            "geometry": {
+              "const": "circular"
+            },
+            "subelement_kind": {
+              "const": "edge"
+            }
+          },
           "title": "Selector"
         },
         "size_mm": {
@@ -839,6 +847,14 @@
             }
           ],
           "default": null,
+          "properties": {
+            "geometry": {
+              "const": "circular"
+            },
+            "subelement_kind": {
+              "const": "edge"
+            }
+          },
           "title": "Selector"
         },
         "target": {
@@ -1966,6 +1982,22 @@
       },
       "additionalProperties": false,
       "properties": {
+        "center_of": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "minLength": 1,
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For a circular profile centered on another rectangular sketch, name that sketch here. Both center coordinates will follow its editable dimensions. Without this the center is fixed.",
+          "title": "Center Of"
+        },
         "geometry": {
           "discriminator": {
             "mapping": {

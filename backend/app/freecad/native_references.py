@@ -1,4 +1,4 @@
-"""Native names backed by a verified FCStd and typed-operation provenance.
+"""Native names backed by a verified FCStd snapshot or typed-operation provenance.
 
 This module is shared with the FreeCAD runner and uses only the standard library.
 Names are looked up in the complete kernel map, never via FreeCAD's ordinal
@@ -53,6 +53,7 @@ class NativeReferences:
         self.owners = {}
         self.uses = []
         self.handles = {}
+        self.new_snapshot = False
         self.catalog = validate_catalog(catalog, fcstd_sha256) if catalog is not None else None
         if self.catalog:
             self.owners = {name: {key: owner[key] for key in ('origin', 'incarnation', 'native_id', 'type_id')}
@@ -70,6 +71,7 @@ class NativeReferences:
         self.handles.clear()
         self.uses.clear()
         self.catalog = None
+        self.new_snapshot = True
 
     def created(self, document, operation, plan_sha256):
         action, args = operation['action'], operation['args']
@@ -125,10 +127,19 @@ class NativeReferences:
 
     def project(self, document, fcstd_sha256):
         objects = {}
-        for name, owner in self.owners.items():
+        owners = self.owners
+        if self.new_snapshot:
+            # Only the kernel map on the reopened output is evidence. No IDs,
+            # selector uses or app properties from the input grant continuity.
+            origin = {'snapshot_sha256': fcstd_sha256}
+            owners = {obj.Name: {'origin': origin, 'incarnation': digest([origin, obj.Name]),
+                                 'native_id': obj.ID, 'type_id': obj.TypeId}
+                      for obj in document.Objects if obj.isDerivedFrom('Part::Feature')
+                      and not obj.Shape.isNull() and obj.Shape.ElementMap and obj.Shape.Solids}
+        for name, owner in owners.items():
             obj = document.getObject(name)
             if obj is None or obj.ID != owner['native_id'] or obj.TypeId != owner['type_id']:
-                raise NativeReferenceError('topology_owner_recreated', 'Saved owner differs from its typed creation')
+                raise NativeReferenceError('topology_owner_recreated', 'Saved owner differs from its creation identity')
             refs = []
             total = len(obj.Shape.Faces) + len(obj.Shape.Edges)
             mapping = obj.Shape.ElementMap

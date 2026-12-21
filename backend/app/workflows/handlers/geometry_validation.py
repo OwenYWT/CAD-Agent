@@ -48,6 +48,7 @@ async def agent_validate_geometry(payload: dict[str, Any], *, backend: Execution
     guarded = acceptance is not None or expected_solid_count is not None or bool(checks)
     measurement_context = None
     native_measurement_output = None
+    baseline_step = None
     bound_acceptance = acceptance is not None and acceptance.schema_version == 'engineering-acceptance.v2'
     if checks or bound_acceptance:
         async with tenant_transaction(request.tenant_id, request.principal_id) as connection:
@@ -66,6 +67,20 @@ async def agent_validate_geometry(payload: dict[str, Any], *, backend: Execution
             measurement_context['modeling_backend'] = bound_manifest['modeling_backend']
         if checks:
             measurement_context['drawing_checks'] = checks
+        material = next((c for c in acceptance.checks if c.kind == 'unchanged_material'), None) if bound_acceptance else None
+        if material:
+            from app.workflows.revision_inputs import freecad_revision_artifact, material_parent_step
+            if material.scope.restore_revision_id is not None:
+                async with tenant_transaction(request.tenant_id, request.principal_id) as connection:
+                    baseline_step = await material_parent_step(connection, request)
+                if not baseline_step or baseline_step['revision_id'] != material.scope.restore_revision_id:
+                    raise ApplicationError('冻结的还原目标与上一版材料基准不一致',
+                        type='material_reference_mismatch', non_retryable=True)
+            else:
+                baseline_step = await freecad_revision_artifact(request, 'step')
+            measurement_context['baseline_step'] = {
+                'revision_id': str(baseline_step['revision_id']), 'sha256': baseline_step['sha256'],
+                'size_bytes': baseline_step['size_bytes']}
         references = ([c.scope.object_ref.model_dump(mode='json') for c in acceptance.checks
                        if c.scope.object_ref is not None] if bound_acceptance else [])
         if references:
@@ -228,22 +243,26 @@ async def agent_validate_geometry(payload: dict[str, Any], *, backend: Execution
                 task_artifacts.append(
                     {"role": role, "format": artifact_format}
                 )
-            if native_measurement_output is not None and integrity_issue is None:
-                item=native_measurement_output
-                filename='measurement-native.FCStd'
+            for role, filename, item in (
+                ('measurement-native', 'measurement-native.FCStd', native_measurement_output),
+                ('baseline-step', 'baseline.step', baseline_step),
+            ):
+                if item is None or integrity_issue is not None:
+                    continue
                 path=temp_dir/filename
                 try:
                     downloaded=await download_object(str(item['object_key']),path)
                     if downloaded['sha256']!=item['sha256'] or downloaded['size_bytes']!=item['size_bytes']:
-                        integrity_issue='native_measurement_integrity_mismatch'
+                        integrity_issue='native_measurement_integrity_mismatch' if role == 'measurement-native' else 'baseline_step_integrity_mismatch'
                 except Exception as exc:
-                    integrity_issue='native_measurement_unavailable:'+type(exc).__name__
+                    integrity_issue=('native_measurement_unavailable:' if role == 'measurement-native'
+                                     else 'baseline_step_unavailable:') + type(exc).__name__
                 if integrity_issue is None:
-                    artifact_id=f'{manifest_id}:measurement-native'
+                    artifact_id=f'{manifest_id}:{role}'
                     declarations.append(ArtifactInput(artifact_id=artifact_id,filename=filename,
                         sha256=item['sha256'],size_bytes=item['size_bytes'],media_type=item['content_type']))
                     materialized[artifact_id]=path
-                    task_inputs['measurement-native']=filename
+                    task_inputs[role]=filename
             if integrity_issue is not None:
                 report = indeterminate_geometry_report(
                     outputs=model_outputs,

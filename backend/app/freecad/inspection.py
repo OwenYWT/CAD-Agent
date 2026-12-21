@@ -2,7 +2,7 @@
 import json
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.execution.canonical import canonical_sha256
 from app.freecad.reference_geometry import normalize_reference_state
@@ -13,13 +13,23 @@ if TYPE_CHECKING:
 
 class InspectionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    objects: list[str] = Field(min_length=1, max_length=8)
-    fields: list[Literal["properties", "constraints", "geometry", "topology", "dependencies", "references"]] = Field(min_length=1, max_length=6)
+    objects: list[str] = Field(default_factory=list, max_length=8)
+    fields: list[Literal["inventory", "parameters", "expressions", "properties", "constraints",
+                         "geometry", "topology", "dependencies", "references"]] = Field(min_length=1, max_length=6)
     offset: int = Field(default=0, ge=0, le=5000, strict=True)
     limit: int = Field(default=16, ge=1, le=32, strict=True)
 
+    @model_validator(mode="after")
+    def inspection_scope(self):
+        if "inventory" in self.fields:
+            if self.fields != ["inventory"] or self.objects:
+                raise ValueError("Query inventory alone, without object names")
+        elif not self.objects:
+            raise ValueError("Choose objects from inventory before inspecting their fields")
+        return self
 
-def _constraint_expression_bindings(obj: dict, constraint: dict) -> list[dict]:
+
+def constraint_expression_bindings(obj: dict, constraint: dict) -> list[dict]:
     paths = {f"Constraints[{constraint['index']}]"}
     if constraint.get('name'):
         paths.add('Constraints.' + constraint['name'])
@@ -44,7 +54,7 @@ def validate_constraint_edit_authority(plan: 'FreeCADOperationPlan', state: dict
                            if row['index'] == args['constraint_index']), None)
         if constraint is None:
             continue
-        bindings = _constraint_expression_bindings(obj, constraint)
+        bindings = constraint_expression_bindings(obj, constraint)
         if bindings:
             raise ValueError(
                 f"sketch_constraint_expression_protected: {args['sketch']} constraint "
@@ -59,6 +69,27 @@ def inspect_state(state: dict, request: InspectionRequest, *, revision_id=None) 
     by_name = {o["name"]: o for o in state.get("objects", [])}
     result = []
     budget = 16000
+
+    def page(values, known):
+        nonlocal budget
+        items = []
+        for item in values[request.offset:request.offset+request.limit]:
+            size = len(json.dumps(item, ensure_ascii=False).encode("utf-8"))
+            if size > budget:
+                break
+            items.append(item)
+            budget -= size
+        return {"status": "measured", "items": items, "total": known,
+                "offset": request.offset, "returned": len(items),
+                "omitted": max(0, known-len(items)), "recorded": len(values)}
+
+    response = {"schema_version": "cad-inspection.v1", "state_hash": canonical_sha256(state),
+                "source": "verified_kernel_checkpoint", "objects": result}
+    if request.fields == ["inventory"]:
+        entries = [{"name": obj["name"], "type_id": obj.get("type_id"),
+                    "label": str(obj.get("label", obj["name"]))[:160],
+                    "release_component": obj.get("release_component")} for obj in by_name.values()]
+        return {**response, "inventory": page(entries, len(entries))}
     for name in dict.fromkeys(request.objects):
         obj = by_name.get(name)
         if obj is None:
@@ -72,6 +103,9 @@ def inspect_state(state: dict, request: InspectionRequest, *, revision_id=None) 
             if field == "properties":
                 values = [{"name": k, "value": str(v)[:500] if isinstance(v,str) else v}
                           for k,v in obj.get("properties", {}).items()]
+                known = len(values)
+            elif field == "parameters" and "parameters" in state:
+                values = [p for p in state["parameters"] if p["object_name"] == name]
                 known = len(values)
             elif field == 'references':
                 from app.contracts.native_references import selectors
@@ -90,7 +124,7 @@ def inspect_state(state: dict, request: InspectionRequest, *, revision_id=None) 
                 values = obj.get("out", [])
                 known = len(values)
             else:
-                stored = obj.get("inspection", {}).get(field)
+                stored = obj.get(field) if field == "expressions" else obj.get("inspection", {}).get(field)
                 if stored is None:
                     detail[field] = {"status": "unavailable", "reason": "not_recorded_in_kernel_checkpoint"}
                     continue
@@ -104,18 +138,8 @@ def inspect_state(state: dict, request: InspectionRequest, *, revision_id=None) 
                         {**row, 'expression_bindings': bindings,
                          'edit_policy': 'source_dimension_only'} if bindings else row
                         for row in values
-                        for bindings in [_constraint_expression_bindings(obj, row)]
+                        for bindings in [constraint_expression_bindings(obj, row)]
                     ]
-            page = []
-            for item in values[request.offset:request.offset+request.limit]:
-                size = len(json.dumps(item,ensure_ascii=False).encode("utf-8"))
-                if size > budget:
-                    break
-                page.append(item)
-                budget -= size
-            detail[field] = {"status": "measured", "items": page, "total": known,
-                             "offset": request.offset, "returned": len(page),
-                             "omitted": max(0,known-len(page)), "recorded": len(values)}
+            detail[field] = page(values, known)
         result.append(detail)
-    return {"schema_version": "cad-inspection.v1", "state_hash": canonical_sha256(state),
-            "source": "verified_kernel_checkpoint", "objects": result}
+    return response

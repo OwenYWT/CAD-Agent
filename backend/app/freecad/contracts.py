@@ -195,6 +195,15 @@ class SketchAddGeometryArgs(FrozenContract):
 class SketchAddProfileArgs(FrozenContract):
     sketch: ObjectName
     geometry: Annotated[CircleGeometry | RectangleGeometry | ArcGeometry | RegularPolygonGeometry, Field(discriminator="kind")]
+    center_of: ObjectName | None = Field(default=None, description=(
+        'For a circular profile centered on another rectangular sketch, name that sketch here. '
+        'Both center coordinates will follow its editable dimensions. Without this the center is fixed.'))
+
+    @model_validator(mode="after")
+    def distinct_center_reference(self):
+        if self.center_of is not None and (self.sketch == self.center_of or self.geometry.kind != 'circle'):
+            raise ValueError('center_of requires a circular profile and a different reference sketch')
+        return self
 
 
 SketchConstraintKind = Literal[
@@ -414,6 +423,11 @@ class FeatureHoleArgs(FrozenContract):
 
 def _dressup_selection_schema(schema, alternatives):
     """Publish mutually exclusive modes, including the legacy all-edges default."""
+    # v1 resolves circular edges geometrically. v2 uses a measured reference_id
+    # and has no geometry field, so straight edges remain selectable via v2.
+    schema['properties']['selector']['properties'] = {
+        'subelement_kind': {'const': 'edge'}, 'geometry': {'const': 'circular'},
+    }
     modes=['use_all_edges',*alternatives]
     variants=[]
     for selected in modes:
@@ -503,32 +517,6 @@ class DocumentExportArgs(FrozenContract):
         return self
 
 
-OperationArgs = (
-    DocumentInspectArgs
-    | FreeCADAPIArgs
-    | SketchCreateArgs
-    | SketchAddGeometryArgs
-    | SketchAddProfileArgs
-    | SketchAddConstraintArgs
-    | SketchSetConstraintArgs
-    | SketchPatchRelationsArgs
-    | FeaturePadArgs
-    | FeatureLoftArgs
-    | FeatureSweepArgs
-    | FeatureRevolveArgs
-    | FeaturePolarPatternArgs
-    | FeatureLinearPatternArgs
-    | FeaturePocketArgs
-    | FeatureHoleArgs
-    | FeatureFilletArgs
-    | FeatureChamferArgs
-    | PropertySetArgs
-    | DocumentExportArgs
-    | InstanceCreateArgs
-    | InstancePlacementArgs
-)
-
-
 _ACTION_ARG_TYPES: dict[str, type[FrozenContract]] = {
     "document.inspect": DocumentInspectArgs,
     "api.execute": FreeCADAPIArgs,
@@ -557,30 +545,7 @@ _ACTION_ARG_TYPES: dict[str, type[FrozenContract]] = {
 
 class FreeCADOperation(FrozenContract):
     op_id: OperationId
-    action: Literal[
-        "document.inspect",
-        "api.execute",
-        "sketch.create",
-        "sketch.add_geometry",
-        "sketch.add_profile",
-        "sketch.add_constraint",
-        "sketch.set_constraint",
-        "sketch.patch_relations",
-        "feature.pad",
-        "feature.loft",
-        "feature.sweep",
-        "feature.revolve",
-        "feature.polar_pattern",
-        "feature.linear_pattern",
-        "feature.pocket",
-        "feature.hole",
-        "feature.fillet",
-        "feature.chamfer",
-        "property.set",
-        "document.export",
-        "assembly.instance",
-        "assembly.place",
-    ]
+    action: Literal[tuple(_ACTION_ARG_TYPES)]
     args: dict
 
     @model_validator(mode="after")
@@ -593,6 +558,8 @@ class FreeCADOperation(FrozenContract):
             payload.pop("cut", None)
         if self.action == "sketch.set_constraint":
             payload = {k:v for k,v in payload.items() if v is not None}
+        if self.action == 'sketch.add_profile' and payload.get('center_of') is None:
+            payload.pop('center_of', None)
         if self.action == 'sketch.add_constraint':
             # Existing v1 source hashes and checkpoint ledgers must remain unchanged.
             if payload.get('driving') is True:
@@ -609,7 +576,7 @@ class FreeCADOperation(FrozenContract):
         object.__setattr__(self, "args", payload)
         return self
 
-    def typed_args(self) -> OperationArgs:
+    def typed_args(self) -> FrozenContract:
         return _ACTION_ARG_TYPES[self.action].model_validate(self.args)
 
 

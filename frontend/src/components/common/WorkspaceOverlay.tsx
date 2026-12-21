@@ -53,7 +53,7 @@ export function WorkspaceDialog({ open, title, description, onClose, children, f
     <div className="ww-modal-layer fixed inset-0 flex items-center justify-center p-4 sm:p-8">
       <button tabIndex={-1} aria-label={`关闭${title}`} className="absolute inset-0 bg-[rgba(23,23,20,0.25)] backdrop-blur-[1px]" onClick={onClose} type="button" />
       <section ref={ref} tabIndex={-1} aria-label={title} aria-modal="true" className="relative flex max-h-[88dvh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[var(--line)] bg-white shadow-2xl" role="dialog">
-        <header className="flex min-h-[64px] items-start gap-3 border-b border-[var(--line)] px-5 py-4">
+        <header className="flex min-h-[64px] shrink-0 items-start gap-3 border-b border-[var(--line)] px-5 py-4">
           <div className="min-w-0 flex-1">
             <h2 className="type-section-heading  text-[var(--ink)]">{title}</h2>
             {description ? <p className="mt-1 type-body  text-[var(--muted)]">{description}</p> : null}

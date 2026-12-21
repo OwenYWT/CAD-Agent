@@ -701,11 +701,17 @@ async def seal_agent_candidate(
             plan=plan,
             selected=selected_manifests,
         )
-        modification, source_candidate_id = (await connection.execute(text("""
+        modification, source_candidate_id, requested_formats = (await connection.execute(text("""
             SELECT request_payload->'structured_modification',
-                   CAST(request_payload #>> '{operation_context,source_candidate_revision_id}' AS uuid)
+                   CAST(request_payload #>> '{operation_context,source_candidate_revision_id}' AS uuid),
+                   CASE WHEN request_payload #>> '{operation_context,output_formats_explicit}' = 'true'
+                        THEN request_payload->'output_formats' END
             FROM workflow_runs WHERE tenant_id=:tenant AND id=:workflow
         """), {'tenant': tenant_id, 'workflow': workflow_id})).one()
+        if requested_formats:
+            delivered = {o['format'] for m in manifests for o in m['manifest']['outputs']}
+            if not set(requested_formats) <= delivered:
+                raise CandidateSealVerificationError('missing explicitly requested output format')
         if (plan.get('design_brief') or {}).get('design_state'):
             verify_design_selection(plan['design_brief'], source_candidate_id or candidate['base_revision_id'],
                                     manifests, evidence)
@@ -778,6 +784,12 @@ async def seal_agent_candidate(
         raise
 
     validation_summary, risk_summary = build_agent_change_set_evidence(evidence)
+    if len(manifests) == 1 and manifests[0]["manifest"].get("native_changes"):
+        from app.freecad.observations import review_snapshot
+        selected = manifests[0]
+        geometry = next((e["evidence"] for e in evidence if e["gate"] == "geometry"
+                         and e["staging_manifest_id"] == selected["id"]), {})
+        validation_summary["native_review"] = review_snapshot(selected["manifest"], geometry)
     if checked_modification is not None:
         checks, state_hashes = checked_modification
         validation_summary.update(modification_checks=checks, modification_state_sha256=state_hashes)

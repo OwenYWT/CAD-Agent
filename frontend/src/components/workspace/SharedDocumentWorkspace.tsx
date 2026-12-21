@@ -44,7 +44,7 @@ function SharedView({ id }: { id: string }) {
           onReview={cloud.document?.can_edit ? setReviewId : undefined} onTask={cloud.document?.can_edit ? selectTask : undefined} />
       </aside>}
     </div>
-    {cloud.document?.can_edit && reviewId && <ChangeSetDialog key={reviewId} open panelId={id} changeSetId={reviewId} onClose={() => setReviewId(null)} canCommit={cloud.document.can_commit === true && cloud.connected} />}
+    {cloud.document?.can_edit && reviewId && <ChangeSetDialog documentId={id} key={reviewId} open panelId={id} changeSetId={reviewId} onClose={() => setReviewId(null)} canCommit={cloud.document.can_commit === true && cloud.connected} />}
   </main>;
 }
 

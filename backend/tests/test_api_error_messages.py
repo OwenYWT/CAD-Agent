@@ -28,6 +28,17 @@ def test_worker_idle_timeout_survives_wrapping_and_maps_to_gateway_timeout():
     assert generation_error_http_status(payload) == 504
 
 
+def test_stream_interruption_survives_wrapping():
+    from app.llm import ProviderStreamInterrupted
+
+    interrupted = ProviderStreamInterrupted("响应中途断开，未自动重发。")
+    wrapped = ValueError("provider failed")
+    wrapped.__cause__ = interrupted
+    payload = public_generation_error(wrapped)
+    assert payload == {"type": "ProviderStreamInterrupted", "message": str(interrupted)}
+    assert generation_error_http_status(payload) == 503
+
+
 def test_unexpected_error_keeps_original_type_and_message():
     payload = public_generation_error(ValueError("bad input"))
 

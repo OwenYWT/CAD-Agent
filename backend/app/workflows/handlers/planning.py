@@ -5,6 +5,7 @@ import json
 import re
 from typing import Any
 from temporalio.exceptions import ApplicationError
+from sqlalchemy import text
 from app.agent.durable_plan import AgentPlan, normalize_agent_plan_backend, enforce_design_validation
 from app.agent.durable_planner import DurableAgentPlanner
 from app.agent.requirements import plan_requirements
@@ -399,6 +400,10 @@ async def agent_plan(payload: dict[str, Any], *, durable_planner: DurableAgentPl
             step_index=step_index,
             kind="agent_plan",
         )
+        selection = request.operation_context.selection_context if request.operation_context else None
+        if selection:
+            frozen = await connection.scalar(text(
+                "SELECT arguments->'_selection_context' FROM cad_operations WHERE id=:id"), {"id": workflow_id})
     try:
         if request.operation == "generate":
             requirements = CADPlan.model_validate(payload["requirements"])
@@ -457,6 +462,14 @@ async def agent_plan(payload: dict[str, Any], *, durable_planner: DurableAgentPl
             restored_plan["confirmation_reason"] = "确认从历史原生文件生成恢复候选；当前版本仅在审查提交后改变。"
             plan = AgentPlan.model_validate(restored_plan)
         plan_payload = plan.temporal_payload()
+        if selection:
+            # Names come from the selected checkpoint. Bind the exact grant to the plan hash.
+            plan_payload['selection_context'] = selection.model_dump(mode='json')
+            plan_payload['affected_objects'] = [
+                dict(object_id=feature['feature_id'], object_type='feature', change='modify',
+                     label=feature['kernel_name']) for feature in frozen['features']]
+            plan_payload['steps'][0]['affected_object_ids'] = [f['feature_id'] for f in frozen['features']]
+            plan_payload = AgentPlan.model_validate(plan_payload).temporal_payload()
         original_acceptance = (requirements.design_brief.acceptance if isinstance(requirements, CADPlan)
             and requirements.design_brief else getattr(requirements, 'acceptance', None))
         if original_acceptance and original_acceptance.schema_version == 'engineering-acceptance.v2':

@@ -6,7 +6,7 @@ import pytest
 from openai.types.chat import ChatCompletionChunk
 
 from app.config import Settings
-from app.llm import ChatCompletionAdapter, get_last_chat_completion_provenance, reset_chat_completion_provenance
+from app.llm import ChatCompletionAdapter, ProviderStreamInterrupted, get_last_chat_completion_provenance, reset_chat_completion_provenance
 
 
 class Stream:
@@ -84,9 +84,16 @@ async def test_stream_ignores_provider_metadata_chunks_before_and_after_completi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("parts", [[chunk('{}')], [chunk('{'), chunk('}', finish="stop", identity="different")]])
-async def test_incomplete_or_mixed_response_stream_cannot_be_reported_as_success(parts):
-    with pytest.raises(ValueError, match="stream"):
+async def test_stream_without_terminal_choice_is_an_interruption():
+    with pytest.raises(ProviderStreamInterrupted, match="未自动重发"):
+        await adapter_response([chunk('{}')])
+    assert get_last_chat_completion_provenance() is None
+
+
+@pytest.mark.asyncio
+async def test_mixed_response_stream_cannot_be_reported_as_success():
+    parts = [chunk('{'), chunk('}', finish="stop", identity="different")]
+    with pytest.raises(ValueError, match="mixed completion identities"):
         await adapter_response(parts)
     assert get_last_chat_completion_provenance() is None
 

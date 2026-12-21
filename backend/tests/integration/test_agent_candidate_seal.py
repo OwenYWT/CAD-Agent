@@ -147,10 +147,15 @@ def _plan(objective: str = "创建支架") -> AgentPlan:
     )
 
 
-async def _seed_selection(*, two_outputs: bool = True, visual_outcome: str = "indeterminate", verification_output: bool = False):
+async def _seed_selection(*, two_outputs: bool = True, visual_outcome: str = "indeterminate",
+                          verification_output: bool = False, explicit_formats: bool = False):
     owner = user_principal(f"seal-owner-{uuid4()}")
     project_id = uuid4()
     plan = _plan()
+    if explicit_formats and not two_outputs:
+        payload = plan.temporal_payload()
+        payload["steps"][0]["output_formats"] = ["step"]
+        plan = AgentPlan.model_validate(payload)
     async with tenant_transaction(owner.tenant_id, owner.principal_id) as connection:
         await ensure_principal(connection, owner)
         await create_project(
@@ -176,7 +181,10 @@ async def _seed_selection(*, two_outputs: bool = True, visual_outcome: str = "in
             requested_by_principal_id=owner.principal_id,
             kind="mcad.agent.v2.generate",
             idempotency_key=f"seal-{project_id}",
-            request_payload={"objective": plan.objective},
+            request_payload={"objective": plan.objective, **({
+                "output_formats": ["step", "stl"],
+                "operation_context": {"output_formats_explicit": True},
+            } if explicit_formats else {})},
         )
         await transition_workflow(
             connection,
@@ -384,6 +392,13 @@ async def _seal(context, *, fault_hook=None):
         selected_manifests=[context["selected"]],
         fault_hook=fault_hook,
     )
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_seal_rechecks_explicit_formats_even_when_the_plan_omits_one():
+    context = await _seed_selection(two_outputs=False, explicit_formats=True)
+    with pytest.raises(CandidateSealVerificationError, match="missing explicitly requested output format"):
+        await _seal(context)
 
 
 @pytest.mark.asyncio(loop_scope="module")

@@ -128,6 +128,19 @@ async def revision_design_history(connection, tenant_id, project_id, revision_id
             revision_id = UUID(restore['source_revision_id'])
             continue
         if modification := request.get('structured_modification'):
+            # A local undo needs the actual prior values, including edits made
+            # outside chat. Only expose the checks sealed with this exact pair.
+            validation = manifest.get('validation') or {}
+            hashes = validation.get('modification_state_sha256')
+            if hashes:
+                states = [a['sha256'] for a in manifest['artifacts'] if a['artifact_kind'] == 'state']
+                if hashes['base'] != modification['expected_state_sha256'] or states != [hashes['candidate']]:
+                    raise ValueError('parameter history does not match the saved revision')
+                changes = [c for c in validation['modification_checks']
+                           if c['kind'] == 'parameter_updates' and c['status'] == 'passed']
+                if changes:
+                    modification = {**modification, 'revision_id': str(revision_id),
+                                    'verified_parameter_changes': changes}
             edits.append(('edit', modification))
         elif not (request.get('operation_context') or {}).get('native_import'):
             answers = list(request.get('clarifications') or [])

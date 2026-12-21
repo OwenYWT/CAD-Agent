@@ -358,6 +358,7 @@ async def submit_durable_workflow(
     operation: str,
     objective: str,
     output_formats: list[str],
+    output_formats_explicit: bool = False,
     code: str | None = None,
     manufacturing_profile: ManufacturingProfile | dict | None = None,
     require_confirmation: bool = False,
@@ -374,6 +375,10 @@ async def submit_durable_workflow(
     native_import_bytes: bytes | None = None,
 ) -> DurableSubmission:
     normalized_objective = objective.strip()
+    if output_formats_explicit:
+        if operation_context is None or not output_formats:
+            raise ValueError("Explicit output formats require a resolved operation and a nonempty list")
+        operation_context = operation_context.model_copy(update={"output_formats_explicit": True})
     # Retry is an explicit task operation. Free-form input (including text
     # quoted from a previous message) belongs to the requirements planner.
     if requirement_basis is not None:
@@ -519,7 +524,8 @@ async def submit_durable_workflow(
         # Reproduce their hash only on redelivery of an existing immutable key.
         if operation == "generate" and existing is not None and existing["request_payload_hash"] != payload_hash:
             frozen = existing.get("request_payload") or {}
-            if (modeling_backend == "auto" and set(output_formats) == {"step", "stl"}
+            if (not (operation_context and operation_context.output_formats_explicit)
+                    and modeling_backend == "auto" and set(output_formats) == {"step", "stl"}
                     and frozen.get("output_formats") == ["dxf"]):
                 request_payload["output_formats"] = ["dxf"]
             if normalized_profile is None:

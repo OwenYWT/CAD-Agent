@@ -132,7 +132,7 @@ async def test_progressive_workflow_stops_before_provider_when_evidence_or_budge
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('outcome,enabled', [('failed', True), ('indeterminate', True), ('indeterminate', False)])
-@pytest.mark.parametrize('error_code', ['acceptance_scope_invalid', 'acceptance_measurement_failed'])
+@pytest.mark.parametrize('error_code', ['acceptance_scope_invalid', 'acceptance_measurement_failed', None])
 async def test_invalid_required_selection_never_requests_cad_source_repair(outcome, enabled, error_code):
     from tests.test_acceptance_validation_repairs import GateRun, arguments
     from tests.test_cad_intelligence_layers import _sample_report
@@ -151,10 +151,11 @@ async def test_invalid_required_selection_never_requests_cad_source_repair(outco
 
     flow = SelectionFailure()
     flow._scoped_repair_feedback_v1 = enabled
+    flow._measurement_repair_policy = enabled
     args = arguments('geometry')
     args['plan']['design_brief']['acceptance'] = {'checks': [
         {'check_id': 'gap', 'required': True}, {'check_id': 'solid', 'required': True}]}
     with pytest.raises(ApplicationError) as raised:
         await flow._geometry_gate(**args, expected_dimensions={})
-    assert raised.value.type == ('agent_'+error_code if enabled else 'agent_geometry_validation_failed')
+    assert raised.value.type == ('agent_'+(error_code or 'acceptance_measurement_failed') if enabled else 'agent_geometry_validation_failed')
     assert flow.calls == ['agent_v2.validate_geometry']

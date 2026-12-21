@@ -31,3 +31,10 @@ test('angle edits display degrees and never submit angular values as millimetres
   assert.equal(editableDimension(angle),true);
   assert.deepEqual(dimensionEdit(angle,75),{constraint_index:4,expected_type:'Angle',value_deg:75});
 });
+
+
+test('expression-owned dimensions have no independent edit or preview',()=>{
+  const linked:SketchConstraint = {...constraint(0,'Radius'), edit_policy:'source_dimension_only'};
+  assert.equal(editableDimension(linked),false);
+  assert.deepEqual(previewSketch([circle],[linked],{0:'7'}),[circle]);
+});

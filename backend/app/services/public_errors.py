@@ -9,14 +9,14 @@ from openai import (
     RateLimitError,
 )
 
-from app.llm import ProviderIdleTimeout, find_provider_exception, is_provider_quota_error
+from app.llm import ProviderIdleTimeout, ProviderStreamInterrupted, find_provider_exception, is_provider_quota_error
 
 
 def public_generation_error(exc: Exception) -> dict[str, str]:
     """Convert provider exceptions into stable, actionable API errors."""
     provider_error = find_provider_exception(exc)
-    if isinstance(provider_error, ProviderIdleTimeout):
-        return {"type": "ProviderIdleTimeout", "message": str(provider_error)}
+    if isinstance(provider_error, (ProviderIdleTimeout, ProviderStreamInterrupted)):
+        return {"type": type(provider_error).__name__, "message": str(provider_error)}
     if isinstance(provider_error, APITimeoutError):
         return {
             "type": "TimeoutError",

@@ -649,7 +649,7 @@ async def test_agent_v2_real_freecad_generation_validation_seal_and_commit(scope
     current = await document_snapshot(owner,initial.branch_id)
     current_hole = next(f for f in current['features'] if f['id']==hole_feature['id'])
     assert current_hole['annotation_version']==2
-    assert_centered_cut(current_hole, 4)
+    assert_centered_cut(current_hole, 4, outer_chamfer=1)
     async with tenant_transaction(owner.tenant_id,owner.principal_id) as connection:
         reports=(await connection.execute(text("SELECT outcome,evidence FROM agent_validation_evidence WHERE workflow_run_id IN (:generated,:modified) AND gate='dfm'"),
             {'generated':created.workflow_id,'modified':modified_run.workflow_id})).mappings().all()
@@ -4298,8 +4298,7 @@ async def test_native_engineering_acceptance_gates_commit(required_diameter,exec
             from functools import partial
             from temporalio.testing import ActivityEnvironment
             from app.workflows.handlers.native_generation import agent_generate_operations
-            from app.workflows.handlers.cad_execution import agent_execute_freecad
-            from app.freecad.repair_validation import NativeConstraintRepairValidation
+            from app.workflows.activities import execute_native_plan
             async with tenant_transaction(owner.tenant_id,owner.principal_id) as conn:
                 job_payload=await conn.scalar(text("SELECT payload FROM model_jobs WHERE workflow_run_id=:id AND operation='agent_v2.generate_operations'"),{'id':created.workflow_id})
             # Replay after commit must return persisted results, never call the
@@ -4307,8 +4306,7 @@ async def test_native_engineering_acceptance_gates_commit(required_diameter,exec
             replay=await agent_generate_operations(job_payload,freecad_operations=operation_generator)
             assert replay['replayed'] and operation_generator.calls==2
             replay_execution=await ActivityEnvironment().run(
-                partial(agent_execute_freecad,backend=get_execution_backend(),
-                    constraint_validation=NativeConstraintRepairValidation()),{**job_payload,**replay})
+                partial(execute_native_plan, backend=get_execution_backend()), {**job_payload, **replay})
             assert replay_execution['replayed']
             assert replay_execution['tool_result']==receipt
         if execution_path in {'live_tools','live_checkpoints'} and os.environ.get('CAD_NATIVE_TOOL_REPORT'):
@@ -6140,7 +6138,72 @@ async def test_corrected_attribution_survives_native_delivery_and_reload():
     await _reviewed_native_delivery(correct_attribution=True)
 
 
-async def _reviewed_native_delivery(*, correct_attribution):
+_LINKED_PLATE_SOURCE = """
+plate = document.addObject('Part::Box', 'Stock')
+plate.Length, plate.Width, plate.Height = 60, 40, 8
+tool = document.addObject('Part::Cylinder', 'Drill')
+tool.Radius, tool.Height = 3, 10
+tool.Placement = App.Placement(App.Vector(30, 20, -1), App.Rotation())
+tool.setExpression('Placement.Base.x', 'Stock.Length / 2')
+cut = document.addObject('Part::Cut', 'Plate')
+cut.Base, cut.Tool = plate, tool
+document.recompute()
+"""
+
+
+@pytest.mark.asyncio(loop_scope='module')
+async def test_freecad_parameter_trials_restore_checkpoint_and_commit_original():
+    from app.freecad.operation_generator import FreeCADOperationGenerator
+    from tests.test_freecad_agent_tools import ProviderTurns, call
+    from tests.test_freecad_operation_generator import _provenance
+    inspect = dict(objects=["Stock", "Plate"], fields=["properties", "dependencies"])
+    cases = [dict(updates=[dict(parameter_id="Stock.Length", value=x, unit="mm")]) for x in (80, -2, 100)]
+    provider = ProviderTurns(
+        [call("freecad_describe_operation", {"action": "api.execute"}, "describe")],
+        [call("freecad_execute_api", dict(execution_mode="checkpoint", objects=["Plate"],
+                                           source=_LINKED_PLATE_SOURCE, formats=["fcstd"]))],
+        [call("freecad_inspect", inspect)],
+        [call("freecad_probe_parameters", dict(cases=cases, objects=["Plate"]))],
+        [call("freecad_inspect", inspect)],
+        [call("freecad_execute", dict(operations=[dict(op_id="deliver", action="document.export",
+                  args=dict(formats=["fcstd", "step", "stl"], objects=["Plate"]))]))])
+    generator = FreeCADOperationGenerator(client=provider, provenance_reader=_provenance)
+    await _reviewed_native_delivery(correct_attribution=False, operations=generator, expect_probe=True)
+    first = json.loads(provider.requests[2]["messages"][1]["content"])
+    final = json.loads(provider.requests[4]["messages"][1]["content"])
+    assert first["execution_feedback"] == final["execution_feedback"]
+    assert "Stock" in {row["object"] for row in first["execution_feedback"]["changes"]["objects"]}
+    report = final["probe_feedback"]
+    assert report["checkpoint_id"] == first["execution_feedback"]["checkpoint_id"]
+    assert report["persisted"] is False and report["engineering_validation"] == "pending"
+    assert [item["status"] for item in report["cases"]] == ["observed", "failed", "observed"]
+    for index, length in ((0, 80), (2, 100)):
+        measured = report["cases"][index]["measurements"][0]
+        assert measured["bounds_mm"]["max"] == pytest.approx([length, 40, 8])
+        assert measured["cylindrical_faces"][0]["axis_point_mm"][0] == pytest.approx(length / 2)
+    assert "freecad_probe_parameters" not in {t["function"]["name"] for t in provider.requests[4]["tools"]}
+
+
+@pytest.mark.asyncio(loop_scope='module')
+async def test_failed_diameter_repairs_on_original_base_and_rechecks_preserved_dimensions():
+    from app.freecad.operation_generator import FreeCADOperationGenerator
+    from tests.test_freecad_agent_tools import ProviderTurns, call
+    from tests.test_freecad_operation_generator import _provenance
+
+    def execute(source):
+        return [call("freecad_execute_api", dict(objects=["Plate"], source=source, formats=["fcstd", "step", "stl"]))]
+
+    provider = ProviderTurns([call("freecad_describe_operation", {"action": "api.execute"}, "describe")],
+        execute(_LINKED_PLATE_SOURCE.replace("= 3, 10", "= 2, 10")), execute(_LINKED_PLATE_SOURCE))
+    generator = FreeCADOperationGenerator(client=provider, provenance_reader=_provenance)
+    await _reviewed_native_delivery(correct_attribution=False, operations=generator, modes=["final", "final"])
+    repair = json.loads(provider.requests[2]["messages"][1]["content"])
+    assert {r["object"] for r in repair["failed_candidate"]["changes"]["objects"]} >= {"Drill", "Plate"}
+    assert {c["id"]: c["outcome"] for c in repair["repair_checks"]} == {
+        "bore-0": "failed", "length-0": "passed", "width-0": "passed", "thickness-0": "passed"}
+
+
+async def _reviewed_native_delivery(*, correct_attribution, operations=None, modes=None, expect_probe=False):
     """New protocol, including the real measurement, evidence, seal and reload boundaries."""
     from app.agent.planner import Planner
     from app.services.revision_validation import revision_design_history, revision_geometry_baseline
@@ -6188,7 +6251,7 @@ async def _reviewed_native_delivery(*, correct_attribution):
                                      decision='agree', explanation='撤回加宽，保留居中孔'))])
     client = await get_temporal_client()
     async with build_agent_v2_workflow_worker(client, backend=get_execution_backend(),
-            durable_planner=DurableAgentPlanner(planner=planner), freecad_operations=_NativeAPIProgramFixture(),
+            durable_planner=DurableAgentPlanner(planner=planner), freecad_operations=operations or _NativeAPIProgramFixture(),
             durable_visual=Review()):
         run_id, handle = await start_mcad_agent_v2_workflow(tenant_id=owner.tenant_id, project_id=project_id,
             principal_id=owner.principal_id, branch_id=initial.branch_id, expected_base_revision_id=initial.revision_id,
@@ -6196,6 +6259,35 @@ async def _reviewed_native_delivery(*, correct_attribution):
             kind='mcad.agent.v2.generate', idempotency_key='reviewed-' + str(project_id), require_worker_ready=False)
         result = await asyncio.wait_for(handle.result(), timeout=300)
     assert result['status'] == 'succeeded' and len(planner._client.requests) == 3 + len(revisions)
+    if operations is not None:
+        from temporalio.worker import Replayer
+        from app.workflows.agent_v2 import McadAgentWorkflowV2
+        await Replayer(workflows=[McadAgentWorkflowV2]).replay_workflow(await handle.fetch_history())
+        async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+            saved_modes = (await conn.execute(text(
+                "SELECT manifest->>'execution_mode' FROM agent_staging_manifests WHERE workflow_run_id=:id"
+            ), {"id": run_id})).scalars().all()
+            assert sorted(saved_modes) == (modes or ["checkpoint", "final"])
+            if expect_probe:
+                receipt = (await conn.execute(text("""
+                    SELECT payload->'probe_feedback' FROM model_jobs WHERE workflow_run_id=:id
+                      AND operation='agent_v2.generate_operations' AND payload->'probe_feedback' IS NOT NULL
+                """), {"id": run_id})).scalar_one()
+                assert receipt["schema_version"] == "freecad-probe-receipt.v1" and "cases" not in receipt
+                observation = await conn.scalar(text("""
+                    SELECT result_payload->'observation' FROM execution_attempts
+                    WHERE workflow_run_id=:id AND id=:attempt AND status='succeeded'
+                """), {"id": run_id, "attempt": UUID(receipt["attempt_id"])})
+                from app.execution.canonical import canonical_sha256
+                assert receipt["observation_sha256"] == canonical_sha256(observation)
+            review = await conn.scalar(text(
+                "SELECT validation_summary->'native_review' FROM change_sets WHERE source_workflow_run_id=:id"
+            ), {"id": run_id})
+            assert {r["object"] for r in review["objects"]} >= {"Stock", "Plate"}
+            assert all(r["object"] != "CADAgentLedger" for r in review["objects"])
+            assert all(r["change"] == "added" for r in review["objects"])
+            assert len(review["checks"]) == 4 and {c["outcome"] for c in review["checks"]} == {"passed"}
+            assert next(c for c in review["checks"] if c["id"] == "length-0")["measured"] == pytest.approx([60])
     change_set = UUID(result['change_set_id'])
     await accept_change_set(tenant_id=owner.tenant_id, reviewer_principal_id=owner.principal_id, change_set_id=change_set)
     await commit_change_set(tenant_id=owner.tenant_id, reviewer_principal_id=owner.principal_id, change_set_id=change_set)

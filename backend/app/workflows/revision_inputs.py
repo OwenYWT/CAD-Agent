@@ -30,7 +30,7 @@ def _revision_restore_operation_plan(request: McadAgentWorkflowV2Request) -> Fre
     })
 
 
-async def _freecad_revision_artifact(request: McadAgentWorkflowV2Request, artifact_kind: str) -> dict[str, Any]:
+async def freecad_revision_artifact(request: McadAgentWorkflowV2Request, artifact_kind: str) -> dict[str, Any]:
     async with tenant_transaction(
         request.tenant_id,
         request.principal_id,
@@ -67,8 +67,27 @@ async def _freecad_revision_artifact(request: McadAgentWorkflowV2Request, artifa
     return artifact
 
 
-async def _freecad_revision_state(request: McadAgentWorkflowV2Request) -> dict[str, Any]:
-    artifact = await _freecad_revision_artifact(request, "state")
+async def revision_projection(request: McadAgentWorkflowV2Request) -> dict[str, Any]:
+    return await _verified_projection(await freecad_revision_artifact(request, "state"))
+
+
+async def review_base_projection(request: McadAgentWorkflowV2Request) -> dict[str, Any] | None:
+    """Review against the submitted branch head even for replacement designs and restores."""
+    async with tenant_transaction(request.tenant_id, request.principal_id) as conn:
+        identity = dict(tenant_id=request.tenant_id, project_id=request.project_id,
+                        revision_id=request.expected_base_revision_id)
+        artifact = await committed_artifact_for_revision(conn, **identity, artifact_kind="state")
+        if artifact is None:
+            empty = await conn.scalar(text("""
+                SELECT kind='initial' AND manifest->>'state'='empty'
+                FROM project_revisions
+                WHERE id=:revision_id AND project_id=:project_id AND tenant_id=:tenant_id
+            """), identity)
+            return {} if empty else None
+    return await _verified_projection(artifact)
+
+
+async def _verified_projection(artifact: dict[str, Any]) -> dict[str, Any]:
     payload = await get_object(str(artifact["object_key"]))
     if (
         len(payload) != int(artifact["size_bytes"])
@@ -96,6 +115,29 @@ async def _freecad_revision_state(request: McadAgentWorkflowV2Request) -> dict[s
             type="agent_freecad_base_state_invalid",
             non_retryable=True,
         )
+    return state
+
+
+async def material_parent_step(conn, request: McadAgentWorkflowV2Request):
+    """Resolve the previous material reference without accepting a model-selected artifact."""
+    if (request.operation != 'modify' or request.revision_restore
+            or request.operation_context and request.operation_context.source_candidate_revision_id):
+        return None
+    parent = await conn.scalar(text("""
+        SELECT p.id FROM project_revisions r JOIN project_revisions p
+          ON p.id=r.parent_revision_id AND p.branch_id=r.branch_id
+          AND p.tenant_id=r.tenant_id AND p.project_id=r.project_id
+        WHERE r.id=:rev AND r.tenant_id=:tenant AND r.project_id=:project AND r.branch_id=:branch
+    """), dict(rev=request.expected_base_revision_id, tenant=request.tenant_id,
+               project=request.project_id, branch=request.branch_id))
+    if parent:
+        return await committed_artifact_for_revision(conn, tenant_id=request.tenant_id,
+            project_id=request.project_id, revision_id=parent, artifact_kind='step')
+
+
+async def freecad_revision_state(request: McadAgentWorkflowV2Request) -> dict[str, Any]:
+    artifact = await freecad_revision_artifact(request, "state")
+    state = await _verified_projection(artifact)
     source_revision = (request.revision_restore.source_revision_id if request.revision_restore else
                        request.operation_context.source_candidate_revision_id if request.operation_context and request.operation_context.source_candidate_revision_id else
                        request.expected_base_revision_id)
@@ -105,6 +147,21 @@ async def _freecad_revision_state(request: McadAgentWorkflowV2Request) -> dict[s
         from app.services.revision_validation import revision_dfm_summary
         state = {**state, "revision_id": str(source_revision),
                  "dfm_summary": await revision_dfm_summary(conn, request.branch_id, source_revision)}
+        review = await conn.scalar(text("""
+            SELECT manifest #> '{validation,native_review}' FROM project_revisions
+            WHERE id=:rev AND branch_id=:branch AND EXISTS (
+                SELECT 1 FROM jsonb_array_elements(manifest->'artifacts') a
+                WHERE a->>'artifact_kind'='state' AND a->>'sha256'=:sha)
+        """), {"rev": source_revision, "branch": request.branch_id, "sha": artifact["sha256"]})
+        if review and review.get('comparable'):
+            state['last_native_edits'] = [
+                {key: obj[key] for key in ('object', 'parameters', 'omitted_parameters', 'constraint_changes') if key in obj}
+                for obj in review['objects'] if obj['change'] == 'modified'
+                and (obj.get('parameters') or obj.get('constraint_changes'))]
+            if state['last_native_edits'] and not request.structured_modification:
+                parent = await material_parent_step(conn, request)
+                if parent:
+                    state['material_parent_revision_id'] = str(parent['revision_id'])
         annotations = await conn.scalar(text("SELECT arguments->'_feature_annotations' FROM cad_operations WHERE id=:id"),
                                         {"id": request.workflow_run_id})
         references = await conn.scalar(text("SELECT arguments->'_engineering_evidence' FROM cad_operations WHERE id=:id"),
@@ -196,3 +253,8 @@ async def _agent_validation_input(*, request: McadAgentWorkflowV2Request, candid
         media_type=str(item["content_type"]),
     )
     return manifest, declaration, {artifact_id: path}
+
+
+# Older handlers still import these names.
+_freecad_revision_artifact = freecad_revision_artifact
+_freecad_revision_state = freecad_revision_state

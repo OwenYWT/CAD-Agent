@@ -156,3 +156,28 @@ async def test_native_failure_after_gate_repair_uses_the_same_recovery_and_manif
     assert [(p['repair_index'], p['gate_repair_index']) for p in repairs] == [(6,1),(7,1)]
     assert [p['supersedes_staging_manifest_id'] for p in executions] == ['old-manifest','old-manifest']
     assert result['repair_count'] == 7 and result['executed']['staging_manifest_id'] == 'new-manifest'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('repeat_reading', [True, False])
+async def test_geometry_stops_before_repeating_frozen_readings_or_retrying_initial_source(repeat_reading):
+    class Stalled(GeometrySequence):
+        async def _activity(self, name, payload, **kwargs):
+            result = await super()._activity(name, payload, **kwargs)
+            if name == 'agent_v2.validate_geometry':
+                n = sum(call[0] == name for call in self.calls)
+                value = 12 if repeat_reading else 12 - n
+                result['report']['acceptance'] = {'contract_sha256':'0'*64, 'evidence':[
+                    {'check_id':'joint', 'method':'occt_component_intersection', 'outcome':'failed', 'measured':[value]}]}
+            if name == 'agent_v2.repair_operations' and payload['repair_index'] == 2:
+                result['source_hash'] = 'old'
+            return result
+
+    flow = Stalled(['failed', 'failed'])
+    flow._geometry_progress = True
+    with pytest.raises(ApplicationError) as stopped:
+        await flow._geometry_gate(**arguments('geometry', budget=2), expected_dimensions={})
+    assert stopped.value.type == 'agent_acceptance_review_required'
+    names = [name for name, _, _ in flow.calls]
+    assert names.count('agent_v2.repair_operations') == (1 if repeat_reading else 2)
+    assert names.count('agent_v2.execute_freecad') == 1

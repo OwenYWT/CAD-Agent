@@ -499,6 +499,7 @@ export type DurableConfirmationProjection = {
   status: "waiting";
   workflow_run_id: string;
   reason: string;
+  selection_context?: import("./selection").SelectionContext | null;
 } & (
   | { question_id: string; plan_hash?: never; affected_objects?: never; part_references?: DesignBrief["part_references"] }
   | { question_id?: never; plan_hash: string; affected_objects: DurableAffectedObject[] }

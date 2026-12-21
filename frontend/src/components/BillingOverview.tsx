@@ -43,6 +43,9 @@ export function BillingOverview() {
               ? "（沿用系统额度）"
               : <span data-i18n-skip> / {account.plan.monthly_provider_requests}</span>}
           </p>
+          {!!account.usage.pending_receipts && <p className="type-caption">
+            <span>待核对的请求</span> · {account.usage.pending_receipts} <span>暂不占用额度，收到回执后重新计入。</span>
+          </p>}
           <p className="type-caption text-[var(--faint)]">
             <span data-i18n-skip>{account.usage.period}</span>，按 UTC 自然月统计。一个建模任务可能产生多次模型请求。
           </p>

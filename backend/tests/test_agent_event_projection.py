@@ -354,3 +354,19 @@ def test_change_set_events_project_terminal_review_feedback():
     assert projection["label"] == "任务完成"
     assert projection["status"] == "success"
     assert projection["message"] == "版本已提交"
+
+
+def test_confirmation_displays_frozen_grant_and_keeps_legacy_hash():
+    grant = dict(feature_ids=[str(uuid4())], revision_id=str(uuid4()), state_version=2,
+                 upstream_parameter_id='Parameters.Width', topology_selector=None)
+    plan = _plan()
+    def project():
+        return _confirmation_projection(workflow_status="waiting_confirmation", workflow_run_id=uuid4(),
+            plan_event_payload={"plan": plan, "requires_confirmation":True, "confirmation_reason":"检查上游授权"},
+            workflow_kind="mcad.agent.v2.modify", request_payload={"operation_context":{"selection_context":grant}})
+    historic = project()
+    assert historic['selection_context'] == grant and historic['plan_hash'] == canonical_sha256(plan)
+    plan['selection_context'] = grant
+    current = project()
+    assert current['selection_context'] == grant and current['plan_hash'] == canonical_sha256(plan)
+    assert historic['plan_hash'] != current['plan_hash']

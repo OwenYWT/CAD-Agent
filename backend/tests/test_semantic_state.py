@@ -33,6 +33,35 @@ def test_agent_context_bounded_without_silently_claiming_completeness():
     assert "huge" not in str(result)
 
 
+def test_release_faces_and_drivers_do_not_invent_missing_historical_measurements():
+    face = {"kind": "face", "geometry_type": "Part::GeomPlane", "center": [0, 0, 1], "normal": [0, 0, 1]}
+    driver = {"index": 0, "value": 0, "type": "DistanceY"}
+    state = {"objects": [
+        {"name": "Body", "release_component": True, "inspection": {
+            "topology": {"items": [face, {**face, "area_mm2": 10}], "total_faces": 6}}},
+        {"name": "Sketch", "type_id": "Sketcher::SketchObject", "inspection": {"constraints": {
+            "items": [{"type": "Radius"}, {**driver, "driving": True}]}}},
+        *({"name": f"Other{i}"} for i in range(17)),
+    ]}
+    body = bounded_agent_context(state)["features"][0]
+    assert body["name"] == "Body" and body["unlisted_faces"] == 5
+    assert body["native_shape_planes"] == [{"center": [0, 0, 1], "normal": [0, 0, 1], "area_mm2": 10}]
+    sketch = bounded_agent_context(state, target_names=["Sketch"])["features"][0]
+    assert sketch["driving_constraints"] == [driver] and sketch["unlisted_constraints"] == 1
+
+
+def test_agent_context_distinguishes_extrusion_from_cumulative_body_bounds():
+    props = {"SideType": "Symmetric", "Direction": [0, 1, 0], "Reversed": False}
+    state = {"objects": [{"name": "Pad", "type_id": "PartDesign::Pad",
+                          "properties": {**props, "Unrelated": "ignore"},
+                          "shape": {"bounds_mm": {"min": [0, -50, 0], "max": [20, 50, 10]}}}],
+             "parameters": [{"object_name": "Pad", "id": "Pad.Length", "value": 24}]}
+    feature = bounded_agent_context(state)["features"][0]
+    assert feature["extrusion"] == props
+    assert feature["parameters"][0]["value"] == 24
+    assert feature["world_bounds_mm"]["max"][1] == 50
+
+
 def test_native_hierarchy_never_invents_containment_from_dependencies_or_rewrites_history():
     doc, revision = uuid4(), uuid4()
     state = {"objects": [{"name": "Body", "type_id": "PartDesign::Body", "out": ["Pad", "Sketch"]},
@@ -53,3 +82,18 @@ def test_native_hierarchy_never_invents_containment_from_dependencies_or_rewrite
     assert pad["structure"]["container_ids"] == [body["id"]]
     assert pad["dependencies"] == [sketch["id"]]
     assert [f["last_modified"] for f in before["features"]] == [f["last_modified"] for f in after["features"]]
+
+
+def test_document_lists_drivers_and_keeps_expression_ownership_outside_geometry_digest():
+    doc_id = uuid4()
+    sketch = dict(name='Profile', type_id='Sketcher::SketchObject')
+    before = project_semantic_state(doc_id, {'objects':[sketch]})['features'][0]
+    dimension = dict(index=0, name='span', logical_id='a', type='DistanceX', value=40, driving=True)
+    sketch.update(inspection={'constraints': {'total':4, 'items':[
+        dimension, dict(dimension, index=1, driving=False), dict(dimension, index=2, type='Horizontal'),
+        dict(dimension, index=3, name='origin', value=-20)]}},
+        expressions={'items':[dict(property='Constraints.origin', expression='-Constraints.span / 2')]})
+    after = project_semantic_state(doc_id, {'objects':[sketch]})['features'][0]
+    assert after['sketch_dimensions'] == [{k:v for k,v in dimension.items() if k != 'driving'}]
+    assert after['expressions'] == sketch['expressions']['items']
+    assert before['content_sha256'] == after['content_sha256']

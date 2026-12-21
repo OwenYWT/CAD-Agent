@@ -2,6 +2,7 @@
 import hashlib
 import json
 from typing import Annotated, Literal, Union
+from uuid import UUID
 
 from pydantic import BeforeValidator, Field, TypeAdapter, model_validator, model_serializer
 
@@ -43,18 +44,60 @@ class ComponentRegion(AcceptanceModel):
         return self
 
 
+class CylinderRegion(AcceptanceModel):
+    start_mm: tuple[float, float, float]
+    end_mm: tuple[float, float, float]
+    radius_mm: float = Field(gt=0)
+
+    @model_validator(mode='after')
+    def distinct_caps(self):
+        if self.start_mm == self.end_mm:
+            raise ValueError('cylinder must have two distinct cap centers')
+        return self
+
+
 class MeasurementScopeV2(MeasurementScope):
+    restore_revision_id: UUID | None = Field(default=None, description=(
+        'For unchanged_material when undoing the entire last material change, compare ALL candidate '
+        'material to the verified direct parent STEP. Supply only the available parent revision ID. '
+        'This is a measurement reference and grants no write or rollback permission.'))
+    outer_chamfer_mm: float | None = Field(default=None, gt=0, description=(
+        'Positive verification of every exterior edge. The kernel constructs an independent solid by '
+        'chamfering ALL exterior edges of the sealed convex planar base at this equal setback, preserving '
+        'bore mouths. If allowed_change is also present, subtract that exact cylinder from the reference only. '
+        'Compare the FULL resulting solid to the candidate by symmetric difference. Missing, partial, '
+        'oversized or undersized chamfers and any additional cuts at the bore mouths all fail.'))
+    allowed_change: ComponentRegion | CylinderRegion | None = Field(default=None, description=(
+        'For unchanged_material WITHOUT outer_chamfer_mm, compare the ENTIRE base and candidate outside this world box or '
+        'finite cylinder. Freeze the smallest permitted change volume before execution. '
+        'Use a separate measurement for the intended result inside it.'))
+    gap_datum_mm: tuple[float, float, float] | None = Field(default=None, description=(
+        'World point strictly INSIDE the intended open gap, with axis normal to the faces. '
+        'Fix this datum before construction or reuse the verified datum of the base revision.'))
     assembly_measurement: AssemblyMeasurement | None = None
     wall_mode: Literal['continuous_normal', 'surface_normal', 'radial', 'local_probe',
                        'side_walls', 'cavity_floor'] = 'continuous_normal'
     frame: Literal['world', 'bounds_center', 'bounds_min', 'selected_object'] = 'world'
     object_ref: SelectedMeasurementObject | None = None
+    component_pair: tuple[ComponentRegion, ComponentRegion] | None = Field(default=None, description=(
+        'For interference_volume between two delivered solids. Two world selection boxes, each '
+        'overlapping material of only one distinct member. Intersect the complete members, not the boxes.'))
     component_region: ComponentRegion | None = Field(default=None,
         description='Explicit source-authorized world region selecting exactly one whole solid by positive-volume overlap. Never clips geometry or selects by nominal.')
 
     @model_serializer(mode='wrap')
     def retain_existing_digest(self, handler):
         result = handler(self)
+        if self.restore_revision_id is None:
+            result.pop('restore_revision_id', None)
+        if self.allowed_change is None:
+            result.pop('allowed_change', None)
+        if self.outer_chamfer_mm is None:
+            result.pop('outer_chamfer_mm', None)
+        if self.gap_datum_mm is None:
+            result.pop('gap_datum_mm', None)
+        if self.component_pair is None:
+            result.pop('component_pair', None)
         if self.component_region is None:
             result.pop('component_region', None)
         if self.assembly_measurement is None:
@@ -213,7 +256,8 @@ class FeaturePattern(AcceptanceModel):
     radius: Quantity | None = None
     surface: Literal['torus', 'cylinder'] | None = None
     centered: bool | None = None
-    entrance: Literal['+z', '-z'] | None = None
+    entrance: Literal['+z', '-z'] | None = Field(default=None, description=(
+        'Blind bore only. A clear through passage opens at both ends and has no single entrance.'))
     total_bores: int | None = Field(default=None, ge=1)
     edge_offset: Quantity | None = None
     layout: Literal['corners', 'x', 'y', 'radial'] | None = None
@@ -253,6 +297,8 @@ class FeaturePattern(AcceptanceModel):
                      'entrance', 'on_projection', 'layout', 'edge_offset'},
         }[self.feature]
         if self.feature == 'bore':
+            if self.through is True and self.entrance is not None:
+                raise ValueError('A through bore has two open ends. Omit entrance for through=true.')
             if self.layout not in (None, 'corners'):
                 raise ValueError('Use explicit bore centers or a pitch diameter for this bore layout')
             if self.equally_spaced and not self.pitch_diameter:
@@ -295,7 +341,7 @@ class FeaturePattern(AcceptanceModel):
 
 MeasurementKind = Literal['solid_count', 'overall_dimension', 'feature_pattern', 'hole_count', 'hole_diameter',
                   'hole_depth', 'hole_through', 'hole_position', 'wall_thickness', 'volume', 'void_connected',
-                  'surface_clearance', 'planar_gap', 'bounding_box',
+                  'surface_clearance', 'planar_gap', 'bounding_box', 'unchanged_material', 'interference_volume',
                   'assembly_dimension', 'assembly_count', 'assembly_predicate',
                   'cylinder_diameter', 'cylinder_radius', 'cylinder_height', 'sphere_diameter', 'sphere_radius',
                   'annular_segment_diameter', 'annular_segment_height', 'solid_segment_diameter', 'solid_segment_height',
@@ -307,9 +353,26 @@ MeasurementKind = Literal['solid_count', 'overall_dimension', 'feature_pattern',
                   'cube_edge', 'cube_shape', 'sphere_shape', 'cylinder_shape']
 
 
+PLANAR_GAP_SCOPE = (
+    "planar_gap requires exactly one pair of opposing planar faces with projected overlap "
+    "and no intervening material in the finished STEP. Both rays from a datum along the normal "
+    "must hit those faces. This excludes through passages and solid thickness. "
+    "An axis filters parallel normals only. "
+    "Multiple open spaces, separate pads or split faces can make the scope ambiguous. "
+    "When given gap_datum_mm the open normal prism of the pair must contain that world point "
+    "strictly inside it. Keep it clear throughout edits. Target values never select a pair. "
+    "Use a region only when justified by the inputs. "
+    "For an external rectangular mating part, separately measure interference_volume eq 0 mm3 "
+    "in its complete frozen world envelope (region_min_mm, region_max_mm). Surface contact is allowed. "
+    "For two delivered members, use interference_volume with component_pair instead. "
+    "A local gap alone cannot establish fit or force."
+)
+
+
 class AcceptanceCheckV2(AcceptanceModel):
     check_id: str = Field(pattern=r'^[a-z0-9][a-z0-9_-]*$')
     kind: MeasurementKind = Field(description=(
+        f'{PLANAR_GAP_SCOPE} '
         'square_mouth_width measures the four straight inner edges of a unique square rim at the top (+Z). '
         'sealed_cavity proves that closing only this rim isolates a positive-volume cavity. '
         'mounting_plate_gauge measures straight through-bore lengths on both orthogonal bracket plates. '
@@ -373,6 +436,53 @@ class AcceptanceCheckV2(AcceptanceModel):
             # The default empty scope is also valid for planar_gap.
             {'if': {'properties': {'kind': {'const': 'planar_gap'}}}, 'then': {'properties': {
                 'scope': {'properties': {'centers_mm': {'maxItems': 0}, 'point_mm': {'type':'null'}}}}}},
+            {'if': {'required': ['scope'], 'properties': {'scope': {'required': ['gap_datum_mm'],
+                    'properties': {'gap_datum_mm': {'type': 'array'}}}}},
+             'then': {'properties': {'kind': {'const': 'planar_gap'}, 'scope': {
+                 'required': ['axis'], 'properties': {'axis': {'type': 'array'}, 'frame': {'const': 'world'},
+                   'region_min_mm': {'type': 'null'}, 'region_max_mm': {'type': 'null'},
+                   'component_region': {'type': 'null'}}}}}},
+            when('bounding_box',
+                 scope={'required': ['component_region'], 'properties': {
+                     'frame': {'const': 'world'}, 'component_region': {'type': 'object'}}},
+                 comparison={'properties': {'op': {'const': 'eq'}, 'value': {'const': 0}, 'unit': {'const': 'mm'}}}),
+            {'if': {'properties': {'scope': {'required': ['allowed_change'],
+                 'properties': {'allowed_change': {'type': 'object'}}}}, 'required': ['scope']},
+             'then': {'properties': {'kind': {'const': 'unchanged_material'}}}},
+            {'if': {'properties': {'scope': {'required': ['outer_chamfer_mm'],
+                 'properties': {'outer_chamfer_mm': {'type': 'number'}}}}, 'required': ['scope']},
+             'then': {'properties': {'kind': {'const': 'unchanged_material'},
+                       'scope': {'properties': {'allowed_change': {'anyOf': [
+                           {'type': 'null'}, {'type': 'object', 'required': ['radius_mm']}]}}}}}},
+            {'if': {'properties': {'scope': {'required': ['restore_revision_id'],
+                 'properties': {'restore_revision_id': {'type': 'string'}}}}, 'required': ['scope']},
+             'then': {'properties': {'kind': {'const': 'unchanged_material'},
+                 'scope': {'properties': {k: {'type':'null'} for k in (
+                     'allowed_change', 'outer_chamfer_mm', 'region_min_mm', 'region_max_mm')}}}}},
+            when('unchanged_material',
+                 scope={'oneOf': [
+                     {'required': ['restore_revision_id'], 'properties': {'restore_revision_id': {'type': 'string'}}},
+                     {'required': ['region_min_mm', 'region_max_mm'], 'properties': {
+                         'outer_chamfer_mm': {'type':'null'}, 'allowed_change': {'type': 'null'},
+                         'region_min_mm': {'type': 'array'}, 'region_max_mm': {'type': 'array'}}},
+                     {'anyOf': [{'required': [key], 'properties': {key: {'type': value}}}
+                                for key, value in [('allowed_change', 'object'), ('outer_chamfer_mm', 'number')]],
+                      'properties': {'region_min_mm': {'type': 'null'}, 'region_max_mm': {'type': 'null'}}}],
+                     'properties': {'frame': {'const': 'world'}, 'axis': {'type': 'null'},
+                         'point_mm': {'type': 'null'}, 'centers_mm': {'maxItems': 0}, 'component_region': {'type': 'null'}}},
+                 comparison={'properties': {'op': {'const': 'eq'}, 'value': {'const': 0}, 'unit': {'const': 'mm3'},
+                     'tolerance_minus': {'const': 0}, 'tolerance_plus': {'const': 0}}}),
+            when('interference_volume',
+                 scope={'oneOf': [
+                     {'required': ['component_pair'], 'properties': {'component_pair': {'type':'array'},
+                         'region_min_mm': {'type':'null'}, 'region_max_mm': {'type':'null'}}},
+                     {'required': ['region_min_mm', 'region_max_mm'], 'properties': {
+                         'component_pair': {'type':'null'}, 'region_min_mm': {'type':'array'}, 'region_max_mm': {'type':'array'}}}],
+                     'properties': {'frame': {'const': 'world'},
+                     'axis': {'type': 'null'}, 'point_mm': {'type': 'null'}, 'centers_mm': {'maxItems': 0},
+                     'component_region': {'type': 'null'}}},
+                 comparison={'properties': {'op': {'const': 'eq'}, 'value': {'const': 0}, 'unit': {'const': 'mm3'},
+                     'tolerance_minus': {'const': 0}, 'tolerance_plus': {'const': 0}}}),
             when('void_connected', scope={'required': ['centers_mm', 'region_min_mm', 'region_max_mm'],
                  'description': 'Use at least two distinct void points strictly inside the region on all axes, excluding its boundary.',
                  'properties': {'centers_mm': {'minItems': 2, 'uniqueItems': True},
@@ -401,7 +511,7 @@ class AcceptanceCheckV2(AcceptanceModel):
             'then': {'properties': {'comparison': {'properties': {
                 'unit': {'const': 'count'}, **{key: {'type': 'integer'} for key in ('value', 'lower', 'upper')},
                 'tolerance_minus': {'const': 0}, 'tolerance_plus': {'const': 0}}}}},
-            'else': {'if': {'properties': {'kind': {'const': 'volume'}}},
+            'else': {'if': {'properties': {'kind': {'enum': ['volume', 'unchanged_material', 'interference_volume']}}},
                      'then': {'properties': {'comparison': {'properties': {'unit': {'const': 'mm3'}}}}},
                      'else': {'properties': {'comparison': {'properties': {'unit': {'const': 'mm'}}}}}},
         })
@@ -453,7 +563,7 @@ class AcceptanceCheckV2(AcceptanceModel):
                 raise ValueError('assembly role does not define this measurement kind')
             if kind == 'assembly_predicate' and (not isinstance(comparison, EqualComparison) or comparison.value != 1):
                 raise ValueError('assembly relationship requires an exact positive predicate')
-        if comparison.unit != ('count' if count else 'mm3' if kind == 'volume' else 'mm'):
+        if comparison.unit != ('count' if count else 'mm3' if kind in {'volume','unchanged_material','interference_volume'} else 'mm'):
             raise ValueError('comparison unit does not match measurement quantity')
         if count:
             if any(v != int(v) for k, v in comparison.model_dump().items() if k in {'value', 'lower', 'upper'}):
@@ -481,11 +591,41 @@ class AcceptanceCheckV2(AcceptanceModel):
             raise ValueError('overall dimension requires an explicit axis')
         if kind == 'bounding_box' and (scope.component_region is None
                 or not isinstance(comparison, EqualComparison) or comparison.value != 0):
-            raise ValueError('bounding_box compares zero residual against source-authorized component bounds')
+            raise ValueError('bounding_box requires scope.component_region with min_mm and max_mm for the '
+                             'whole solid and comparison eq 0 mm. Use overall_dimension for an axis length.')
         if kind == 'surface_clearance' and len(scope.centers_mm) != 2:
             raise ValueError('surface clearance requires two explicit face points')
         if kind == 'planar_gap' and (scope.centers_mm or scope.point_mm is not None):
             raise ValueError('planar_gap requires a unique face pair, not guessed surface points')
+        if scope.gap_datum_mm is not None and (
+                kind != 'planar_gap' or scope.axis is None or scope.frame != 'world'
+                or scope.component_region or scope.region_min_mm is not None):
+            raise ValueError('gap_datum_mm selects an open planar gap along a world axis without clipping')
+        whole = scope.allowed_change is not None or scope.outer_chamfer_mm is not None
+        if scope.component_pair is not None:
+            if kind != 'interference_volume' or scope != MeasurementScopeV2(component_pair=scope.component_pair):
+                raise ValueError('component_pair selects two complete world solids for interference_volume only')
+            if scope.component_pair[0] == scope.component_pair[1]:
+                raise ValueError('component_pair requires distinct selectors')
+            whole = True
+        elif scope.restore_revision_id is not None:
+            if kind != 'unchanged_material' or scope != MeasurementScopeV2(restore_revision_id=scope.restore_revision_id):
+                raise ValueError('A restored material comparison must cover the entire direct parent')
+            whole = True
+        elif whole and (kind != 'unchanged_material' or scope != MeasurementScopeV2(
+                allowed_change=scope.allowed_change, outer_chamfer_mm=scope.outer_chamfer_mm)):
+            raise ValueError('whole-model edit verification cannot be clipped to a local region')
+        if scope.outer_chamfer_mm is not None and isinstance(scope.allowed_change, ComponentRegion):
+            raise ValueError('cannot mask outer chamfers with a box')
+        if kind in {'unchanged_material', 'interference_volume'}:
+            if not whole and (
+                    scope.region_min_mm is None or scope != MeasurementScopeV2(
+                        region_min_mm=scope.region_min_mm, region_max_mm=scope.region_max_mm)
+                    or any(a >= b for a,b in zip(scope.region_min_mm, scope.region_max_mm))):
+                raise ValueError(f'{kind} requires a positive world volume')
+            if (not isinstance(comparison, EqualComparison) or comparison.value != 0
+                    or comparison.tolerance_plus or comparison.tolerance_minus):
+                raise ValueError(f'{kind} requires eq 0 mm3 without slack')
         if kind == 'wall_thickness' and scope.wall_mode in {'continuous_normal', 'side_walls', 'cavity_floor'} and (
                 scope.point_mm is not None or scope.centers_mm or scope.region_min_mm is not None):
             raise ValueError('whole-part wall coverage cannot use local selectors')
@@ -528,6 +668,8 @@ class AcceptanceContractV2(AcceptanceModel):
 
     @model_validator(mode='after')
     def provenance(self):
+        if len({c.scope.restore_revision_id for c in self.checks if c.kind == 'unchanged_material'}) > 1:
+            raise ValueError('Use a single baseline for all material checks. A full parent comparison covers all regions.')
         if self.manual_review_only and (not self.verification_limits or any(
                 not s.strip() or s not in self.objective for s in self.verification_limits)):
             raise ValueError('manual review must quote the original requirement')

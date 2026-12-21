@@ -131,7 +131,8 @@ export default function SketchEditor({document,feature,onSubmitted}: {
         {c.name || dimensionLabels[c.type as SketchDimensionType] || c.type} · #{c.index}{c.driving===false ? "（测量）" : ""}</span>
         {editableDimension(c) ? <><input aria-label={`草图约束 ${c.index} ${c.type}`} className="w-24 rounded border border-[var(--line)] p-2" type="number" step="any"
           value={values[c.index] ?? displayDimension(c)} disabled={!canEdit} onFocus={()=>{void lease.ensure().catch(()=>{});}} onChange={e=>change({[c.index]:e.target.value})} /><span>{c.type==="Angle" ? "°" : "mm"}</span></>
-          : <span>{c.value}</span>}
+          : <span>{displayDimension(c)}</span>}
+        {c.expression_bindings?.map(binding=><code className="break-all" data-i18n-skip key={binding.property}>{binding.expression}</code>)}
       </label>)}
       {document.can_edit && onSubmitted ? <button className="workspace-button" type="button" disabled={(!canEdit && !uncertain) || pending || !valid || !!submittedId} onClick={()=>void submit()}>{uncertain ? "核对并重试同一草图请求" : submittedId ? "已提交候选计算" : "提交草图约束"}</button> : null}
       {updates.length ? <p role="status" className="mt-2 type-caption">{submittedId ? `请求 ${submittedId.slice(0,8)} 已受理；保留本次提交值，等待候选审核。` : `${updates.length} 项草稿尺寸尚未更新已提交模型。`} 编辑代次 {base.state_version} · {base.head_revision_id.slice(0,8)}</p> : null}

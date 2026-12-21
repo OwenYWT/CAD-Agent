@@ -134,6 +134,40 @@ async def test_missing_usage_holds_money_and_late_receipt_survives_takeover(budg
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_takeover_closes_abandoned_reservations_without_losing_late_receipts(budget_job, interrupted):
+    from app.services.customer_billing import _month_counts
+    job, port = budget_job
+    unsent = await reserve(port, "not-dispatched")
+    async with tenant_transaction(job['tenant_id'], job['principal_id']) as conn:
+        await conn.execute(text("UPDATE model_jobs SET lease_until=now()-interval '1 second' WHERE id=:id"), job)
+    job = await jobs.claim()
+    assert all(a['held'] == 0 for a in await accounts(job))
+    port = PgProviderBudget(job)
+    await port.prepare_request({'model': 'deepseek-flash', 'messages': []}, provider='deepseek')
+    claimed = await reserve(port)
+    await port.claim_dispatch(claimed)
+    if interrupted:
+        await port.mark_unknown(claimed, reason="response_interrupted")
+    async with tenant_transaction(job['tenant_id'], job['principal_id']) as conn:
+        assert await _month_counts(conn, job['tenant_id']) == (1, 0)
+        await conn.execute(text("UPDATE model_jobs SET lease_until=now()-interval '1 second' WHERE id=:id"), job)
+    new = await jobs.claim()
+    assert new['generation'] == job['generation'] + 1
+    async with tenant_transaction(job['tenant_id'], job['principal_id']) as conn:
+        statuses = dict((await conn.execute(text(
+            'SELECT id,status FROM provider_budget_reservations WHERE model_job_id=:id'), job)).all())
+        assert await _month_counts(conn, job['tenant_id']) == (0, 1)
+    assert statuses == {claimed['id']: 'unknown', unsent['id']: 'released_unsent'}
+    assert all(a['held'] == Decimal('2.62144') for a in await accounts(job))
+    await port.settle(claimed, provenance=receipt(usage={'prompt_tokens': 100, 'completion_tokens': 10}),
+                      response={'retained': True})
+    assert all(a['held'] == 0 and a['settled'] == Decimal('0.00028') for a in await accounts(job))
+    async with tenant_transaction(job['tenant_id'], job['principal_id']) as conn:
+        assert await _month_counts(conn, job['tenant_id']) == (1, 0)
+
+
+@pytest.mark.asyncio
 async def test_unknown_attempt_cannot_be_refunded_on_lease_or_timeout(budget_job):
     job, port = budget_job
     row = await reserve(port)

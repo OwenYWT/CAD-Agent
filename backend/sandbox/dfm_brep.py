@@ -87,6 +87,25 @@ def measure_brep(shape) -> dict[str,float|int]:
         "bridge_span_mm":max(roof_spans,default=0.0),
         "unanchored_roof_area_mm2":cantilever_area,
     }
+    if len(solids) > 1:
+        # A sound individual solid can still occupy the same space as another.
+        # Count each pair once. Surface contact contributes no volume.
+        boxes = [s.BoundingBox() for s in solids]
+        overlaps = []
+        for i, left in enumerate(boxes):
+            for j in range(i):
+                right = boxes[j]
+                if (left.xmin >= right.xmax or left.xmax <= right.xmin
+                        or left.ymin >= right.ymax or left.ymax <= right.ymin
+                        or left.zmin >= right.zmax or left.zmax <= right.zmin):
+                    continue
+                common = solids[i].intersect(solids[j])
+                if common.isNull() or not common.isValid():
+                    raise ValueError("DFM solid intersection could not be verified")
+                volume = sum(abs(s.Volume()) for s in common.Solids())
+                if volume > 0:
+                    overlaps.append(volume)
+        measured.update(overlapping_solid_pairs=len(overlaps), pairwise_overlap_mm3=sum(overlaps))
     positive=[float(size) for size in sizes if math.isfinite(size) and size>1e-6]
     if positive:
         measured["min_feature_size_mm"]=min(positive)

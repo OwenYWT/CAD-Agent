@@ -5,11 +5,13 @@ from dataclasses import dataclass
 import hashlib
 import json
 import logging
+import random
 import ssl
 import time
 from typing import Any
 
-from openai import AsyncOpenAI, DefaultAsyncHttpxClient, OpenAIError, RateLimitError
+import httpx
+from openai import APIConnectionError, AsyncOpenAI, DefaultAsyncHttpxClient, OpenAIError, RateLimitError
 from openai.types.chat import ChatCompletion
 
 from app.config import Settings, settings
@@ -23,6 +25,10 @@ logger = logging.getLogger(__name__)
 
 class ProviderIdleTimeout(OpenAIError):
     """A durable provider call stopped making progress after dispatch."""
+
+
+class ProviderStreamInterrupted(OpenAIError):
+    """A dispatched request lost its response before completion."""
 
 
 @dataclass
@@ -202,7 +208,7 @@ def is_nonretryable_provider_error(exc: BaseException) -> bool:
     provider_error = find_provider_exception(exc)
     if provider_error is None:
         return False
-    if isinstance(provider_error, ProviderIdleTimeout) or is_provider_quota_error(provider_error):
+    if isinstance(provider_error, (ProviderIdleTimeout, ProviderStreamInterrupted)) or is_provider_quota_error(provider_error):
         return True
     status_code = getattr(provider_error, "status_code", None)
     return status_code in {400, 401, 403, 404, 422}
@@ -255,8 +261,20 @@ class ChatCompletionAdapter:
             async with deadline:
                 response = await self._raw_completions.create(**params)
                 if params.get("stream"):
-                    return await _complete_stream(response, record_progress)
+                    try:
+                        return await _complete_stream(response, record_progress)
+                    except (httpx.RemoteProtocolError, httpx.ReadError, httpx.ReadTimeout) as exc:
+                        raise ProviderStreamInterrupted(
+                            "模型服务的响应中途断开，本次未收到完整结果。请求已发出，未自动重发。"
+                        ) from exc
                 return response
+        except APIConnectionError as exc:
+            # The SDK also wraps disconnects while waiting for response headers.
+            # Once sending started, a second POST could duplicate a billed call.
+            trace = _transport_trace.get()
+            if trace and trace.request_headers_started:
+                raise ProviderStreamInterrupted("模型请求已开始发送，连接在收到结果前断开，未自动重发。") from exc
+            raise
         except TimeoutError as exc:
             if not deadline.expired():
                 raise
@@ -364,7 +382,7 @@ class ChatCompletionAdapter:
             # Only a retryable error reaches here. Space out failed handshakes
             # without extending the retry budget or replaying a sent request.
             if trace.failure_phase in UNSENT_CONNECTION_FAILURES and not trace.request_headers_started:
-                await asyncio.sleep(2 ** min(attempt, 2))
+                await asyncio.sleep(random.uniform(0.5, 1.5) * 2 ** min(attempt, 2))
 
 
 async def _complete_stream(stream, record_progress: Callable[[], None]) -> ChatCompletion:
@@ -435,7 +453,7 @@ async def _complete_stream(stream, record_progress: Callable[[], None]) -> ChatC
     finally:
         await stream.close()
     if identity is None or finish is None:
-        raise ValueError("model stream ended without a terminal provider response")
+        raise ProviderStreamInterrupted("模型响应缺少结束标记，未收到完整结果。请求已发出，未自动重发。")
     ordered_calls = [calls[index] for index in sorted(calls)]
     if finish == "tool_calls" or calls:
         if finish not in {"tool_calls", "length", "content_filter"} or not calls:

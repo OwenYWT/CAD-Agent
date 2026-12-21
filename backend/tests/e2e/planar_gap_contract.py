@@ -47,6 +47,122 @@ row = measure_checks(multiple, [check(axis=[0, 1, 0])])[0]
 assert row['outcome'] == 'indeterminate', row
 assert row['details']['error_code'] == 'acceptance_scope_invalid'
 report['multiple_gaps_are_not_resolved_by_nominal'] = True
+datum = {'check_id': 'opening', 'kind': 'planar_gap', 'scope': {'axis':[0,1,0], 'gap_datum_mm':[0,0,10]},
+         'comparison': {'op':'eq','value':30,'unit':'mm'}}
+protected = {'check_id':'fixed', 'kind':'unchanged_material',
+             'scope':{'region_min_mm':[-30,-25,-1], 'region_max_mm':[30,25,21]},
+             'comparison':{'op':'eq','value':0,'unit':'mm3'}}
+context = {'schema_version':'measurement-context.v1','base_revision_id':'base',
+           'checkpoint_manifest_id':'current','artifact_sha256s':['a'*64],
+           'baseline_step':{'revision_id':'base','sha256':'b'*64}}
+def inspect_edit(candidate, checks):
+    return measure_checks(candidate, checks, acceptance_version='engineering-acceptance.v2',
+        comparison_policy_id='occt-confusion-v1', baseline_shape=part, binding_context=context,
+        acceptance_digest='c'*64,artifact_sha256='a'*64)
+
+# Select away from the mating interface. A contact, penetration and separation
+# have the same member identities and must be measured with the same selectors.
+left = cq.Solid.makeBox(10, 10, 10)
+pair = {'check_id': 'joint', 'kind': 'interference_volume',
+        'scope': {'component_pair': [{'min_mm':[1,1,1], 'max_mm':[2,2,2]},
+                                     {'min_mm':[15,1,1], 'max_mm':[16,2,2]}]},
+        'comparison': {'op':'eq', 'value':0, 'unit':'mm3'}}
+for x in (9, 10, 11):
+    joint = cq.Compound.makeCompound([left, left.translate((x,0,0))])
+    joint_row, = inspect_edit(joint, [pair])
+    assert joint_row['outcome'] == ('failed' if x == 9 else 'passed'), joint_row
+    assert abs(joint_row['measured'][0] - (100 if x == 9 else 0)) < 1e-6
+ambiguous = deepcopy(pair)
+ambiguous['scope']['component_pair'][0]['max_mm'][0] = 17
+for solid, probe in ((joint, ambiguous), (left, pair), (cq.Solid.makeBox(20,10,10), pair)):
+    invalid, = inspect_edit(solid, [probe])
+    assert invalid['outcome'] == 'indeterminate', invalid
+report['component_pair'] = True
+
+candidate_digest = shape_digest(multiple)
+gap, fixed = inspect_edit(multiple, [datum, protected])
+assert shape_digest(part) == original_shape_digest and shape_digest(multiple) == candidate_digest
+assert gap['measured'] == [25] and gap['outcome']=='failed' and fixed['outcome']=='passed'
+datum['scope']['gap_datum_mm']=[80,0,10]
+assert inspect_edit(multiple,[datum])[0]['outcome']=='passed'
+datum['scope']['gap_datum_mm']=[80,15,10]
+assert inspect_edit(multiple,[datum])[0]['outcome']=='indeterminate'
+wrong = multiple.cut(cq.Solid.makeCylinder(2,20,cq.Vector(-20,0,0)))
+assert inspect_edit(wrong,[protected])[0]['outcome']=='failed'
+assert inspect_edit(multiple,[dict(protected,scope={'region_min_mm':[34,0,0],
+    'region_max_mm':[35,1,1]})])[0]['outcome']=='indeterminate'
+report['frozen_gap_and_protected_material'] = True
+restoration = dict(protected, scope={'restore_revision_id': 'base'})
+assert inspect_edit(part.copy(), [restoration])[0]['outcome'] == 'passed'
+assert inspect_edit(multiple, [restoration])[0]['outcome'] == 'failed'
+assert inspect_edit(part.copy(), [dict(restoration, scope={'restore_revision_id': 'other'})])[0]['outcome'] == 'indeterminate'
+report['restored_material_and_wrong_target'] = True
+envelope = dict(protected, kind='interference_volume',
+                scope={'region_min_mm':[-15,-12.5,0], 'region_max_mm':[35,12.5,20]})
+assert inspect_edit(part, [envelope])[0]['outcome'] == 'passed'
+off_axis = cq.Solid.makeBox(6, 3, 6, cq.Vector(27, 9.5, 11))
+collision = inspect_edit(cq.Compound.makeCompound([part.copy(), off_axis]), [envelope])[0]
+assert collision['outcome'] == 'failed' and abs(collision['measured'][0]-108) < 1e-6
+rest = dict(protected, scope={'allowed_change': {'min_mm':[54,-25,-1], 'max_mm':[106,25,21]}})
+assert inspect_edit(multiple,[rest])[0]['outcome'] == 'passed'
+assert inspect_edit(wrong,[rest])[0]['outcome'] == 'failed'
+# Preserve geometry outside a local edit, including empty space beside a
+# member and a separate part whose volume alone cannot prove its position.
+def ring(radius):
+    return cq.Solid.makeCylinder(5, 3, cq.Vector(45, 0, 0)).cut(
+        cq.Solid.makeCylinder(radius, 3, cq.Vector(45, 0, 0)))
+assembly = cq.Compound.makeCompound([part.copy(), ring(2)])
+def preserved(candidate):
+    return measure_checks(candidate, [rest], acceptance_version='engineering-acceptance.v2',
+        comparison_policy_id='occt-confusion-v1', baseline_shape=assembly, binding_context=context,
+        acceptance_digest='c'*64, artifact_sha256='a'*64)[0]
+assert preserved(cq.Compound.makeCompound([multiple, ring(2)]))['outcome'] == 'passed'
+for changed in (multiple, cq.Compound.makeCompound([multiple, ring(3)]),
+                cq.Compound.makeCompound([multiple, ring(2).translate((.5,0,0))]),
+                cq.Compound.makeCompound([multiple, ring(2), cq.Solid.makeBox(1,1,1,cq.Vector(25,14,0))])):
+    result = preserved(changed)
+    assert result['outcome'] == 'failed' and result['measured'][0] > 0, result
+report['multi_solid_edit_preserves_members_and_voids'] = True
+# A full-base exclusion can still prove absence of additions beyond the
+# edit envelope. An interior preservation check has a separate purpose.
+enclosing = dict(protected, scope={'allowed_change': {'min_mm':[-30,-25,-1], 'max_mm':[30,25,21]}})
+empty, = inspect_edit(part.copy(), [enclosing])
+assert empty['outcome'] == 'passed' and empty['details']['material_difference']['base_mm3'] == 0
+assert inspect_edit(multiple, [enclosing])[0]['outcome'] == 'failed'
+report['empty_edit_complement_detects_additions'] = True
+
+
+def plate(radius):
+    return cq.Solid.makeBox(68,36,6,cq.Vector(-34,-18,0)).cut(cq.Solid.makeCylinder(radius,6))
+keep = dict(protected, scope={'allowed_change': {'start_mm':[0,0,0], 'end_mm':[0,0,6], 'radius_mm':4}})
+def check_outside_bore(solid):
+    return measure_checks(solid,[keep], acceptance_version='engineering-acceptance.v2',
+        comparison_policy_id='occt-confusion-v1', baseline_shape=plate(3), binding_context=context,
+        acceptance_digest='c'*64,artifact_sha256='a'*64)[0]
+assert check_outside_bore(plate(4))['outcome']=='passed'
+outside = plate(4).cut(cq.Solid.makeCylinder(.1,6,cq.Vector(3.5,2.2,0)))
+assert check_outside_bore(outside)['outcome']=='failed'
+assert check_outside_bore(plate(4.1))['outcome']=='failed'
+def bevel(diameter=8, setback=1, selector=None, mouth=False):
+    block = cq.Workplane("XY").box(68,36,6,centered=(True,True,False))
+    result = block.edges(selector).chamfer(setback).faces(">Z").workplane().hole(diameter)
+    return result.edges("%Circle").chamfer(.3).val() if mouth else result.val()
+def check_bevel(candidate, enlarge=True):
+    scope = dict(keep['scope']) if enlarge else {}
+    scope['outer_chamfer_mm'] = 1
+    return measure_checks(candidate, [dict(protected, scope=scope)],
+        acceptance_version='engineering-acceptance.v2', comparison_policy_id='occt-confusion-v1',
+        baseline_shape=plate(3), binding_context=context,
+        acceptance_digest='c'*64,artifact_sha256='a'*64)[0]
+result = check_bevel(bevel())
+assert result['outcome'] == 'passed', result
+assert len(result['details']['material_difference']['baseline_edges']) == 12
+assert check_bevel(bevel(6), False)['outcome'] == 'passed'
+for candidate in (bevel(6), bevel(8.2), bevel(selector='>Z'), bevel(setback=.8), bevel(mouth=True)):
+    assert check_bevel(candidate)['outcome'] == 'failed'
+report['outer_chamfer_and_bore_mouth'] = True
+assert shape_digest(part) == original_shape_digest
+report['mating_volume_and_edit_complement'] = True
 obstruction = cq.Solid.makeBox(10, 2, 10, cq.Vector(-5, -1, 5))
 row = measure_checks(cq.Compound.makeCompound([part.copy(), obstruction]), [check(axis=[0, 1, 0])])[0]
 assert row['outcome'] == 'indeterminate', row

@@ -14,9 +14,14 @@ import type {
   DurableChangeSetDetail,
 } from "../../types/engineering";
 import { InlineState, WorkspaceDialog } from "../common/WorkspaceOverlay";
+import { engineeringSourceLabel } from "../../utils/engineeringLabels";
+import NativeReviewPanel from "./NativeReviewPanel";
 
+
+const reviewNoteLimit = 4000;
 
 interface ChangeSetDialogProps {
+  documentId?: string;
   initialReviewNote?: string;
   open: boolean;
   panelId: string;
@@ -71,6 +76,7 @@ function acceptanceBlockLabel(
 }
 
 export default function ChangeSetDialog({
+  documentId,
   open,
   panelId,
   activeSnapshotId,
@@ -89,7 +95,10 @@ export default function ChangeSetDialog({
   const [busy, setBusy] = useState<"apply" | "accept" | "rollback" | "modify" | null>(null);
   const actionLock = useRef<number | null>(null);
   const restoring = !!busy || status !== "success";
+  const [previewBlocked, setPreviewBlocked] = useState(false);
   const [reviewNote, setReviewNote] = useState("");
+  const noteLength = Array.from(reviewNote).length;
+  const noteTooLong = noteLength > reviewNoteLimit;
   const noteFromChat = useRef(initialReviewNote);
   const [detail, setDetail] = useState<DurableChangeSetDetail | null>(null);
   const generation = useRef(0);
@@ -374,12 +383,14 @@ export default function ChangeSetDialog({
 
   return (
     <WorkspaceDialog
-      description="仅展示版本快照、任务结果、参数、几何指标、文件引用和验证记录能够证实的变化；缺失证据保持未知。"
+      description={changeSet?.validation.nativeReview
+        ? "核对候选模型和独立检查结果。"
+        : "仅展示版本快照、任务结果、参数、几何指标、文件引用和验证记录能够证实的变化；缺失证据保持未知。"}
       footer={(
         <div className="flex flex-wrap items-center justify-end gap-2">
           <span className="mr-auto type-caption text-[var(--faint)]">
             {changeSet?.source === "durable"
-              ? `审查状态：${changeSet.reviewStatus || "未知"}`
+              ? changeSet.reviewStatus === "pending_review" ? "候选模型已生成，待审阅" : `审查状态：${changeSet.reviewStatus || "未知"}`
               : "当前为兼容快照审查；持久 Change Set 建立后可执行接受与提交。"}
           </span>
           {changeSet?.reviewStatus === "pending_review" && acceptanceHint ? (
@@ -398,14 +409,14 @@ export default function ChangeSetDialog({
               onClick={() => void runAction(requestModification)}>同步后继续修改</button> : null}
           {changeSet && (changeSet.source !== "durable" || changeSet.reviewStatus === "pending_review") &&
             <button className="workspace-button" type="button"
-              disabled={restoring || (changeSet.source === "durable" ? !detail?.can_review : !onAskAgent)}
+              disabled={restoring || noteTooLong || (changeSet.source === "durable" ? !detail?.can_review : !onAskAgent)}
               onClick={() => void runAction(requestModification)}>
               {busy === "modify" ? "正在提交修改意见…" : "请求修改"}
             </button>}
           <button
             className="workspace-button"
             disabled={
-              !changeSet?.baseRevisionId
+              !changeSet?.baseRevisionId || noteTooLong
               || (changeSet?.source === "durable" && (changeSet.reviewStatus === "committed" ? detail?.can_rollback !== true : detail?.can_review !== true))
               || (changeSet?.source !== "durable" && !onRestore)
               || restoring
@@ -429,17 +440,17 @@ export default function ChangeSetDialog({
           {detail?.status === "pending_review" && detail.can_review && !(detail.can_commit && canCommit) ? <button
             aria-describedby={acceptanceHint ? "change-set-acceptance-hint" : undefined}
             className="workspace-button"
-            disabled={!acceptanceReady || restoring}
+            disabled={!acceptanceReady || restoring || previewBlocked || noteTooLong}
             onClick={() => void runAction(accept)}
             type="button"
           >
             {busy === "accept" ? "正在接受变更…" : changeSet?.validation.status === "warning" ? "接受并确认已审阅风险" : "接受变更"}
           </button> : null}
           {detail?.can_commit && canCommit && ["pending_review", "accepted", "committed"].includes(detail.status) ? <button className="workspace-button workspace-button--primary" type="button"
-            disabled={restoring
+            disabled={restoring || (previewBlocked && detail.status !== "committed")
               || (detail.status === "accepted" && !commitReady)
               || (detail.status !== "committed" && (!detail.base_is_current || changeSet?.validation.status === "fail" || changeSet?.validation.status === "unknown"))
-              || (detail.status === "pending_review" && (!detail.can_review || (changeSet?.validation.status === "warning" && !reviewNote.trim())))}
+              || (detail.status === "pending_review" && (noteTooLong || !detail.can_review || (changeSet?.validation.status === "warning" && !reviewNote.trim())))}
             onClick={() => void runAction(apply)}>{busy === "apply" ? "正在核对并应用" : detail.status === "committed" ? "同步已提交版本" : detail.status === "accepted" ? "继续保存" : "应用修改"}</button> : null}
         </div>
       )}
@@ -479,7 +490,10 @@ export default function ChangeSetDialog({
               </div>
             </section>
 
-            <section>
+            {changeSet.validation.nativeReview && <NativeReviewPanel onPreviewBlocked={setPreviewBlocked} review={changeSet.validation.nativeReview}
+              key={changeSet.targetRevisionId} revision={changeSet.targetRevisionId} documentId={documentId} />}
+
+            {(!changeSet.validation.nativeReview || changeSet.parameterChanges.length > 0) && <section>
               <h3 className="type-section-heading  text-[var(--ink)]">参数变化</h3>
               {changeSet.parameterChanges.length ? (
                 <div className="mt-2 overflow-hidden rounded-lg border border-[var(--line)]">
@@ -491,7 +505,7 @@ export default function ChangeSetDialog({
                   ))}
                 </div>
               ) : <p className="mt-2 type-body text-[var(--faint)]">没有父版本参数证据，或已记录参数值未变化。</p>}
-            </section>
+            </section>}
 
             <section className="grid gap-4 sm:grid-cols-2">
               <div>
@@ -518,7 +532,7 @@ export default function ChangeSetDialog({
                   <ul className="mt-2 space-y-1 type-caption text-[var(--faint)]">
                     {changeSet.validation.gates.map((gate) => (
                       <li key={gate.evidenceId || `${gate.gate}:${gate.outcome}`} title={gate.evidenceHash}>
-                        · {gate.gate.toUpperCase()} · {gate.mode === "required" ? "必需" : "建议"} · {gate.outcome === "passed" ? "通过" : gate.outcome === "failed" ? "存在问题" : "未能判定"}
+                        · <span>{engineeringSourceLabel(gate.gate)}</span> · {gate.mode === "required" ? "必需" : "建议"} · {gate.outcome === "passed" ? "通过" : gate.outcome === "failed" ? "存在问题" : "未能判定"}
                       </li>
                     ))}
                   </ul>
@@ -535,12 +549,17 @@ export default function ChangeSetDialog({
                 审查意见
                 <textarea
                   className="mt-2 min-h-20 w-full resize-y rounded-lg border border-[var(--line)] bg-white px-3 py-2 type-control text-[var(--ink)] outline-none focus:border-[var(--accent)]"
-                  maxLength={4000}
+                  aria-label="审查意见"
+                  aria-invalid={noteTooLong}
+                  aria-describedby={noteTooLong ? "review-note-error" : undefined}
                   onChange={(event) => setReviewNote(event.target.value)}
                   placeholder={changeSet.validation.status === "warning" ? "存在未通过或未能判定项；接受前请填写审阅意见。" : "拒绝或请求修改时必填；接受时可选。"}
                   disabled={restoring || Boolean(detail && detail.status !== "pending_review" && detail.status !== "committed")}
                   value={reviewNote}
                 />
+                {noteTooLong && <span id="review-note-error" className="type-caption text-red-700" role="alert">
+                  <span>内容已保留，请缩短后发送。</span> {noteLength} / {reviewNoteLimit}
+                </span>}
               </label>
             ) : null}
             <details className="ww-review-record">

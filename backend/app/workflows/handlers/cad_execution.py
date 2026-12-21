@@ -7,7 +7,7 @@ import json
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from sqlalchemy import text
 from temporalio import activity
 from app.workflows.execution_support import execution_identity, execution_timeout
@@ -31,7 +31,7 @@ from app.workflows.execution_support import _prepare_agent_execution_attempt
 from app.workflows.execution_support import _heartbeat_loop
 from app.workflows.execution_support import maintain_attempt_lease
 from app.workflows.execution_support import _mark_execution_failure
-from app.workflows.revision_inputs import _freecad_revision_artifact
+from app.workflows.revision_inputs import freecad_revision_artifact, review_base_projection, revision_projection
 from app.workflows.checkpoint_inputs import checkpoint_manifest, checkpoint_artifact, checkpoint_context
 from app.contracts.native_references import NativeReferenceError, validate_catalog, verify_transition
 from app.workflows.constraint_evidence import (persist_failure_snapshot, load_repair_contract, persist_repair_verification,
@@ -344,6 +344,7 @@ async def agent_execute_model(payload: dict[str, Any], *, backend: ExecutionBack
 
 
 async def agent_execute_freecad(payload: dict[str, Any], *, backend: ExecutionBackend,
+                              state_changes: Callable[[dict, dict], dict],
                               constraint_validation: ConstraintRepairValidation) -> dict[str, Any]:
     info = execution_identity()
     request = _agent_v2_request(payload)
@@ -430,6 +431,7 @@ async def agent_execute_freecad(payload: dict[str, Any], *, backend: ExecutionBa
     materialized: dict[str, Path] = {}
     task_inputs: dict[str, str] = {}
     native_topology = None
+    base_state = None
     try:
         native_import = request.operation_context.native_import if request.operation_context else None
         if native_import and not payload.get('checkpoint_manifest_id'):
@@ -448,7 +450,7 @@ async def agent_execute_freecad(payload: dict[str, Any], *, backend: ExecutionBa
                 checkpoint = await checkpoint_manifest(request, candidate_build_id, payload["checkpoint_manifest_id"])
                 artifact = checkpoint_artifact(checkpoint, "fcstd")
             else:
-                artifact = await _freecad_revision_artifact(request, "fcstd")
+                artifact = await freecad_revision_artifact(request, "fcstd")
             base_path = temp_dir / "base.FCStd"
             downloaded = await download_object(
                 str(artifact["object_key"]),
@@ -484,14 +486,7 @@ async def agent_execute_freecad(payload: dict[str, Any], *, backend: ExecutionBa
             if payload.get('checkpoint_manifest_id'):
                 base_state, _ = await checkpoint_context(request, candidate_build_id, payload['checkpoint_manifest_id'])
             else:
-                state_artifact = await _freecad_revision_artifact(request, 'state')
-                state_path = temp_dir / 'base-state.json'
-                state_download = await download_object(str(state_artifact['object_key']), state_path)
-                if (state_download['sha256'] != str(state_artifact['sha256'])
-                        or state_download['size_bytes'] != int(state_artifact['size_bytes'])):
-                    raise ApplicationError('Native reference state failed integrity verification',
-                        type='topology_reference_catalog_invalid', non_retryable=True)
-                base_state = json.loads(state_path.read_text(encoding='utf-8'))
+                base_state = await revision_projection(request)
             if base_state.get('native_topology') is not None:
                 try:
                     native_topology = validate_catalog(base_state['native_topology'], str(artifact['sha256']))
@@ -709,12 +704,14 @@ async def agent_execute_freecad(payload: dict[str, Any], *, backend: ExecutionBa
                 await persist_profile_verification(request, source_id=payload['source_id'], source_hash=source_hash,
                     attempt_id=attempt_id, report=native_report)
             state_path = outcome.files.get('state')
-            output_catalog = (json.loads(state_path.read_text(encoding='utf-8')).get('native_topology')
-                              if state_path else None)
+            saved_state = json.loads(state_path.read_text(encoding='utf-8')) if state_path else None
+            output_catalog = saved_state.get('native_topology') if saved_state else None
             if output_catalog is not None:
                 try:
                     validate_catalog(output_catalog, hashlib.sha256(outcome.files['fcstd'].read_bytes()).hexdigest())
-                    verify_transition(output_catalog, operation_plan.model_dump(mode='json'), native_topology)
+                    verify_transition(output_catalog, operation_plan.model_dump(mode='json'), native_topology,
+                                      imported=bool(native_import and native_import.format == 'fcstd'),
+                                      measured_objects=saved_state['objects'])
                 except NativeReferenceError as exc:
                     raise ApplicationError(str(exc), type=exc.code, non_retryable=True) from exc
             elif native_topology is not None:
@@ -799,6 +796,21 @@ async def agent_execute_freecad(payload: dict[str, Any], *, backend: ExecutionBa
             if payload.get("checkpoint_enabled"):
                 manifest["execution_mode"] = operation_plan.execution_mode
                 manifest["predecessor_checkpoint_id"] = payload.get("checkpoint_manifest_id")
+            if payload.get("native_feedback_v1") and saved_state and not native_import:
+                operations = operation_plan.operations
+                manifest["native_changes"] = {
+                    **state_changes(base_state or {}, saved_state),
+                    "base_fcstd_sha256": declarations[0].sha256 if declarations else None,
+                    "operations": [{"id": op.op_id, "action": op.action} for op in operations[-16:]],
+                    "omitted_operations": max(0, len(operations) - 16),
+                }
+                alternate_base = request.revision_restore or (
+                    request.operation_context and request.operation_context.source_candidate_revision_id)
+                if operation_plan.execution_mode == "final" and (
+                        request.operation == "generate" or payload.get("checkpoint_manifest_id") or alternate_base):
+                    # The construction input may be empty or a checkpoint. Review the complete change.
+                    original = await review_base_projection(request)
+                    manifest["review_changes"] = state_changes(original, saved_state) if original is not None else None
             result_payload = {
                 "status": "succeeded",
                 "attempt_id": str(attempt_id),

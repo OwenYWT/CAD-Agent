@@ -133,6 +133,8 @@ class McadAgentWorkflowV2:
         self._model_jobs_v1 = False
         self._native_repair_budget = None
         self._profile_constraint_handoff_v1 = False
+        self._geometry_progress = False
+        self._measurement_repair_policy = False
         self._repair_accounting_v2 = False
         self._work_accounting = None
         self._solid_count_policy = None
@@ -503,6 +505,24 @@ class McadAgentWorkflowV2:
             },
             suffix=f"generate-operations-{generation_step['step_key']}",
         )
+        if request.get("native_feedback_v1") and generated.get("generator_kind") == "freecad-parameter-probe.v1":
+            if request.get("probe_feedback"):
+                raise ApplicationError("Repeated parameter trial on the same checkpoint",
+                                       type="freecad_probe_repeated", non_retryable=True)
+            key = generation_step["step_key"]
+            observed = await self._activity(
+                "agent_v2.probe_freecad",
+                {**request, "candidate_build_id": candidate_build_id, "step": generation_step,
+                 "step_index": step_index, "run_step_kind": "agent_freecad_operations",
+                 "source_id": generated["source_id"], "source_hash": generated["source_hash"],
+                 "timeout_seconds": 90},
+                suffix=f"probe-{key}", execution=True,
+            )
+            # Older histories contain an inline observation. Replay its recorded
+            # shape while new executions pass only the durable receipt.
+            return {"probe_feedback": observed["receipt"] if "receipt" in observed else observed["observation"]}
+        if "probe_feedback" in request:
+            request = {k: v for k, v in request.items() if k != "probe_feedback"}
         return await self._execute_freecad_operations(
             request=request, plan=plan, candidate_build_id=candidate_build_id, step=step,
             generated=generated, base_state=base_state, run_step_key=generation_step['step_key'],
@@ -671,11 +691,17 @@ class McadAgentWorkflowV2:
                 self._accounting().reserve_checkpoint(f"{kwargs['step']['step_key']}:{index}")
             self._phase = f"executing:freecad:tool-{index}"
             result = await self._freecad_model_step(**kwargs, request=request, turn_index=index)
+            if "probe_feedback" in result:
+                # A trial consumes a turn, never a checkpoint or a candidate artifact.
+                request = {**request, "probe_feedback": result["probe_feedback"]}
+                index += 1
+                continue
             mode = json.loads(result["generated"]["source_code"]).get("execution_mode", "final")
             if mode == "final":
                 return result
             # Only a succeeded, fenced execution can advance this cursor. The
             # next model job loads its verified state from this accepted manifest.
+            request.pop("probe_feedback", None)
             request = {**request, "checkpoint_manifest_id": result["executed"]["staging_manifest_id"]}
             index += 1
 
@@ -740,6 +766,8 @@ class McadAgentWorkflowV2:
         repair_count = int(modeled.get("repair_count") or 0)
         seen_signatures = list(modeled.get("seen_signatures") or [])
         geometry_budget = int(geometry_policy["repair_budget"])
+        failed_readings = set()
+        attempted_sources = set()
         validation_index = 0
         while True:
             validation_index += 1
@@ -839,7 +867,9 @@ class McadAgentWorkflowV2:
                 selection_errors = [row for row in (geometry['report'].get('acceptance') or {}).get('evidence', [])
                     if row['check_id'] in required and row.get('details', {}).get('error_code') == 'acceptance_scope_invalid']
                 measurement_errors = [row for row in (geometry['report'].get('acceptance') or {}).get('evidence', [])
-                    if row['check_id'] in required and row.get('details', {}).get('error_code') == 'acceptance_measurement_failed']
+                    if row['check_id'] in required and (
+                        row.get('details', {}).get('error_code') == 'acceptance_measurement_failed'
+                        or self._measurement_repair_policy and row.get('details', {}).get('cad_source_repair_allowed') is False)]
             preview = self._geometry_preview and geometry_preview_allowed(geometry['report'])
             if preview or (geometry["outcome"] == "passed" and not selection_errors and not measurement_errors):
                 return {
@@ -850,6 +880,19 @@ class McadAgentWorkflowV2:
                     "repair_count": repair_count,
                     "seen_signatures": seen_signatures,
                 }
+            if self._geometry_progress and geometry["outcome"] == "failed" and not (selection_errors or measurement_errors):
+                # This loop has one base and one frozen contract. Ignore transient
+                # manifest IDs, diagnostic prose and unrelated successful probes.
+                evidence = (geometry["report"].get("acceptance") or {}).get("evidence", ())
+                readings = tuple(sorted((row["check_id"], tuple(row["measured"])) for row in evidence
+                                        if row["outcome"] == "failed" and row.get("measured")))
+                if readings and readings in failed_readings:
+                    raise ApplicationError("修复后失败项及读数未变，已停止修改模型。请复核验收对象和测量范围。",
+                        {"evidence_id": geometry["evidence_id"], "readings": readings,
+                         "staging_manifest_id": executed["staging_manifest_id"]},
+                        type="agent_acceptance_review_required", non_retryable=True)
+                failed_readings.add(readings)
+                attempted_sources.add(generated["source_hash"])
             geometry_used = self._stage_used(step['step_key'], 'geometry', repair_count)
             if selection_errors or measurement_errors or geometry["outcome"] != "failed" or geometry_used >= geometry_budget:
                 report = geometry.get("report") or {}
@@ -973,10 +1016,14 @@ class McadAgentWorkflowV2:
                     "step_index": repair_step_index,
                     "seen_signatures": seen_signatures,
                     "base_state": modeled.get("base_state"),
-                    **self._checkpoint_execution_context(modeled),
+                    **self._gate_repair_context(modeled),
                 },
                 suffix=f"repair-geometry-{step['step_key']}-{repair_index:02d}",
             )
+            if self._geometry_progress and repaired["source_hash"] in attempted_sources:
+                raise ApplicationError("修复方案与已失败的方案相同，已停止重复执行。请复核验收条件。",
+                    {"evidence_id": geometry["evidence_id"], "source_hash": repaired["source_hash"]},
+                    type="agent_acceptance_review_required", non_retryable=True)
             modeled = await self._execute_gate_repair(
                 request=request, plan=plan, candidate_build_id=candidate_build_id,
                 modeled={**modeled, 'generated': generated, 'seen_signatures': seen_signatures},
@@ -1143,7 +1190,7 @@ class McadAgentWorkflowV2:
                         "original_step_key": current["step"]["step_key"],
                         "seen_signatures": current.get("seen_signatures") or (),
                         "base_state": current.get("base_state"),
-                        **self._checkpoint_execution_context(current),
+                        **self._gate_repair_context(current),
                         "failure": {
                             "execution_attempt_id": rendered.get("attempt_id"),
                             "category": "validation",
@@ -1294,7 +1341,7 @@ class McadAgentWorkflowV2:
                     **self._reserve_repair(repair_key, current['step']['step_key'], 'dfm'),
                     "seen_signatures": current.get("seen_signatures", []), "base_state": current.get("base_state"),
                     "failure": failure,
-                    **self._checkpoint_execution_context(current),
+                    **self._gate_repair_context(current),
                 }, suffix=repair_key)
                 current = await self._execute_gate_repair(
                     request=request, plan=plan, candidate_build_id=candidate_build_id, modeled=current,
@@ -1341,6 +1388,26 @@ class McadAgentWorkflowV2:
                 prior, repair_key = previous
                 assembly = {**prior, 'optional_repair_failure': {
                     'gate': 'dfm', 'repair_step_key': repair_key, 'error_code': cause.type}}
+
+    def _gate_repair_context(self, modeled):
+        context = self._checkpoint_execution_context(modeled)
+        executed = modeled["executed"]
+        manifest = executed.get("manifest") or {}
+        if manifest.get("native_changes") and manifest.get("source_hash") == modeled["generated"]["source_hash"]:
+            context["repair_observation"] = {
+                "manifest_id": executed["staging_manifest_id"],
+                "changes": manifest["native_changes"],
+            }
+            # Visual/DFM repair must keep the independent checks on this exact candidate.
+            geometry = modeled.get("geometry") or {}
+            report = geometry.get("report") or {}
+            files = manifest.get("outputs", []) + manifest.get("verification_outputs", [])
+            verified = {a["sha256"] for a in report.get("artifacts", [])}
+            if (geometry.get("outcome") == "passed" and report.get("acceptance") and verified
+                    and verified <= {a["sha256"] for a in files}):
+                context["repair_observation"]["passed_checks"] = [
+                    e["check_id"] for e in report["acceptance"]["evidence"] if e["outcome"] == "passed"]
+        return context
 
     @staticmethod
     def _checkpoint_execution_context(modeled):
@@ -1430,7 +1497,10 @@ class McadAgentWorkflowV2:
             self._program_visual_repair = workflow.patched('agent-v2-program-visual-repair-v1')
             self._scoped_geometry_targets = workflow.patched('agent-v2-scoped-geometry-targets-v1')
             self._geometry_preview = workflow.patched('agent-v2-unverified-geometry-preview-v1')
+            self._geometry_progress = workflow.patched('agent-v2-geometry-progress-v1')
+            self._measurement_repair_policy = workflow.patched('agent-v2-measurement-repair-policy-v1')
             design_state_v1 = workflow.patched('agent-v2-design-state-v1')
+            native_feedback_v1 = design_state_v1 and workflow.patched('agent-v2-native-feedback-v1')
             self._phase = "requirements"
             requirements_input = (
                 {**request, "engineering_acceptance_v1": True,
@@ -1449,7 +1519,8 @@ class McadAgentWorkflowV2:
                 if self._cancel_reason is not None:
                     return await self._record_cancel(request)
                 if 'question_id' not in requirements:
-                    if 'confirmed_output_formats' in requirements:
+                    if ('confirmed_output_formats' in requirements
+                            and not (request.get('operation_context') or {}).get('output_formats_explicit')):
                         request = {**request, 'output_formats':requirements['confirmed_output_formats']}
                     if 'drawing_checks' in requirements:
                         request = {**request, 'drawing_checks':requirements['drawing_checks']}
@@ -1565,6 +1636,8 @@ class McadAgentWorkflowV2:
                     request = {**request, 'profile_replanning_v1': True}
                 if self._freecad_checkpoints_v1:
                     request = {**request, "checkpoint_enabled": True}
+                    if native_feedback_v1:
+                        request["native_feedback_v1"] = True
                 plan_step_index, step = next(
                     (index, item)
                     for index, item in reversed(

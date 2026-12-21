@@ -369,8 +369,10 @@ class ModificationPlan(BaseModel):
 _VALID_FORMATS = {"step", "stl", "dxf", "svg"}
 
 
-def _validate_output_formats(v: list[str]) -> list[str]:
+def validate_output_formats(v: list[str]) -> list[str]:
     """Reject unknown output formats (was declared but never enforced)."""
+    if not v:
+        raise ValueError("output_formats cannot be empty")
     bad = [f for f in v if f not in _VALID_FORMATS]
     if bad:
         raise ValueError(
@@ -425,7 +427,7 @@ class GenerateRequest(DurableRequestIdentity):
     manufacturing_profile: ManufacturingProfile | None = None
     output_formats: list[str] = ["step", "stl"]
 
-    _check_formats = field_validator("output_formats")(_validate_output_formats)
+    _check_formats = field_validator("output_formats")(validate_output_formats)
 
 
 class ModifyRequest(DurableRequestIdentity):
@@ -438,14 +440,14 @@ class ModifyRequest(DurableRequestIdentity):
     expected_state_version: int | None = Field(default=None, ge=0, strict=True)
     selection_context: SelectionContextV1 | None = None
 
-    _check_formats = field_validator("output_formats")(_validate_output_formats)
+    _check_formats = field_validator("output_formats")(validate_output_formats)
 
 
 class ExecuteRequest(DurableRequestIdentity):
     code: str = Field(..., min_length=1, max_length=50000)
     output_formats: list[str] = ["step", "stl"]
 
-    _check_formats = field_validator("output_formats")(_validate_output_formats)
+    _check_formats = field_validator("output_formats")(validate_output_formats)
 
 
 class FeedbackRequest(BaseModel):
@@ -526,6 +528,7 @@ class DurableConfirmationProjection(BaseModel):
     reason: str
     plan_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     affected_objects: list[DurableAffectedObject]
+    selection_context: SelectionContextV1 | None = None
 
 
 class DurableDesignQuestionProjection(BaseModel):

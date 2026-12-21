@@ -143,7 +143,9 @@
         "app.freecad.profile_replan",
         "app.freecad.repair_validation",
         "app.freecad.modification_checks",
-        "app.freecad.repair_capabilities"
+        "app.freecad.repair_capabilities",
+        "app.freecad.observations",
+        "app.freecad.parameter_probe"
       ],
       "allowed_dependencies": [
         "P00",
@@ -158,6 +160,7 @@
         "app.agent.durable_planner",
         "app.workflows.handlers.decomposition",
         "app.workflows.handlers.native_generation",
+        "app.workflows.handlers.parameter_probe",
         "app.workflows.handlers.planning",
         "app.workflows.handlers.source_generation",
         "app.workflows.handlers.decomposition",
@@ -645,6 +648,8 @@
     "backend/app/freecad/reference_geometry.py": "M04",
     "backend/app/freecad/release_contracts.py": "P00",
     "backend/app/freecad/selection.py": "M04",
+    "backend/app/freecad/observations.py": "M04",
+    "backend/app/freecad/parameter_probe.py": "M04",
     "backend/app/freecad/semantic_state.py": "M04",
     "backend/app/freecad/sketch_diagnostics.py": "M04",
     "backend/app/freecad/sketch_relations.py": "M04",
@@ -788,6 +793,7 @@
     "backend/app/workflows/handlers/legacy_modeling.py": "M03",
     "backend/app/workflows/handlers/lifecycle.py": "M03",
     "backend/app/workflows/handlers/native_generation.py": "M05",
+    "backend/app/workflows/handlers/parameter_probe.py": "M05",
     "backend/app/workflows/handlers/planning.py": "M05",
     "backend/app/workflows/handlers/review.py": "M02",
     "backend/app/workflows/handlers/source_generation.py": "M05",
@@ -850,10 +856,12 @@
     "frontend/src/components/agent/DesignAnswer.tsx": "P04",
     "frontend/src/components/agent/FailureDiagnostic.tsx": "P04",
     "frontend/src/components/agent/RequirementCard.tsx": "P04",
+    "frontend/src/components/agent/SelectionGrant.tsx": "P04",
     "frontend/src/components/agent/TaskCard.tsx": "P04",
     "frontend/src/components/agent/TaskProgressLine.tsx": "P04",
     "frontend/src/components/agent/agentContext.ts": "P04",
     "frontend/src/components/changes/ChangeSetDialog.tsx": "P04",
+    "frontend/src/components/changes/NativeReviewPanel.tsx": "P04",
     "frontend/src/components/common/BrandMark.tsx": "P04",
     "frontend/src/components/common/DraftLeaveDialog.tsx": "P04",
     "frontend/src/components/common/WorkspaceOverlay.tsx": "P04",
@@ -942,6 +950,7 @@
     "frontend/src/types/release.ts": "P00",
     "frontend/src/types/requirements.ts": "P00",
     "frontend/src/types/scene.ts": "P00",
+    "frontend/src/types/selection.ts": "P00",
     "frontend/src/types/sketch.ts": "P00",
     "frontend/src/utils/engineeringLabels.ts": "P04",
     "frontend/src/utils/manufacturingProfiles.ts": "P04",
@@ -1190,6 +1199,11 @@
       "marker": "CAD_CHECKPOINT_REPLAY_CONTRACT=",
       "job": "mcad-core"
     },
+    "mcad-core/native/freecad_parameter_probe_contract.log": {
+      "kind": "marker",
+      "marker": "CAD_PARAMETER_PROBE_CONTRACT=",
+      "job": "mcad-core"
+    },
     "mcad-core/native/manufacturing-use-cases.log": {
       "kind": "marker",
       "marker": "CAD_MANUFACTURING_USE_CASES_PASSED",
@@ -1377,6 +1391,7 @@
         "freecad_api_contract",
         "freecad_tool_replay_contract",
         "freecad_checkpoint_replay_contract",
+        "freecad_parameter_probe_contract",
         "feature-measurements",
         "machined-features",
         "machined-features-receiver",

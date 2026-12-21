@@ -100,12 +100,12 @@ def _spec(code: str = "result = cq.Workplane('XY').box(1, 1, 1)", **updates):
     return ExecutionSpec(**values)
 
 
-def _freecad_spec():
+def _freecad_spec(params=None):
     task = {
         "schema_version": "mcad-capability-task.v1",
         "capability": "freecad",
         "operation": "execute",
-        "params": {},
+        "params": params or {},
         "inputs": {},
     }
     code = json.dumps(task, sort_keys=True)
@@ -165,6 +165,16 @@ def _successful_sandbox(tmp_path: Path):
         execution_time_ms=17,
         work_dir=work_dir,
     )
+
+
+@pytest.mark.asyncio
+async def test_disabled_program_cannot_run_from_a_saved_plan(monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, 'freecad_allow_programs', False)
+    backend = PodmanExecutionBackend(image_ref='cad-agent-sandbox:test', runtime_inspector=lambda: _runtime_snapshot())
+    spec = _freecad_spec({'plan': {'operations': [{'action': 'api.execute', 'args': {'source': 'pass'}}]}})
+    outcome = await backend.execute(spec)
+    assert outcome.result.error.code == 'freecad_program_disabled'
 
 
 @pytest.mark.asyncio
@@ -269,12 +279,11 @@ async def test_backend_preserves_structured_freecad_error(tmp_path, error_code, 
     assert "traceback" not in outcome.result.error.model_dump(mode="json")
 
 
-@pytest.mark.asyncio
-async def test_freecad_failure_without_structured_envelope_is_protocol_error(tmp_path):
+async def _freecad_unstructured_failure(tmp_path, error_type):
     sandbox = RecordingSandboxExecutor(SandboxResult(
         success=False,
         files={},
-        error_type="RuntimeError",
+        error_type=error_type,
         error_message="unstructured failure",
         traceback=None,
         execution_time_ms=2,
@@ -286,8 +295,19 @@ async def test_freecad_failure_without_structured_envelope_is_protocol_error(tmp
         runtime_inspector=lambda: _runtime_snapshot(),
     )
 
-    outcome = await backend.execute(_freecad_spec())
+    return await backend.execute(_freecad_spec())
 
+
+@pytest.mark.asyncio
+async def test_freecad_backend_timeout_is_preserved(tmp_path):
+    outcome = await _freecad_unstructured_failure(tmp_path, "TimeoutError")
+    assert outcome.result.status is ExecutionStatus.TIMED_OUT
+    assert outcome.result.error.code == "execution_timeout"
+
+
+@pytest.mark.asyncio
+async def test_freecad_failure_without_structured_envelope_is_protocol_error(tmp_path):
+    outcome = await _freecad_unstructured_failure(tmp_path, "RuntimeError")
     assert outcome.result.error.code == "sandbox_protocol_error"
     assert outcome.result.error.category is ExecutionErrorCategory.INFRASTRUCTURE
 
@@ -379,7 +399,7 @@ async def test_capability_adapter_forwards_revision_fence_and_typed_multi_output
         artifact_media_type="application/octet-stream",
         mode="3d",
         timeout_seconds=120,
-        output_bytes=64 * 1024 * 1024,
+        output_bytes=4 * 1024 * 1024,
         expected_base_revision_id="revision-base-1",
         declared_outputs={
             "fcstd": "application/vnd.freecad.fcstd",
@@ -389,6 +409,9 @@ async def test_capability_adapter_forwards_revision_fence_and_typed_multi_output
     )
 
     assert backend.spec.expected_base_revision_id == "revision-base-1"
+    assert backend.spec.limits.output_bytes == ResourceLimits().output_bytes
+    assert all(output.max_size_bytes == 4 * 1024 * 1024 for output in backend.spec.outputs
+               if output.name != "capability-result")
     assert {output.name for output in backend.spec.outputs} == {
         "fcstd",
         "state",

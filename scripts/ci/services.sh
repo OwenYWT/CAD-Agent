@@ -14,7 +14,9 @@ if [[ $action == down ]]; then
   owner=$(cat "$receipt")
   for name in temporal minio postgres; do
     owned=$("$runtime" inspect "$scope-$name" --format '{{index .Config.Labels "cad.ci.owner"}}' 2>/dev/null || true)
-    if [[ $owned == "$owner" ]]; then "$runtime" rm --force "$scope-$name"; fi
+    # PostgreSQL and MinIO images declare anonymous volumes. Remove only the
+    # volumes attached to this invocation's containers along with the containers.
+    if [[ $owned == "$owner" ]]; then "$runtime" rm --force --volumes "$scope-$name"; fi
   done
   owned=$("$runtime" network inspect "$scope" --format '{{index .Labels "cad.ci.owner"}}' 2>/dev/null || true)
   if [[ $owned == "$owner" ]]; then "$runtime" network rm "$scope"; fi

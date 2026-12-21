@@ -61,7 +61,7 @@ def _modeling_outputs(step: AgentPlanStep, mode: str) -> tuple[OutputDeclaration
     )
 
 
-async def _stored_execution_result(
+async def stored_execution_result(
     connection,
     *,
     workflow_id: UUID,
@@ -243,7 +243,7 @@ async def _prepare_execution_attempt(
     )
 
 
-async def _prepare_agent_execution_attempt(
+async def prepare_agent_execution_attempt(
     payload: dict[str, Any],
     *,
     temporal_attempt: int,
@@ -643,7 +643,7 @@ def interrupted_execution_status(details) -> ExecutionStatus:
     return ExecutionStatus.CANCELLED
 
 
-async def _mark_execution_failure(
+async def mark_execution_failure(
     payload: dict[str, Any],
     *,
     attempt_id: UUID,
@@ -752,3 +752,9 @@ _MODELING_MEDIA_TYPES = {
     "json": "application/json",
     "state": "application/json",
 }
+
+
+# Older handlers still import these names.
+_mark_execution_failure = mark_execution_failure
+_stored_execution_result = stored_execution_result
+_prepare_agent_execution_attempt = prepare_agent_execution_attempt

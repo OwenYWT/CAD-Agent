@@ -13,7 +13,7 @@ from sqlalchemy import text
 from app.config import Settings
 from app.contracts.provider_budget import ProviderBudgetError, provider_budget_context
 from app.db import tenant_transaction
-from app.llm import create_llm_client
+from app.llm import ProviderStreamInterrupted, create_llm_client
 from app.services import llm_usage, model_jobs as jobs
 from app.workflows.errors import planning_error
 from tests.postgres.test_model_jobs import request_job
@@ -36,9 +36,12 @@ async def wire_server(mode, received):
                 received.append(await reader.readexactly(size))
                 if mode == 'wait_for_disconnect':
                     await reader.read()
-                if mode == 'stream_eof':
+                if mode in {'stream_eof', 'stream_no_finish'}:
+                    # Closing a connection-delimited HTTP response is valid even
+                    # if the provider never finished the actual SSE message.
+                    length = b'Content-Length: 1000\r\n' if mode == 'stream_eof' else b''
                     writer.write(b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n'
-                                 b'Content-Length: 1000\r\nConnection: close\r\n\r\n'
+                                 + length + b'Connection: close\r\n\r\n'
                                  b'data: {"id":"partial","object":"chat.completion.chunk",'
                                  b'"created":1,"model":"deepseek-flash","choices":[]}\n\n')
                     await writer.drain()
@@ -101,6 +104,17 @@ async def test_tls_failure_before_http_releases_only_money_and_preserves_diagnos
 
 
 @pytest.mark.asyncio
+async def test_lost_response_headers_do_not_repeat_dispatch_without_budget_cap():
+    received = []
+    async with wire_server('http_eof', received) as endpoint:
+        with pytest.raises(ProviderStreamInterrupted) as failure:
+            await invoke(None, endpoint, stream=True)
+    assert len(received) == 1
+    assert planning_error(failure.value).non_retryable
+    assert isinstance(failure.value.__cause__, APIConnectionError)
+
+
+@pytest.mark.asyncio
 async def test_reply_lost_after_send_retains_money_and_original_error_in_saved_job(budget_job):
     job, port = budget_job
     received = []
@@ -117,10 +131,11 @@ async def test_reply_lost_after_send_retains_money_and_original_error_in_saved_j
     assert all(a['held'] == Decimal('2.62144') and a['settled'] == 0 for a in await accounts(job))
     async with tenant_transaction(job['tenant_id'], job['principal_id']) as conn:
         saved = (await conn.execute(text('SELECT error FROM model_jobs WHERE id=:id'), job)).scalar_one()
-    assert saved['code'] == 'provider_budget_exhausted'
-    assert 'APIConnectionError' in saved['message']
+    assert saved['code'] == 'ProviderStreamInterrupted'
+    assert '未自动重发' in saved['message']
     details = saved['details'][0]
-    assert details['retry_blocked']['code'] == 'provider_budget_exhausted'
+    assert len(details['provider_attempts']) == 1
+    assert 'APIConnectionError' in str(details['provider_attempts'][0]['cause_chain'])
     assert details['provider_attempts'][0]['transport']['request_headers_started'] is True
     assert details['provider_attempts'][0]['transport']['failure_phase'] == 'http11.receive_response_headers.failed'
     assert 'RemoteProtocolError' in str(details['provider_attempts'][0]['cause_chain'])
@@ -134,7 +149,7 @@ async def test_tls_error_after_redirect_cannot_release_original_send(budget_job)
     sent, handshakes = [], []
     async with wire_server('tls_eof', handshakes) as target:
         async with wire_server(target + '/chat/completions', sent) as source:
-            with pytest.raises(ProviderBudgetError) as failure:
+            with pytest.raises(ProviderStreamInterrupted) as failure:
                 await invoke(port, source)
     assert len(sent) == len(handshakes) == 1
     rows, _ = await ledger(job)
@@ -209,11 +224,29 @@ async def test_stream_disconnect_keeps_unsettled_money(budget_job):
     job, port = budget_job
     received = []
     async with wire_server('stream_eof', received) as endpoint:
-        with pytest.raises(httpx.RemoteProtocolError):
+        with pytest.raises(ProviderStreamInterrupted) as interrupted:
             await invoke(port, endpoint, stream=True)
+    assert isinstance(interrupted.value.__cause__, httpx.RemoteProtocolError)
+    failure = planning_error(interrupted.value)
+    assert failure.type == 'ProviderStreamInterrupted' and failure.non_retryable
+    assert '未自动重发' in failure.message and 'RemoteProtocolError' not in failure.message
+    assert 'RemoteProtocolError' in str(failure.details[0]['provider_attempts'][0]['cause_chain'])
     rows, _ = await ledger(job)
     assert len(received) == len(rows) == 1 and rows[0]['status'] == 'unknown'
     assert all(a['held'] == Decimal('2.62144') for a in await accounts(job))
+
+
+@pytest.mark.asyncio
+async def test_http_complete_without_terminal_choice_is_not_retried(budget_job):
+    job, port = budget_job
+    received = []
+    async with wire_server('stream_no_finish', received) as endpoint:
+        with pytest.raises(ProviderStreamInterrupted) as interrupted:
+            await invoke(port, endpoint, stream=True)
+    failure = planning_error(interrupted.value)
+    assert failure.type == 'ProviderStreamInterrupted' and failure.non_retryable
+    rows, _ = await ledger(job)
+    assert len(received) == len(rows) == 1 and rows[0]['status'] == 'unknown'
 
 
 @pytest.mark.asyncio

@@ -102,7 +102,9 @@ async def claim(operations: Collection[str] = DURABLE_OPERATIONS) -> dict | None
             lease_until=now()+(:lease * interval '1 second')
             FROM next WHERE j.id=next.id RETURNING j.*"""),
             {'lease': LEASE_SECONDS, 'operations': list(operations)})).mappings().one_or_none()
-        return dict(row) if row else None
+    if row and row['generation'] > 1:
+        await PgProviderBudget(row).close_superseded_attempts()
+    return dict(row) if row else None
 
 
 async def renew(job: dict) -> bool:

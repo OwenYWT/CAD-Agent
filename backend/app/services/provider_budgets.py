@@ -251,9 +251,27 @@ class PgProviderBudget:
             row = await self._reservation(conn, reservation)
             if row['status'] not in {'dispatch_claimed', 'unknown'}:
                 return
-            await conn.execute(text("UPDATE provider_budget_reservations SET status='unknown',updated_at=now() WHERE id=:id"), {'id': row['id']})
-            await self._event(conn, row['id'], 'unknown', {'reason': reason,
-                **({'diagnostics': diagnostics} if diagnostics is not None else {})})
+            await self._unknown(conn, row, reason, diagnostics)
+
+    async def _unknown(self, conn, row, reason, diagnostics=None):
+        await conn.execute(text("UPDATE provider_budget_reservations SET status='unknown',updated_at=now() WHERE id=:id"), {'id': row['id']})
+        await self._event(conn, row['id'], 'unknown', {'reason': reason,
+            **({'diagnostics': diagnostics} if diagnostics is not None else {})})
+
+    async def close_superseded_attempts(self):
+        # Only a committed takeover fences out further dispatch by the old worker.
+        # Leave durable replies to the settlement queue and accept late receipts.
+        async with self._transaction(fenced=False) as conn:
+            rows = (await conn.execute(text("""
+                SELECT * FROM provider_budget_reservations
+                WHERE model_job_id=:id AND generation<:generation AND status IN ('reserved','dispatch_claimed')
+                  AND response IS NULL AND receipt IS NULL ORDER BY id FOR UPDATE
+            """), dict(self.job))).mappings().all()
+            for row in rows:
+                if row['status'] == 'reserved':
+                    await self._release(conn, row, 'dispatch_never_claimed')
+                else:
+                    await self._unknown(conn, row, 'worker_generation_replaced')
 
     async def _accounts(self, conn, identity):
         return (await conn.execute(text('''SELECT a.* FROM provider_budget_accounts a
@@ -344,13 +362,16 @@ class PgProviderBudget:
                 and row['response'] is None and row['receipt'] is None)
             if row['status'] != 'reserved' and not proven_unsent:
                 raise _error('provider_dispatch_ambiguous', 'A dispatch claim prevents an unproven refund')
-            for account in await self._accounts(conn, row['id']):
-                await conn.execute(text('UPDATE provider_budget_accounts SET held=held-:amount WHERE id=:id'),
-                                   {'id': account['id'], 'amount': row['reserved_amount']})
-            await conn.execute(text("UPDATE provider_budget_reservations SET status='released_unsent',updated_at=now() WHERE id=:id"), {'id': row['id']})
-            await self._event(conn, row['id'], 'released_unsent', {
-                'proof': 'connection_failed_before_http' if proven_unsent else 'dispatch_never_claimed',
-                **({'diagnostics': diagnostics} if diagnostics is not None else {})})
+            await self._release(conn, row, 'connection_failed_before_http' if proven_unsent else 'dispatch_never_claimed',
+                                diagnostics)
+
+    async def _release(self, conn, row, proof, diagnostics=None):
+        for account in await self._accounts(conn, row['id']):
+            await conn.execute(text('UPDATE provider_budget_accounts SET held=held-:amount WHERE id=:id'),
+                               {'id': account['id'], 'amount': row['reserved_amount']})
+        await conn.execute(text("UPDATE provider_budget_reservations SET status='released_unsent',updated_at=now() WHERE id=:id"), {'id': row['id']})
+        await self._event(conn, row['id'], 'released_unsent', {
+            'proof': proof, **({'diagnostics': diagnostics} if diagnostics is not None else {})})
 
 
 async def recover_next_settlement():

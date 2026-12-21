@@ -14,6 +14,7 @@ import Part
 import freecad_entry as runner
 from freecad_native_references import NativeReferences, NativeReferenceError
 from freecad_native_reference_contracts import verify_transition
+from freecad_parameter_probe import run_probe
 
 
 def plate_plan(*, width=40, depth=30, centers=((10,15),(30,15))):
@@ -45,6 +46,21 @@ def run(root, name, plan, base=None, *, catalog_override=None):
         inputs['base'] = 'base.FCStd'
     return runner.run_task({'schema_version': 'mcad-capability-task.v1', 'capability': 'freecad',
         'operation': 'execute', 'inputs': inputs, 'params': params})
+
+
+class RecomputeTrace:
+    """Record kernel callbacks, including any extra work during file reload."""
+    def __init__(self):
+        self.objects = []
+        self.batches = []
+
+    def slotRecomputedObject(self, obj):
+        self.objects.append(obj.Name)
+
+    def slotRecomputedDocument(self, doc):
+        if self.objects:
+            self.batches.append(self.objects)
+            self.objects = []
 
 
 def main(root):
@@ -94,7 +110,15 @@ def main(root):
         {'op_id':'move-center','action':'sketch.set_constraint','args':{'sketch':'Holes','constraint_index':constraint['index'],
             'expected_type':'DistanceX','value_mm':13}},
         {'op_id':'export-moved','action':'document.export','args':{'formats':['fcstd','step'],'basename':'model'}}]}
-    moved=run(root,'moved',move,edited)
+    trace = RecomputeTrace()
+    App.addDocumentObserver(trace)
+    try:
+        moved=run(root,'moved',move,edited)
+    finally:
+        App.removeDocumentObserver(trace)
+    print('NATIVE_RECOMPUTES=' + json.dumps(trace.batches))
+    assert any({'Holes', 'Hole', 'Chamfer'} <= set(batch) and
+               {'Profile', 'Pad'}.isdisjoint(batch) for batch in trace.batches), trace.batches
     moved_doc=App.openDocument(moved['files']['fcstd'])
     try:
         for shape in (moved_doc.Body.Tip.Shape,Part.read(moved['files']['step'])):
@@ -160,15 +184,31 @@ def main(root):
             'schema_version':'freecad-operation-plan.v1','document_name':'Import','operations':[
                 {'op_id':'inspect','action':'document.inspect','args':{}},
                 {'op_id':'export','action':'document.export','args':{'formats':['fcstd','step'],'basename':'model'}}]}}})
-    imported_catalog = json.loads(Path(imported['files']['state']).read_text())['native_topology']
-    assert imported_catalog['objects'] == {} and imported_catalog['uses'] == []
+    imported_state = json.loads(Path(imported['files']['state']).read_text())
+    imported_catalog = imported_state['native_topology']
+    verify_transition(imported_catalog, {'operations':[]}, imported=True, measured_objects=imported_state['objects'])
+    assert not imported_catalog['uses']
+    imported_owner = imported_catalog['objects']['Hole']
+    assert imported_owner['origin'] == {'snapshot_sha256': hashlib.sha256(Path(imported['files']['fcstd']).read_bytes()).hexdigest()}
+    # The injected document property cannot restore the old reference, even
+    # if the kernel maps the same curve after the import.
+    new_rim = next(r for r in imported_owner['references'] if r['mapped_name'] == reference['mapped_name'])
+    assert new_rim['reference_id'] != reference['reference_id']
+    imported_edit = deepcopy(plan)
+    imported_edit['operations'][1]['args']['selector']['reference_id'] = new_rim['reference_id']
+    changed_import = run(root, 'changed-import', imported_edit, imported)
+    changed_catalog = json.loads(Path(changed_import['files']['state']).read_text())['native_topology']
+    verify_transition(changed_catalog, imported_edit, imported_catalog)
+    assert changed_catalog['uses'][0]['reference_id'] == new_rim['reference_id']
     api_plan = {'schema_version':'freecad-operation-plan.v1','document_name':'API','operations':[
         {'op_id':'program','action':'api.execute','args':{'source':'document.Hole.Diameter=9\ndocument.recompute()'}},
         {'op_id':'export','action':'document.export','args':{'objects':['Body'],'formats':['fcstd','step'],'basename':'model'}}]}
     api = run(root, 'api-edit', api_plan, edited)
-    api_catalog = json.loads(Path(api['files']['state']).read_text())['native_topology']
-    assert api_catalog['objects'] == {} and api_catalog['uses'] == []
-    verify_transition(api_catalog, api_plan, after)
+    api_state = json.loads(Path(api['files']['state']).read_text())
+    api_catalog = api_state['native_topology']
+    assert api_catalog['objects']['Hole']['references'] and not api_catalog['uses']
+    assert api_catalog['objects']['Hole']['incarnation'] != after['objects']['Hole']['incarnation']
+    verify_transition(api_catalog, api_plan, after, measured_objects=api_state['objects'])
     # Inspect the real dependent link, not just the continued existence of its owner.
     dependent_doc = App.openDocument(edited['files']['fcstd'])
     try:
@@ -185,6 +225,32 @@ def main(root):
         else:raise AssertionError('dependent dress-up silently changed its source edge')
         rejected.append('dependent-retargeted')
     finally:App.closeDocument(dependent_doc.Name)
+    # A valid solid can still have the chamfer on the wrong rim. Observe the
+    # failure and verify that the following trial starts with the original link.
+    probe_dir = root / 'probe'
+    probe_dir.mkdir()
+    shutil.copyfile(edited['files']['fcstd'], probe_dir/'base.FCStd')
+    parameter = next(p for p in json.loads(Path(edited['files']['state']).read_text())['parameters']
+                     if p['id'] == 'Hole.Diameter')
+    edits = [[dict(object='Hole', property='Diameter', value=v, unit=parameter['unit'],
+                   expected_property_type=parameter['property_type'])] for v in (7, 6)]
+    def set_and_retarget(doc, args):
+        runner._property_set(doc, args)
+        if args['value'] == 7:
+            doc.Chamfer.Base = (doc.Hole, [wrong['subelement_name']])
+            doc.recompute()
+            assert doc.Chamfer.Shape.isValid()
+    run_probe({'inputs': {'base': 'base.FCStd'}, 'params': {
+        'schema_version': 'freecad-parameter-probe.v1', 'native_topology': after,
+        'expected_revision_id': selector['revision_id'], 'fcstd_sha256': after['fcstd_sha256'],
+        'source_hash': '1'*64, 'objects': ['Chamfer'], 'cases': edits}},
+        probe_dir, probe_dir, dispatch={**runner.DISPATCH, 'property.set':set_and_retarget},
+        validate=runner._validate_document)
+    trials = json.loads((probe_dir/'probe.json').read_text())['cases']
+    assert trials[0].get('error_code') == 'topology_dependency_changed', trials
+    assert trials[1]['status'] == 'observed' and trials[1]['measurements'][0]['status'] == 'measured', trials
+    assert hashlib.sha256((probe_dir/'base.FCStd').read_bytes()).hexdigest() == after['fcstd_sha256']
+    rejected.append('probe-retargeted')
     # Exercise both native cut types and both dress-ups on the symmetric pair.
     variants = []
     for cut_type, dressup in (('hole','fillet'), ('pocket','fillet'), ('pocket','chamfer')):
@@ -224,7 +290,7 @@ def main(root):
         variants.append(name)
     assert catalog['fcstd_sha256']==hashlib.sha256(Path(original['files']['fcstd']).read_bytes()).hexdigest()
     print('CAD_NATIVE_REFERENCE_CONTRACT=' + json.dumps({'passed': True, 'same_hole_after_resize': True,
-        'same_hole_after_move_and_reload':True,'beyond_64_elements':True,'rejected':rejected,
+        'recompute_batches': trace.batches, 'same_hole_after_move_and_reload':True,'beyond_64_elements':True,'rejected':rejected,
         'native_and_step_reopened': True, 'import_cannot_forge_origin':True, 'api_clears_origin':True,
         'cut_dressup_variants':variants, 'original_sha256': catalog['fcstd_sha256']}))
 

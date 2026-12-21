@@ -15,6 +15,7 @@ from sqlalchemy import text
 
 from app.db import tenant_transaction
 from app.domain.identity import PrincipalContext
+from app.domain.selection import SelectionContextV1
 from app.domain.projects import Permission
 from app.agent.durable_plan import AgentPlan, ConfirmationPolicy
 from app.domain.requirement_basis import blocking_design_question
@@ -338,6 +339,7 @@ def _confirmation_projection(
     workflow_run_id: UUID,
     plan_event_payload: dict[str, Any] | None,
     workflow_kind: str,
+    request_payload: dict | None = None,
 ) -> dict[str, Any] | None:
     if workflow_status != "waiting_confirmation":
         return None
@@ -356,6 +358,10 @@ def _confirmation_projection(
         if not isinstance(raw_plan, dict):
             raise ValueError("plan payload is missing")
         plan = AgentPlan.model_validate(raw_plan)
+        # Workflows already waiting at deployment have the grant only in the
+        # immutable request. Preserve their original plan hash for confirmation.
+        original = ((request_payload or {}).get("operation_context") or {}).get("selection_context")
+        selection = plan.selection_context or (SelectionContextV1.model_validate(original) if original else None)
         if (
             not bool(plan_event_payload.get("requires_confirmation"))
             or plan.confirmation_policy is not ConfirmationPolicy.REQUIRED
@@ -373,6 +379,7 @@ def _confirmation_projection(
             "workflow_run_id": workflow_run_id,
             "reason": reason,
             "plan_hash": canonical_sha256(raw_plan),
+            **({"selection_context": selection.model_dump(mode="json")} if selection else {}),
             "affected_objects": [
                 item.model_dump(mode="json") for item in plan.affected_objects
             ],
@@ -940,7 +947,7 @@ async def get_task_snapshot(
     if workflow['status'] == 'failed':
         geometry = next((r for r in reversed(validation_rows) if r['gate'] == 'geometry'), None)
         if geometry and geometry['outcome'] == 'failed' and workflow['error_code'] in {
-            'agent_geometry_validation_failed', 'agent_repair_not_allowed'
+            'agent_geometry_validation_failed', 'agent_repair_not_allowed', 'agent_acceptance_review_required'
         }:
             kind = 'geometry'
         elif diagnostic == 'agent.freecad.constraint_diagnostic':
@@ -979,6 +986,7 @@ async def get_task_snapshot(
                 else None
             ),
             workflow_kind=str(workflow["kind"]),
+            request_payload=workflow["request_payload"],
         ),
         "parameters": parameters,
         "parameter_state_sha256": parameter_state_sha256,

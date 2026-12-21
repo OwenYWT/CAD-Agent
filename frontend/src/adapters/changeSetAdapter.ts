@@ -1,10 +1,13 @@
 import type { GenerationResult, ModelSnapshotDetail } from "../types";
 import { parameterDisplayLabel } from "../utils/parameterMapping.ts";
+import { measuredExtents } from "./previewExport.ts";
+import { engineeringMeasurements } from "./engineeringMeasurements.ts";
 import type {
   ChangeSet,
   DurableArtifact,
   DurableChangeSetDetail,
   GeometryMetricChange,
+  NativeReview,
   ParameterChange,
 } from "../types/engineering";
 
@@ -328,6 +331,73 @@ function finiteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+function nativeReview(value: unknown): NativeReview | undefined {
+  const raw = record(value);
+  if (raw?.schema_version !== "freecad-review.v1" || !Array.isArray(raw.objects)
+      || !Array.isArray(raw.checks) || !Array.isArray(raw.unverified)) return;
+  const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : 0;
+  const strings = (values: unknown) => Array.isArray(values)
+    ? values.filter((item): item is string => typeof item === "string") : [];
+  const dimensions = (geometry: unknown) => {
+    const bounds = record(record(geometry)?.bounds_mm);
+    const min = bounds?.min, max = bounds?.max;
+    if (!Array.isArray(min) || !Array.isArray(max)) return;
+    const size = measuredExtents({ min, max });
+    if (!size) return;
+    const center = min.map((low, i) => Number((low + (max[i] - low) / 2).toPrecision(7)));
+    return { size, bounds: { min, max }, center: `(${center.join(", ")}) mm` };
+  };
+  const unit = (u: unknown) => u === "mm" ? " mm" : u === "deg" ? "°" : u === "mm3" ? " mm³" : "";
+  const quantity = (n: unknown, u: unknown) => finiteNumber(n) === null ? "—" : String(n) + unit(u);
+  const objects: NativeReview["objects"] = [];
+  for (const entry of raw.objects) {
+    const row = record(entry);
+    if (!row || typeof row.object !== "string" || !Array.isArray(row.parameters)
+        || (row.change !== "added" && row.change !== "modified" && row.change !== "removed")) return;
+    const before = dimensions(row.before), after = dimensions(row.after);
+    objects.push({
+      name: row.object, change: row.change, before: before?.size, after: after?.size,
+      ...(after && {bounds: after.bounds}),
+      centerChange: row.change === "modified" && before && after && before.center !== after.center
+        ? `${before.center} → ${after.center}` : undefined,
+      fields: strings(row.fields), omitted: count(row.omitted_parameters),
+      parameters: [...row.parameters.flatMap(item => {
+        const p = record(item);
+        return typeof p?.id === "string" ? [{
+          id: p.id, before: quantity(p.before, p.unit_before), after: quantity(p.after, p.unit_after),
+        }] : [];
+      }), ...(Array.isArray(row.constraint_changes) ? row.constraint_changes.flatMap(item => {
+        const c = record(item);
+        if (!c || typeof c.type !== "string" || typeof c.index !== "number") return [];
+        const display = (value: unknown) => c.type === "Angle" && typeof value === "number"
+          ? quantity(Number((value * 180 / Math.PI).toPrecision(7)), "deg") : quantity(value, "mm");
+        return [{ id: `${c.type} [${c.index}]`, before: display(c.before), after: display(c.after) }];
+      }) : [])],
+    });
+  }
+  const checks: NativeReview["checks"] = [];
+  for (const item of raw.checks) {
+    const row = record(item);
+    if (!row || typeof row.id !== "string" || typeof row.condition !== "string") return;
+    const measured = Array.isArray(row.measured) && row.measured.every(Number.isFinite) ? row.measured : [];
+    const [display] = engineeringMeasurements({
+      acceptance_contract: { schema_version: "engineering-acceptance.v2", checks: [{...row, check_id: row.id}] },
+      acceptance: { evidence: [{ check_id: row.id, measured, outcome: row.outcome }] },
+    });
+    checks.push({
+      id: row.id, condition: row.condition,
+      outcome: row.outcome === "passed" || row.outcome === "failed" ? row.outcome : "indeterminate",
+      expected: display.tolerance ? `${display.expected} (${display.tolerance})` : display.expected,
+      measuredLabel: row.kind === "bounding_box" ? "包围盒偏差"
+        : typeof row.hole_group_id === "string" ? "本组实测" : display.measuredLabel,
+      actual: measured.length ? display.measured + (count(row.omitted) ? " …" : "") : "",
+    });
+  }
+  return { comparable: raw.comparable === true, objects, checks, unverified: strings(raw.unverified),
+    omittedObjects: count(raw.omitted_objects), incompleteObjects: count(raw.incomplete_objects),
+    omittedChecks: count(raw.omitted_checks), omittedLimits: count(raw.omitted_unverified) };
+}
+
 function durableParameterChanges(
   summary: Record<string, unknown>,
 ): ParameterChange[] {
@@ -569,6 +639,8 @@ export function adaptDurableChangeSet(
 ): ChangeSet {
   const operationCount = finiteNumber(detail.change_summary.modified_object_count);
   const validation = durableValidation(detail.validation_summary);
+  const review = nativeReview(detail.validation_summary.native_review);
+  if (review) validation.nativeReview = review;
   const risk = durableRisk(detail.risk_summary);
   return {
     id: detail.id,
@@ -580,7 +652,7 @@ export function adaptDurableChangeSet(
     targetVersion: detail.candidate_revision_number,
     requestId: null,
     taskId: detail.source_workflow_run_id || null,
-    modifiedObjectCount: operationCount,
+    modifiedObjectCount: operationCount ?? (review?.comparable ? review.objects.length + review.omittedObjects : null),
     parameterChanges: durableParameterChanges(detail.change_summary),
     code: durableCodeEvidence(detail),
     geometry: durableGeometryEvidence(detail.change_summary),

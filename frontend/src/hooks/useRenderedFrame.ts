@@ -30,11 +30,25 @@ export function useRenderedFrame(frame: RenderedFrame | null, inline?:boolean, n
     const element = renderer.domElement;
     if (!element.isConnected || !element.clientWidth || !element.clientHeight) return;
     const lost = () => {
+      detach.current?.();
+      detach.current = null;
       drawn.current = null;
       notify(null);
     };
+    // A demand-rendered canvas can return to its previous size without
+    // another draw. Its frame remains valid until unmount or context loss.
+    let visible = true;
+    const observer = new ResizeObserver(() => {
+      const next = Boolean(element.clientWidth && element.clientHeight);
+      if (visible !== next && drawn.current === frame) notify(next ? frame : null);
+      visible = next;
+    });
+    observer.observe(element);
     element.addEventListener("webglcontextlost",lost,{once:true});
-    detach.current = () => element.removeEventListener("webglcontextlost",lost);
+    detach.current = () => {
+      observer.disconnect();
+      element.removeEventListener("webglcontextlost",lost);
+    };
     drawn.current = frame;
     const id = frame.kind === "native" ? frame.documentId + ":" + frame.revisionId : frame.url;
     if (inline && lastFade.current !== id && !matchMedia("(prefers-reduced-motion: reduce)").matches) {

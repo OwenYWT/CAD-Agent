@@ -40,6 +40,88 @@ async def generate(provider, state=None):
 
 
 @pytest.mark.asyncio
+async def test_new_sketch_reports_conflicting_coordinates_and_fixed_arc_before_execution(monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "freecad_allow_programs", False)
+    plan = _valid_plan()
+    operations = plan['operations']
+    operations[1]['args']['geometry'] = dict(kind='arc', center=dict(x=3, y=0), radius_mm=1,
+                                            start_angle_deg=0, end_angle_deg=180)
+    operations.insert(2, dict(op_id='line', action='sketch.add_geometry', args=dict(
+        sketch='BaseSketch', geometry=dict(kind='line', start=dict(x=2, y=0), end=dict(x=4, y=0)))))
+    def constrain(name, kind, index, pos=None, **rest):
+        operations.insert(-2, dict(op_id=name, action='sketch.add_constraint', args=dict(
+            sketch='BaseSketch', kind=kind, first=dict(geometry_index=index, point_position=pos), **rest)))
+    constrain('connect', 'coincident', 1, 1, second=dict(geometry_index=0, point_position=2))
+    constrain('left', 'distance_x', 1, 1, value_mm=2)
+    constrain('left-y', 'distance_y', 1, 1, value_mm=0)
+    constrain('right', 'distance_x', 0, 1, value_mm=4)
+    constrain('right-y', 'distance_y', 0, 1, value_mm=0)
+    constrain('arc-radius', 'radius', 0, value_mm=1)
+    corrected = copy.deepcopy(plan)
+    corrected['operations'][-3]['args']['driving'] = False
+    constrain('inconsistent', 'distance_x', 0, 2, value_mm=4)
+    provider = ProviderTurns([call('freecad_execute', plan)], [call('freecad_execute', corrected)])
+    result = await generate(provider)
+    rejection = next(m for m in provider.requests[1]['messages'] if m['role'] == 'tool')
+    reason = json.loads(rejection['content'])
+    assert reason['executed'] is False
+    assert 'left and inconsistent' in reason['error'] and 'arc-radius' in reason['error']
+    assert result.operation_plan.operations[-3].args['driving'] is False
+
+
+@pytest.mark.asyncio
+async def test_program_policy_survives_discovery_and_a_forged_program_call(monkeypatch):
+    from app.config import settings
+    from app.freecad.agent_tools import execution_plan
+
+    monkeypatch.setattr(settings, "freecad_allow_programs", False)
+    with pytest.raises(ValueError, match="freecad_program_disabled"):
+        execution_plan("freecad_execute", {"operations": [{"action": "api.execute"}]})
+    provider = ProviderTurns([call("freecad_describe_operation", {"action": "api.execute"})],
+        [call("freecad_execute_api", {"source": "pass", "objects": ["Body"], "formats": ["fcstd", "step", "stl"]})],
+        [call("freecad_execute", _valid_plan(), "typed")])
+    result = await generate(provider)
+    assert len(provider.requests) == 3
+    for turn in provider.requests:
+        tools = {v["function"]["name"]: v["function"] for v in turn["tools"]}
+        assert 'freecad_execute_api' not in tools
+        assert 'api.execute' not in tools['freecad_describe_operation']['parameters']['properties']['action']['enum']
+    assert result.provenance['tool_calls'][0]['result']['execution_tool'] is None
+    assert 'freecad_program_disabled' in provider.requests[2]['messages'][-1]['content']
+    assert all(op.action != 'api.execute' for op in result.operation_plan.operations)
+
+
+@pytest.mark.asyncio
+async def test_reviewed_construction_discovers_program_submission_only_on_demand():
+    provider = ProviderTurns([call("freecad_describe_operation", {"action": "api.execute"})],
+        [call("freecad_execute_api", {"source": "obj = document.addObject('Part::Box','PartBox')",
+            "objects": ["PartBox"], "formats": ["fcstd", "step"]}, "build")])
+    result = await FreeCADOperationGenerator(client=provider, provenance_reader=_provenance)._complete(
+        user_payload={"task": "generate", "requirements": {"design_state": {"active": [{}]}}},
+        generator_kind="freecad_operations", output_formats=("step",), base_state=None)
+    menus = [{t['function']['name'] for t in r['tools']} for r in provider.requests]
+    assert 'freecad_execute' in menus[0] and 'freecad_execute_api' not in menus[0]
+    assert menus[1] - menus[0] == {'freecad_execute_api'}
+    assert result.operation_plan.operations[0].action == 'api.execute'
+
+
+@pytest.mark.asyncio
+async def test_reviewed_construction_rejects_undiscovered_program_and_recovers_with_typed_plan():
+    provider = ProviderTurns([call("freecad_execute_api", {
+        "source": "obj = document.addObject('Part::Box','PartBox')",
+        "objects": ["PartBox"], "formats": ["fcstd", "step", "stl"]})],
+        [call("freecad_execute", _valid_plan(), "typed")])
+    result = await FreeCADOperationGenerator(client=provider, provenance_reader=_provenance)._complete(
+        user_payload={"task": "generate", "requirements": {"design_state": {"active": [{}]}}},
+        generator_kind="freecad_operations", output_formats=("step", "stl"), base_state=None)
+    rejection = next(m for m in provider.requests[1]["messages"] if m["role"] == "tool")
+    assert "first describe api.execute" in rejection["content"]
+    assert json.loads(rejection["content"])["executed"] is False
+    assert all(op.action != "api.execute" for op in result.operation_plan.operations)
+
+
+@pytest.mark.asyncio
 async def test_discover_describe_and_dispatch_actual_api_operation_contract():
     program = {"op_id": "api", "source": "document.addObject('Part::Box', 'Box')",
                "objects": ["Box"], "formats": ["fcstd", "step", "stl"]}
@@ -142,6 +224,123 @@ def test_discovery_only_recovers_from_a_missing_module(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_dynamic_command_must_submit_typed_operations_and_keeps_its_audit_identity(monkeypatch):
+    from pydantic import BaseModel
+    from app.freecad.agent_tools import AGENT_TOOLS, AgentTool
+
+    class Pad(BaseModel):
+        length_mm: float
+
+    def propose(args, *, required_formats, **_):
+        proposal = _valid_plan()
+        proposal['operations'][2]['args']['length_mm'] = args.length_mm
+        proposal['operations'][-1]['args']['formats'] = list(required_formats)
+        return proposal
+
+    name = 'audit_extrusion'
+    monkeypatch.setitem(AGENT_TOOLS, name, AgentTool(Pad, 'Create extrusion', propose,
+                                                    requires_document=False, submits_plan=True))
+    with pytest.raises(ValueError, match='unknown FreeCAD read tool'):
+        read_tool(name, {'length_mm': 12}, state=None)
+    provider = ProviderTurns([call(name, {'length_mm': 12})])
+    result = await generate(provider)
+    assert result.operation_plan.operations[2].args['length_mm'] == 12
+    assert result.provenance['execution_tool_call']['function']['name'] == name
+    assert 'tool_result' not in result.provenance
+
+    def invalid_program(*args, **kwargs):
+        return {'operations': [{'action': 'api.execute'}]}
+
+    monkeypatch.setitem(AGENT_TOOLS, name, AgentTool(Pad, 'Invalid', invalid_program,
+                                                    requires_document=False, submits_plan=True))
+    provider = ProviderTurns([call(name, {'length_mm': 12})], [call('freecad_execute', _valid_plan())])
+    recovered = await generate(provider)
+    rejection = next(m for m in provider.requests[1]['messages'] if m['role'] == 'tool')
+    assert 'typed operations only' in rejection['content'] and not json.loads(rejection['content'])['executed']
+    assert recovered.provenance['execution_tool_call']['function']['name'] == 'freecad_execute'
+
+
+@pytest.mark.asyncio
+async def test_registered_document_read_binds_its_own_schema_handler_and_receipt(monkeypatch):
+    from pydantic import BaseModel
+    from app.freecad.agent_tools import AgentTool, AGENT_TOOLS
+
+    class Query(BaseModel):
+        target: str
+
+    def bounds(query, *, state, **_):
+        obj = next(obj for obj in state['objects'] if obj['name'] == query.target)
+        return {'bounds': obj.pop('bounds')}
+
+    name = 'audit_read_bounds_xyz'
+    state = {'objects': [{'name': 'Pad', 'bounds': [60, 40, 8], 'properties': {'Length': 60}}]}
+    with monkeypatch.context() as scope:
+        scope.setitem(AGENT_TOOLS, name, AgentTool(Query, 'Read measured bounds', bounds))
+        assert name not in {t['function']['name'] for t in tool_schemas(has_document=False)}
+        with pytest.raises(ValueError, match='verified checkpoint'):
+            read_tool(name, {'target': 'Pad'}, state=None)
+        provider = ProviderTurns([call(name, {'target': 'Pad'})],
+            [call('freecad_execute', _valid_plan(), 'build')])
+        result = await generate(provider, state)
+        spec = next(t['function'] for t in provider.requests[0]['tools'] if t['function']['name'] == name)
+        assert spec['parameters']['required'] == ['target']
+        assert result.provenance['tool_calls'][0]['result'] == {'bounds': [60, 40, 8]}
+        inspection, = result.provenance['inspection_calls']
+        assert inspection['tool'] == name and inspection['request'] == {'target': 'Pad'}
+        assert inspection['result'] == {'bounds': [60, 40, 8]}
+        assert len(provider.requests) == 2
+        assert state['objects'][0]['bounds'] == [60, 40, 8]
+    with pytest.raises(ValueError, match='unknown'):
+        read_tool(name, {'target': 'Pad'}, state=state)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action,dimension", [("feature.fillet", "radius_mm"), ("feature.chamfer", "size_mm")])
+@pytest.mark.parametrize("invalid_owner", ["Body", "Pad"])
+async def test_edge_selector_requires_its_owning_feature_before_dispatch(action, dimension, invalid_owner):
+    state = {"objects": [{"name": "Body", "type_id": "PartDesign::Body"},
+                         {"name": "Pad", "type_id": "PartDesign::Pad"}]}
+    def plan(target, owner):
+        selector = dict(schema_version="topology-selector.v2", backend="freecad",
+                        revision_id="b3a96c07-196f-4eb8-a212-df420617a9c4", object_name=owner,
+                        subelement_kind="edge", reference_id="a" * 64)
+        args = {"name": "Finish", "target": target, dimension: 2, "use_all_edges": False, "selector": selector}
+        return {"operations": [dict(op_id="finish", action=action, args=args), _valid_plan()["operations"][-1]]}
+
+    provider = ProviderTurns([call("freecad_inspect", {"objects": ["Pad"], "fields": ["properties"]})],
+                             [call("freecad_execute", plan("Body", invalid_owner), "invalid")],
+                             [call("freecad_execute", plan("Pad", "Pad"), "corrected")])
+    result = await generate(provider, state)
+    assert result.provenance["execution_tool_call"]["id"] == "corrected"
+    error = next(json.loads(m["content"]) for m in provider.requests[-1]["messages"]
+                 if m.get("tool_call_id") == "invalid")
+    assert error["executed"] is False and "selector.object_name" in error["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [3, 4])
+async def test_corrected_read_does_not_consume_plan_correction_or_extend_total_budget(limit):
+    from app.freecad.contracts import FreeCADPlanningError
+    provider = ProviderTurns(
+        [call("freecad_inspect", {"objects": [f"Pad{i}" for i in range(10)], "fields": ["properties"]})],
+        [call("freecad_inspect", {"objects": ["Pad0"], "fields": ["properties"]})],
+        [call("freecad_execute", {"operations": []}, "invalid")],
+        [call("freecad_execute", _valid_plan(), "corrected")],
+    )
+    turn = FreeCADOperationGenerator(client=provider, provenance_reader=_provenance)._complete(
+        user_payload={"task": "modify"}, generator_kind="freecad_operations", output_formats=("step", "stl"),
+        base_state={"objects": [{"name": "Pad0", "properties": {}}]}, max_tool_calls=limit)
+    if limit == 3:
+        with pytest.raises(FreeCADPlanningError) as stopped:
+            await turn
+        assert stopped.value.code == "agent_tool_budget_exhausted"
+    else:
+        result = await turn
+        assert result.provenance["execution_tool_call"]["id"] == "corrected"
+    assert len(provider.requests) == limit
+
+
+@pytest.mark.asyncio
 async def test_inspection_can_page_beyond_three_calls_without_losing_measured_values():
     provider = ProviderTurns(*[
         [call("freecad_inspect", {"objects": ["Pad"], "fields": ["properties"], "offset": i, "limit": 1}, f"read_{i}")]
@@ -212,6 +411,25 @@ def test_schemas_reuse_runtime_contract_and_do_not_expose_authority_fields():
     described = read_tool("freecad_describe_operation", {"action": "feature.chamfer"}, state=None)
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate({"name": "C", "target": "Body", "size_mm": 1, "edge_scope": "outer"}, described["parameters"])
+
+
+@pytest.mark.parametrize("action,dimension", [("feature.fillet", "radius_mm"), ("feature.chamfer", "size_mm")])
+def test_dressup_discovery_only_offers_executable_edge_selectors(action, dimension):
+    schema = read_tool("freecad_describe_operation", {"action": action}, state=None)["parameters"]
+    owner = dict(backend="freecad", revision_id="b3a96c07-196f-4eb8-a212-df420617a9c4", object_name="Pad")
+    args = {"name": "Finish", "target": "Pad", dimension: 1, "use_all_edges": False}
+    for selector in [
+        dict(owner, schema_version="topology-selector.v1", subelement_kind="edge",
+             geometry="circular", axis="z", extreme="max"),
+        dict(owner, schema_version="topology-selector.v2", subelement_kind="edge", reference_id="a" * 64),
+    ]:
+        jsonschema.validate(dict(args, selector=selector), schema)
+        if "geometry" in selector:
+            selector["geometry"] = "planar"
+        else:
+            selector["subelement_kind"] = "face"
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(dict(args, selector=selector), schema)
 
 
 def test_receipt_does_not_claim_independent_validation_or_saved_version():
@@ -335,3 +553,51 @@ async def test_catalog_repeated_page_stops_with_specific_reason():
     assert caught.value.code == "capability_lookup_stalled"
     assert len(provider.requests) == 3
     assert json.loads(provider.requests[-1]["messages"][-1]["content"])["capability_result"]["repeated"]
+
+
+@pytest.mark.asyncio
+async def test_place_body_returns_type_to_model_before_execution():
+    invalid = _valid_plan()
+    invalid['operations'].insert(-1, dict(op_id='move', action='assembly.place',
+        args=dict(object='Body', translation_mm=[20,0,0])))
+    corrected = _valid_plan()
+    corrected['operations'].insert(-1, dict(op_id='insert', action='assembly.instance',
+        args=dict(object='Copy', source='Body', translation_mm=[20,0,0])))
+    corrected['operations'][-1]['args']['objects'] = ['Copy']
+    turns = ProviderTurns([call('freecad_execute', invalid)], [call('freecad_execute', corrected)])
+    result = await generate(turns)
+    feedback = next(m['content'] for m in turns.requests[1]['messages'] if m['role'] == 'tool')
+    assert 'App::Link' in feedback and 'PartDesign::Body' in feedback
+    assert result.operation_plan.operations[-2].action == 'assembly.instance'
+
+
+def test_opt_in_tool_is_discovered_in_independent_workers(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    package = tmp_path / 'test_adapter-1.0.dist-info'
+    package.mkdir()
+    (package / 'METADATA').write_text('Name: test_adapter\nVersion: 1.0\n')
+    (package / 'entry_points.txt').write_text('[wordswave.freecad_tools]\nmeasure_height = test_adapter:tool\n')
+    (tmp_path / 'test_adapter.py').write_text('''
+from pydantic import BaseModel
+from app.freecad.agent_tools import AgentTool
+class Query(BaseModel):
+    name: str
+def read(args, *, state, **_):
+    return {'height': state[args.name]}
+tool = AgentTool(Query, 'Read checkpoint height', read)
+''')
+    env = {**os.environ, 'PYTHONPATH': os.pathsep.join([str(tmp_path), *sys.path]),
+           'FREECAD_TOOL_EXTENSIONS': '["measure_height"]'}
+    script = '''
+from app.freecad.agent_tools import read_tool, tool_schemas, installed_tools
+assert not installed_tools(())
+def names(available):
+    return {spec['function']['name'] for spec in tool_schemas(has_document=available)}
+assert "measure_height" in names(True) and "measure_height" not in names(False)
+assert read_tool("measure_height", {"name":"Part"}, state={"Part":25}) == {"height":25}
+'''
+    for _ in range(2):
+        subprocess.run([sys.executable, '-c', script], check=True, env=env)

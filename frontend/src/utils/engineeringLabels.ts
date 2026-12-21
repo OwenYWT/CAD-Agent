@@ -14,6 +14,9 @@ const SOURCE_LABELS: Record<string, string> = {
   geometry: "几何检查",
   geometry_validator: "几何验证器",
   vision: "视觉检查",
+  visual: "视觉检查",
+  artifact_integrity: "产物完整性",
+  bom: "物料清单",
   dfm: "制造检查",
 };
 

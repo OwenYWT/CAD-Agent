@@ -10,6 +10,7 @@ import ProjectMembers from "./ProjectMembers";
 import InstanceProperties from "./InstanceProperties";
 import DocumentBranches from "./DocumentBranches";
 import SketchEditor from "./SketchEditor";
+import { dimensionLabels, displayDimension } from "../../adapters/sketchPreview";
 import EngineeringTasks from './EngineeringTasks';
 import DocumentReleases from './DocumentReleases';
 import { WorkOrderFields } from './ReleaseWorkOrder';
@@ -67,6 +68,9 @@ function FeatureProperties({ feature, document, onSubmitted, onReview, operation
   return <div className="ww-inspector-section" data-feature-properties={feature.id}>
     <h3 data-i18n-skip>{feature.label}</h3><p className="type-caption text-[var(--muted)]">{feature.type}</p><details className="type-caption"><summary>对象详情</summary><p>{feature.kernel_name} · {feature.id}</p></details>
     <p className="type-caption">{feature.is_valid === true ? "几何对象有效" : feature.is_valid === false ? "几何对象无效" : "未提供几何检查"}</p>
+    {feature.expressions?.map(binding => <p className="type-caption break-all" key={binding.property}>
+      <code data-i18n-skip>{binding.property} = {binding.expression}</code>
+    </p>)}
     {feature.shape?.volume !== undefined && feature.shape.volume > 0 ? <p className="type-caption">体积 {feature.shape.volume.toFixed(2)} mm³</p> : null}
     {document.can_edit ? <div className="my-2 flex flex-wrap gap-2" aria-label="参数草稿历史"><button type="button" className="workspace-button" disabled={!canUndo || pending || !!submittedId || uncertain} onClick={undo}>撤销草稿</button><button type="button" className="workspace-button" disabled={!canRedo || pending || !!submittedId || uncertain} onClick={redo}>重做草稿</button></div> : null}
     {originalFeature.parameters.map((p) => <label className="my-3 flex items-center gap-2 type-caption" key={p.id}>
@@ -145,6 +149,8 @@ export default function CloudDocumentPanel({ connection, onSubmitted, onReview, 
   if (!document) return <p className="ww-inspector-empty" role="status">{error || "正在读取云文档…"}</p>;
   const currentSection=section || localSection || (document.fcstd ? "features" : "activity");
   const selected = document.features.find((f) => f.id === selectedId);
+  const sketches = document.features.filter(f => f.type === "Sketcher::SketchObject");
+  const dimensions = sketches.reduce((count, sketch) => count + (sketch.sketch_dimensions?.length ?? 0), 0);
   const share = async () => {
     setSharing(true); setCommentError("");
     try { setReviewLink(await createDocumentReviewLink(document.document_id, inviteRole)); setGrantedRole(inviteRole); }
@@ -194,6 +200,17 @@ export default function CloudDocumentPanel({ connection, onSubmitted, onReview, 
     {currentSection==="versions" ? <LocalBridgePanel key={`bridge:${document.document_id}`} document={document} /> : null}
     {currentSection==="features" ? <>
     <div ref={treeRef} className="ww-inspector-section"><ModelTree document={document} selectedId={selectedId} onSelect={select} /></div>
+    {sketches.length > 0 && <details className="ww-inspector-section">
+      <summary><span>草图驱动尺寸</span> · {dimensions}</summary>
+      {sketches.map(sketch => <button type="button" key={sketch.id}
+        className="block w-full py-2 text-left type-caption" onClick={() => select(sketch.id)}>
+        <strong data-i18n-skip>{sketch.label}</strong>
+        {sketch.sketch_dimensions?.map(d => <span className="block" key={d.logical_id ?? d.index}>
+          #{d.index} <span>{d.name || dimensionLabels[d.type]}</span> · {Number(displayDimension(d).toFixed(6))} {d.type === "Angle" ? "°" : "mm"}
+        </span>)}
+        <span className="text-[var(--accent)]">查看草图约束</span>
+      </button>)}
+    </details>}
     {!selected ? <p className="ww-inspector-section type-caption">选择模型对象或特征，查看参数与约束。</p> : null}
     {selected && onSubmitted ? <FeatureProperties key={`${document.document_id}:${selected.id}`} feature={selected} document={document} operations={collaboration?.operations} durable={durable} onSubmitted={onSubmitted} onReview={onReview} /> : selected ? <div className="ww-inspector-section" data-i18n-skip><h3>{selected.label}</h3><p className="type-caption">{selected.type}</p>{selected.parameters.map((p) => <p key={p.id} className="type-caption">{p.property_name}: {p.value} {p.unit}</p>)}</div> : null}
     {collaboration?.leases?.length ? <div className="ww-inspector-section"><h3>正在编辑</h3>{collaboration.leases.map((l) => <p className="type-caption" key={l.feature_id}>{document.features.find((f) => f.id === l.feature_id)?.label || l.feature_id} · {l.display_name || "项目成员"}</p>)}</div> : null}

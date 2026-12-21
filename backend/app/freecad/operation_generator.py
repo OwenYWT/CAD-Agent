@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from app.freecad.semantic_state import bounded_agent_context
+from app.freecad.state_contract import validate_assembly_plan
 from app.freecad.inspection import InspectionRequest, inspect_state, validate_constraint_edit_authority
 from app.freecad.api_catalog import CapabilityQuery
 from app.freecad.agent_tools import (
     EXECUTE_TOOL, API_EXECUTE_TOOL, CONSTRAINT_PATCH_TOOL, FAILURE_INSPECTION_TOOL, PROFILE_PATCH_TOOL, CUT_PATCH_TOOL,
-    discover_capabilities, execution_plan, read_tool, read_failure, tool_schemas, missing_failure_inspection,
+    tool_registry, execution_plan, read_tool, read_failure, tool_schemas, missing_failure_inspection,
 )
-from app.freecad.constraint_patch import PatchRejected, build_patch_context, compile_patch
+from app.freecad.constraint_patch import PatchRejected, build_patch_context, compile_patch, validate_new_sketch_drivers
 import app.freecad.profile_replan as profile_replan
 from app.freecad.repair_differences import rejection_differences
 
@@ -22,12 +23,13 @@ from typing import Any, Callable, Awaitable
 
 from app.agent.durable_plan import AgentPlan
 from app.contracts.acceptance import measurement_feedback
-from app.contracts.acceptance_v2 import decode_acceptance
+from app.contracts.acceptance_v2 import PLANAR_GAP_SCOPE, decode_acceptance
 from app.config import make_llm_client, settings
 from app.freecad.contracts import FreeCADOperationPlan, FreeCADPlanningError, decode_planner_response, capability_schemas, planner_discriminated_shapes
 from app.freecad.edge_intent import validate_chamfer_intent, validate_chamfer_repair
 from app.freecad.operation_identity import scope_plan_to_base
 from app.freecad.selection import validate_selected_operations
+from app.freecad.parameter_probe import PROBE_KIND, PROBE_TOOL, ParameterProbe, probe_targets
 from app.freecad.operation_compiler import (
     compile_common_generation,
     compile_common_modification,
@@ -39,9 +41,9 @@ from app.llm import (
 
 
 _GENERAL_PROMPT = """Model in FreeCAD 26.3 using one tool call at a time. Choose the construction.
-Use freecad_execute_api for a self-contained native Python program, or choose typed operations.
-All installed native APIs are available without a schema lookup. Use freecad_execute for typed
-edits or when it better fits the design. Look up only unknown APIs
+Prefer freecad_execute for construction and edits whenever typed operations cover the design.
+Use freecad_execute_api for a self-contained native Python program when a required operation
+or driving relationship cannot be expressed by typed actions. Look up only unknown APIs
 (freecad_discover) or action arguments (freecad_describe_operation). Never mix execution modes.
 Use unique lowercase op_ids and stable ASCII object names. Export only final solids or Bodies
 by internal Name, excluding operands and reference geometry. Include every required_export_format.
@@ -53,7 +55,10 @@ Boolean results can be compounds. Check len(shape.Solids) and validity. For prec
 shape.optimalBoundingBox(False), since BoundBox may overestimate curved geometry.
 Drive editable dimensions with document.addObject features, expressions and placements.
 Use direct Shape operations for complex geometry as needed. Static shapes do not recompute.
-Use only necessary objects. Avoid verbose comments, printouts and redundant calculations.
+Use only necessary objects. Each solid undergoes a full Boolean interference check. Prefer
+analytic geometry over complex swept or repeated detail where equivalent for the reviewed
+design. Preserve required interfaces, dimensions, features and all frozen checks.
+Avoid verbose comments, printouts and redundant calculations.
 Independent kernel probes measure the final exported material. Keep any construction checks
 specific to the geometry actually built. Avoid speculative API calls and proxy assertions.
 Make through-cut tools extend beyond both ends. Never swallow a failed feature. Report
@@ -61,19 +66,35 @@ actual and expected values on failure. For shared drivers use App::VarSet proper
 linked by setExpression. Add lengths with compatible units in expressions, e.g. "Height + 1 mm".
 A property that does not drive geometry is not an editable dimension.
 Do not save, export, replace the document, access the network or manufacture evidence.
-A separate process reopens and exports the result. Example freecad_execute_api arguments:
-{"source":"<Python>","objects":["Result"],"formats":["fcstd","step","stl"]}
+A separate process reopens and exports the result.
 
 """
 _TYPED_PROMPT = """Use the current acceptance targets. The objective includes history. Later edits replace
 only their stated scope. Never reinstate an older value or a cancelled feature.
 For typed actions, use operations=[{op_id,action,args},...] ending in document.export.
+Put every argument inside args, including export formats and objects. For example
+{"op_id":"export","action":"document.export","args":{"formats":["fcstd","step"],"objects":["Body"]}}.
+Use the required formats and actual Body names. A constrained planar section can use
+sketch.add_profile with geometry {kind:"rectangle",corner:{x,y},width_mm,height_mm}
+or {kind:"circle",center:{x,y},radius_mm}. Use feature.pad with profile and length_mm for
+solid extrusion. A pad grows along the sketch normal by default. feature.pocket and feature.hole
+cut in the opposite direction by default. through_all extends in that direction only. Check the
+stock interval in sketch coordinates. Set reversed=true to cut along the positive normal.
+assembly.place moves an existing single App::Link only. assembly.instance creates one from a
+solid Body at the requested placement. Export the instance, excluding unused source solids.
+Independent Bodies may be constructed directly in their final coordinates.
 property.set accepts editable scalar properties only. It cannot set Placement, vectors, shapes,
 expressions or component paths. For coupled property and placement changes use the native API
 when available. Preserve the driving relationships and recompute before inspecting the result.
 Geometry is tagged, e.g. {"kind":"line","start":{"x":0,"y":0},"end":{"x":5,"y":0}}.
 sketch.create creates its Body. Use frame with origin, normal, x_axis in body coordinates.
 sketch.add_profile already constrains its geometry. Fully constrain raw sketches.
+For sketch.add_constraint, distance_x and distance_y are signed coordinates from the sketch
+origin. Supply first with point_position and value_mm, omit second. Only coincident, equal
+and point_on_object take a second reference.
+For arcs, point positions 1, 2, 3 mean start, end, center. With center and radius driven,
+each endpoint has one angular degree of freedom. Use a coordinate that varies along the
+tangent. At an extremum the radial coordinate is dependent even through a coincident point.
 Use checkpoint only when enabled and an intermediate measurement is useful. Continue from
 the returned state. Execution or inspection alone never approves a model. On failure use
 actual diagnostics to repair the cause, preserving the request and all passing features.
@@ -92,6 +113,16 @@ Available typed actions and required arguments.
     planner_discriminated_shapes(), separators=(',', ':'), sort_keys=True,
 )
 _SYSTEM_PROMPT = _BUILD_PROMPT + "\n- api.execute: use the separate freecad_execute_api tool.\n" + _ACTIONS
+_TYPED_FIRST = """Choose an editable FreeCAD construction using freecad_execute. Prefer a final
+transaction over checkpoints when the operations are already known. Sketch dimensions and
+feature properties are native editable drivers. Do not replace them with Python just to
+create variables. For circle centers driven by a rectangular profile, set center_of to that
+sketch in sketch.add_profile. A fixed coordinate alone stays fixed on future edits.
+Call just one tool per response. Look up missing arguments with freecad_describe_operation.
+Prefer simple constrained profiles over enumerating individual edges and constraints.
+Respect any user restrictions on modeling methods.
+Choose stable unique lowercase op_ids and include every required_export_format.
+""" + _TYPED_PROMPT + _ACTIONS
 _SELECTED_PROMPT = """Edit the selected FreeCAD features only, one tool call at a time.
 Inspect first. property.set accepts editable scalar properties only, never a Placement or vector.
 Use freecad_execute with typed operations limited to the selected target,
@@ -99,6 +130,24 @@ its authorized members and driving sketch. Reading a dependency does not authori
 In document.export include all required_export_formats in formats and omit objects to retain
 existing export roots. Look up unknown arguments with freecad_describe_operation.
 """ + _TYPED_PROMPT + _ACTIONS
+
+
+def _feedback_targets(state, feedback):
+    changes = (feedback or {}).get("changes")
+    if not changes:
+        return None
+    selected = (state.get("selection_context") or {}).get("features", ())
+    return [f["kernel_name"] for f in selected] + [
+        item["object"] for item in changes["objects"] if item["change"] != "removed"
+    ]
+
+
+def _current_turn(inputs):
+    """Keep procedural requests and their clarifications out of the geometry contract."""
+    for index in range(len(inputs) - 1, -1, -1):
+        if inputs[index].role == "user":
+            return [item.model_dump(exclude_none=True) for item in inputs[index:]]
+    return []
 
 
 def _modeling_requirements(requirements, objective):
@@ -111,6 +160,8 @@ def _modeling_requirements(requirements, objective):
     result["design_brief"] = {k: v for k, v in brief.items() if v and k != "acceptance"
                               and v != requirements.get("features") and v != requirements.get("description")}
     acceptance = decode_acceptance(contract).model_dump(mode="json", exclude_defaults=True, exclude_none=True)
+    if any(c["kind"] == "planar_gap" for c in acceptance["checks"]):
+        result["measurement_scope_guidance"] = PLANAR_GAP_SCOPE
     if requirements.get("design_state") or acceptance["objective"] == objective:
         del acceptance["objective"]
     if any(c.get('pattern') for c in acceptance['checks']):
@@ -135,7 +186,7 @@ _INSPECTION_NEXT = (
 
 @dataclass(frozen=True, slots=True)
 class FreeCADOperationGenerationResult:
-    operation_plan: FreeCADOperationPlan
+    operation_plan: FreeCADOperationPlan | ParameterProbe
     source_code: str
     generator_kind: str
     provenance: dict[str, Any]
@@ -171,10 +222,12 @@ class FreeCADOperationGenerator:
         rejection_sink: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         checkpoint_enabled: bool = False,
         execution_feedback: dict[str, Any] | None = None,
+        probe_enabled: bool = False,
+        probe_feedback: dict | None = None,
         max_tool_calls: int | None = None,
     ) -> FreeCADOperationGenerationResult:
         required_formats = self._required_formats(output_formats)
-        if execution_feedback is not None or plan.design_brief.design_state is not None:
+        if execution_feedback is not None or probe_feedback is not None or plan.design_brief.design_state is not None:
             # A reviewed design is implemented by the agent using its chosen tools.
             compiled = None
         elif plan.operation == "generate":
@@ -260,10 +313,14 @@ class FreeCADOperationGenerator:
                 ],
             },
             "requirements": _modeling_requirements(requirements, objective),
-            "base_freecad_state": bounded_agent_context(base_state) if base_state else None,
+            **({"current_turn": _current_turn(state.inputs)} if state else {}),
+            "base_freecad_state": bounded_agent_context(
+                base_state, target_names=_feedback_targets(base_state, execution_feedback)
+            ) if base_state else None,
             "required_export_formats": list(self._required_formats(output_formats)),
             "checkpoint_enabled": checkpoint_enabled,
             "execution_feedback": execution_feedback,
+            **({"probe_feedback": probe_feedback} if probe_feedback is not None else {}),
             "continuation_instruction": (
                 "For an intermediate result use execution_mode=checkpoint and export fcstd. "
                 "Continue from its verified state without replaying completed operations. "
@@ -274,11 +331,14 @@ class FreeCADOperationGenerator:
         result = await self._complete(
             user_payload=payload,
             generator_kind="freecad_operations",
+            allow_probe=probe_enabled and probe_feedback is None,
             max_tool_calls=max_tool_calls,
             output_formats=output_formats,
             base_state=base_state,
             rejection_sink=rejection_sink,
         )
+        if isinstance(result.operation_plan, ParameterProbe):
+            return result
         return self._scope_result(result, base_state)
 
     async def repair(
@@ -367,6 +427,8 @@ class FreeCADOperationGenerator:
                     'For a point explicitly based at the sketch origin, coincidence to second={"datum":"origin"} '
                     'expresses that datum relationship without exposing an independent zero-length offset driver. '
                     'Do not replace actual user dimensions with datum constraints. '
+                    'For arc endpoints a retained radius and transverse offset can prove the dependent '
+                    'coordinate on the same branch. Inspect shared endpoints and keep the original geometry. '
                     'A patch must fix both redundant/conflicting and missing constraints.'},
                 generator_kind='freecad_constraint_patch', output_formats=output_formats,
                 base_state=base_state, rejection_sink=rejection_sink,
@@ -387,7 +449,9 @@ class FreeCADOperationGenerator:
             "current_operation_plan": current.model_dump(mode="json"),
             "execution_failure": failure,
             **({'repair_capability': capability} if capability else {}),
-            "base_freecad_state": bounded_agent_context(base_state) if base_state else None,
+            "base_freecad_state": bounded_agent_context(
+                base_state, target_names=_feedback_targets(base_state, failure.get("native_observation"))
+            ) if base_state else None,
             **({'measured_cut': json.loads((failure.get('details') or {}).get('cut_diagnostic_json') or '{}'),
                 'pending_profile_diagnostics': json.loads((failure.get('details') or {}).get('pending_profiles_json') or '{}')}
                if cut_context else {}),
@@ -460,6 +524,12 @@ class FreeCADOperationGenerator:
     @staticmethod
     def _contract_retry_guidance(error: Exception) -> str:
         differences = rejection_differences(error)
+        if any('.selector.' in str(item.get('field', '')) for item in differences):
+            return (
+                " Edge selectors in topology-selector.v1 require circular geometry. For a straight edge, "
+                "inspect fields=['references'] on the owning feature. Use its measured topology-selector.v2 "
+                "unchanged, with target equal to selector.object_name. A Body is a container."
+            )
         invalid_inspection_fields = {
             str(item.get('field', '')).rsplit('.', 1)[-1]
             for item in differences
@@ -519,6 +589,7 @@ class FreeCADOperationGenerator:
         profile_context: dict[str, Any] | None = None,
         cut_context: dict[str, Any] | None = None,
         resource_policy: dict[str, Any] | None = None,
+        allow_probe: bool = False,
         max_tool_calls: int | None = None,
     ) -> FreeCADOperationGenerationResult:
         async def record_rejection(content, error, attempt):
@@ -538,13 +609,19 @@ class FreeCADOperationGenerator:
         inspection_queries = set()
         tool_evidence = []
         pending_call = None
-        invalid_attempts = 0
+        invalid_attempts = {'read': 0, 'plan': 0}
         # Validation still uses the unabridged payload below. Only the provider
         # sees a projection without duplicated objectives and binding certificates.
         prompt = user_payload
         selected = bool((base_state or {}).get('selection_context'))
+        drivers, native_trials = (probe_targets(base_state) if allow_probe and generator_kind == "freecad_operations"
+                                  and user_payload.get("checkpoint_enabled") else ({}, set()))
+        can_probe = bool(drivers or native_trials)
         execution_next = ("Call freecad_execute for the selection, omitting document.export objects"
-                          if selected else "Call freecad_execute for typed operations or freecad_execute_api for a native program")
+                          if selected else "When typed operations cover the design, call freecad_execute.")
+        if can_probe:
+            execution_next = ("For a parameter comparison call freecad_probe_parameters before editing. "
+                              "To submit the edit, " + execution_next)
         failure = user_payload.get('execution_failure') or {}
         acceptance = failure.get('engineering_acceptance')
         if active := failure.get('active_context'):
@@ -567,6 +644,19 @@ class FreeCADOperationGenerator:
                       'execution_failure': {'code': failure.get('error_code'),
                            'diagnostic': failure['error_message'].partition('Design objective: ')[0].strip(),
                            'checks': measurement_feedback(acceptance, failure.get('measurement_evidence'))}}
+        if observation := failure.get("native_observation"):
+            # The failed candidate is diagnostic only. Re-execute on the original authorized base.
+            prompt = {**prompt, "failed_candidate": observation}
+            evidence = (failure.get("measurement_evidence") or {}).get("evidence", ())
+            if acceptance and (evidence or observation.get("passed_checks")):
+                outcomes = dict.fromkeys(observation.get("passed_checks", ()), "passed")
+                outcomes.update({e["check_id"]: e["outcome"] for e in evidence})
+                prompt["repair_checks"] = [
+                    {"id": c["check_id"], "condition": c["description"][:320],
+                     "outcome": outcomes.get(c["check_id"], "indeterminate")}
+                    for c in acceptance["checks"]
+                ]
+        typed_first = not settings.freecad_allow_programs or bool((user_payload.get("requirements") or {}).get("design_state"))
         messages = [
             {"role": "system", "content": (
                 'You repair one diagnosed FreeCAD sketch through scoped constraint tools. '
@@ -591,15 +681,14 @@ class FreeCADOperationGenerator:
                 'private sketch placement only. The backend preserves dimensions, other operations and exports. '
                 'Use the supplied native failure evidence and verified document state. '
                 'Do not return a complete plan or native program; a proposal is not successful execution.'
-                if cut_context else _SELECTED_PROMPT if selected else _BUILD_PROMPT if base_state is None or
-                any(c.get('pattern') for c in (acceptance or {}).get('checks', ())) else _SYSTEM_PROMPT)},
+                if cut_context else _SELECTED_PROMPT if selected else _TYPED_FIRST if typed_first else _SYSTEM_PROMPT)},
             {
                 "role": "user",
                 "content": json.dumps(
                     {**prompt, "next_response": 'Call freecad_inspect_failure to inspect solver, constraints, planned_constraints and construction.' if constraint_context else
                      'Call freecad_patch_profile with the diagnosed sketch boundary and constraints only.' if profile_context else
                      'Call freecad_patch_cut for the failed operation only.' if cut_context else _INSPECTION_NEXT if base_state is not None
-                     else "Build and check the requested geometry. You may call freecad_execute_api directly."},
+                     else "Build and check the requested geometry. " + execution_next},
                     ensure_ascii=False,
                     sort_keys=True,
                     separators=(",", ":"),
@@ -610,6 +699,41 @@ class FreeCADOperationGenerator:
             messages[0]["content"] += (
                 ' If a missing design fact or user decision blocks this repair, return only '
                 '{"error":"needs_clarification: <question in the user language>"} without a tool call.')
+        if failure.get("native_observation"):
+            messages[0]["content"] += (
+                " Inspect the failed candidate's changes and the diagnosed gate. Repair only the responsible "
+                "driver or feature on the supplied base. Do not edit passed requirements or infer a fault "
+                "from an unverified measurement. Frozen checks run again on the new exports.")
+        if user_payload.get("current_turn"):
+            messages[0]["content"] += (
+                " Use current_turn for requested modeling steps, including corrections in replies. "
+                "Honor explicit process requests over design assumptions within the available tools. "
+                "Keep active requirements and frozen checks authoritative for geometry, scope and exports. "
+                "Trial alternatives are observations only. Never treat them as additional deliverables "
+                "or as permission to change the edit scope.")
+        if drivers:
+            messages[0]["content"] += (
+                " For a requested driver comparison, inspect first and run freecad_probe_parameters "
+                "with all requested cases before submitting an edit. Do not infer results from constraints."
+                " When parameter coupling or clearance is uncertain, inspect the drivers, then you may "
+                "call freecad_probe_parameters once with multiple alternatives before deciding on the edit. "
+                "Vary only the independent drivers under test. Observe dependent geometry on the resulting "
+                "solids without setting the quantities you want to measure.")
+        elif allow_probe and user_payload.get("checkpoint_enabled"):
+            if base_state is None:
+                messages[0]["content"] += (
+                    " For dimensions likely to change, prefer native editable drivers and link dependent "
+                    "geometry to them where feasible. Parameter trials need a saved document with editable "
+                    "drivers. A static Part::Feature alone cannot support those trials.")
+            else:
+                messages[0]["content"] += (
+                    " This document has no verified editable drivers available for trials in the current "
+                    "scope. Never claim trial results. Keep the original edit scope and report any missing evidence.")
+        if user_payload.get("probe_feedback"):
+            messages[0]["content"] += (
+                " Trials used independent copies. The document has not changed. Check failed and unavailable "
+                "measurements, inspect the original, then submit the desired edits explicitly. Cylindrical faces "
+                "are not necessarily holes. For two solids, check interference_volume_mm3 as well as minimum_distance_mm.")
         if images:
             content = [{"type": "text", "text": messages[1]['content']}]
             for view, data in images.items():
@@ -617,6 +741,19 @@ class FreeCADOperationGenerator:
                 url = 'data:image/png;base64,' + base64.b64encode(data).decode('ascii')
                 content.append({"type": "image_url", "image_url": {"url": url}})
             messages[1]['content'] = content
+        registry = tool_registry()
+        tools = tool_schemas(registry=registry, has_document=base_state is not None, selected=selected,
+            probe_units=drivers, native_trials=native_trials,
+            constraint_repair=constraint_context is not None, profile_repair=profile_context is not None,
+            cut_repair=cut_context is not None, required_formats=self._required_formats(output_formats))
+        # Keep program submission out of the initial menu for reviewed designs.
+        # The model can discover it by action, subject to the existing selection and repair policy.
+        program_tool = None
+        if typed_first:
+            program_tool = next((t for t in tools if t['function']['name'] == API_EXECUTE_TOOL), None)
+            if program_tool:
+                tools.remove(program_tool)
+                messages[0]["content"] += "\nFor features beyond typed capabilities, describe api.execute to request native Python."
         for attempt in itertools.count():
             if max_tool_calls is not None and attempt >= max_tool_calls:
                 raise FreeCADPlanningError('agent_tool_budget_exhausted',
@@ -629,8 +766,13 @@ class FreeCADOperationGenerator:
                     'constraint repair exhausted its configured tool-call resource budget')
             reset_chat_completion_provenance()
             if attempt and last_error is not None:
-                invalid_attempts += 1
-                if invalid_attempts >= (constraint_context['resource_policy']['max_rejections'] if constraint_context
+                # A rejected lookup must not consume the first construction correction.
+                # All calls still consume the same turn budget. Repairs share their policy limit.
+                tool = registry.get(pending_call['function']['name']) if pending_call else None
+                category = 'read' if (max_tool_calls is not None and not constraint_context and not resource_policy
+                                      and tool and not tool.submits_plan) else 'plan'
+                invalid_attempts[category] += 1
+                if invalid_attempts[category] >= (constraint_context['resource_policy']['max_rejections'] if constraint_context
                         else resource_policy['max_rejections'] if resource_policy else 2):
                     break
                 messages.append(
@@ -639,7 +781,10 @@ class FreeCADOperationGenerator:
                         "content": (
                             "The prior JSON was rejected by the strict contract: "
                             f"{last_error}. "
-                            + ('Call freecad_patch_constraints with a corrected local patch. ' + json.dumps(rejection_differences(last_error), ensure_ascii=False)
+                            + ("No trial ran. Correct freecad_probe_parameters using only the listed editable "
+                               "drivers and exact units. Omit unsupported updates. Measure the resulting solids."
+                               if can_probe and pending_call and pending_call["function"]["name"] == PROBE_TOOL else
+                               'Call freecad_patch_constraints with a corrected local patch. ' + json.dumps(rejection_differences(last_error), ensure_ascii=False)
                                if constraint_context else
                                'Call freecad_patch_profile with a corrected local boundary. ' + json.dumps(rejection_differences(last_error), ensure_ascii=False)
                                if profile_context else
@@ -659,15 +804,14 @@ class FreeCADOperationGenerator:
                 model=settings.llm_model,
                 temperature=0.0,
                 messages=messages,
-                tools=tool_schemas(has_document=base_state is not None, selected=selected,
-                    constraint_repair=constraint_context is not None, profile_repair=profile_context is not None,
-                    cut_repair=cut_context is not None, required_formats=self._required_formats(output_formats)),
+                tools=tools,
                 tool_choice="auto",
                 parallel_tool_calls=False,
                 stream=True,
                 stream_options={"include_usage": True},
             )
             choice = response.choices[0]
+            pending_call = None
             content = getattr(choice.message, "content", None)
             if getattr(choice, "finish_reason", None) == "length":
                 last_error = ValueError("operation plan was truncated")
@@ -676,7 +820,6 @@ class FreeCADOperationGenerator:
             calls = getattr(choice.message, "tool_calls", None) or []
             if getattr(choice.message, "refusal", None):
                 raise FreeCADPlanningError("freecad_capability_unsupported", "model refused the modeling request")
-            pending_call = None
             assistant_message = {"role": "assistant", "content": content}
             reasoning_context = getattr(choice.message, "reasoning_content", None)
             if reasoning_context is not None:
@@ -699,6 +842,17 @@ class FreeCADOperationGenerator:
                     if not isinstance(arguments, dict):
                         raise ValueError("FreeCAD tool arguments must be an object")
                     name = pending_call["function"]["name"]
+                    if name == PROBE_TOOL:
+                        if not can_probe:
+                            raise ValueError("Parameter trials are unavailable on this turn. Use the listed tools.")
+                        probe = ParameterProbe.model_validate(arguments)
+                        probe.compile(base_state)
+                        return FreeCADOperationGenerationResult(
+                            operation_plan=probe, source_code=probe.model_dump_json(), generator_kind=PROBE_KIND,
+                            provenance={**self.provenance_reader(), "inspection_calls": inspections,
+                                        "tool_calls": tool_evidence, "execution_tool_call": pending_call,
+                                        "capability_calls": capability_evidence},
+                        )
                     if cut_context and name not in {CUT_PATCH_TOOL, 'freecad_describe_operation'}:
                         from app.freecad.repair_differences import RepairRejected
                         raise RepairRejected('operation_repair_rejected', 'cut repair requires the local cut patch tool',
@@ -738,13 +892,26 @@ class FreeCADOperationGenerator:
                         raw = compile_cut_patch(cut_context['source'], arguments, cut_context['failure']).model_dump(mode='json')
                     elif name in {EXECUTE_TOOL, API_EXECUTE_TOOL}:
                         raw = execution_plan(name, arguments, selected=selected).model_dump(mode='json')
+                    elif name in registry and registry[name].submits_plan:
+                        # Retain the provider call for audit. All extensions use
+                        # the typed envelope, never the Python program route.
+                        proposal = registry[name].invoke(arguments, state=base_state,
+                            required_formats=self._required_formats(output_formats))
+                        raw = execution_plan(EXECUTE_TOOL, proposal, selected=selected).model_dump(mode='json')
                     elif name == "freecad_discover":
                         raw = {"capability_query": arguments}
-                    elif name == "freecad_inspect":
+                    elif name in registry and registry[name].requires_document:
                         raw = {"inspect": arguments}
                     else:
-                        evidence = read_tool(name, arguments, state=base_state)
-                        identity = json.dumps(evidence, sort_keys=True, ensure_ascii=False)
+                        evidence = read_tool(name, arguments, state=base_state, registry=registry,
+                            required_formats=self._required_formats(output_formats),
+                            patch_tool=CUT_PATCH_TOOL if cut_context else PROFILE_PATCH_TOOL if profile_context else None)
+                        if (program_tool and name == 'freecad_describe_operation'
+                                and evidence['execution_tool'] == API_EXECUTE_TOOL):
+                            tools = [*tools, program_tool]
+                            program_tool = None
+                            messages[0]["content"] += "\n" + _GENERAL_PROMPT
+                        identity = (name, json.dumps(evidence, sort_keys=True, ensure_ascii=False))
                         # The bounded profile-repair loop may reread the same schema after a rejection.
                         if identity in capability_results and not profile_context:
                             raise ValueError("capability lookup repeated without new information")
@@ -770,7 +937,7 @@ class FreeCADOperationGenerator:
                     raw = {'inspect': legacy_inspection}
                 if isinstance(raw,dict) and set(raw)=={'capability_query'}:
                     query=CapabilityQuery.model_validate(raw['capability_query'])
-                    evidence = discover_capabilities(query)
+                    evidence = read_tool("freecad_discover", raw['capability_query'], state=None, registry=registry)
                     if query in capability_queries:
                         if capability_queries.count(query) >= 2:
                             raise FreeCADPlanningError('capability_lookup_stalled',
@@ -789,16 +956,19 @@ class FreeCADOperationGenerator:
                 if isinstance(raw, dict) and set(raw) == {"inspect"}:
                     if base_state is None:
                         raise ValueError("inspection requires an existing checkpoint")
-                    query = InspectionRequest.model_validate(raw["inspect"])
-                    identity = query.model_dump_json()
+                    tool_name = name if pending_call and legacy_inspection is None else "freecad_inspect"
+                    query = registry[tool_name].model.model_validate(raw["inspect"])
+                    identity = (tool_name, query.model_dump_json())
                     if identity in inspection_queries:
                         raise ValueError("inspection repeated without new information")
                     inspection_queries.add(identity)
-                    evidence = inspect_state(base_state, query)
+                    evidence = read_tool(tool_name, raw["inspect"], state=base_state, registry=registry,
+                                         required_formats=self._required_formats(output_formats))
                     provider = self.provenance_reader()
                     if provider is None:
                         raise RuntimeError("inspection request lacks provider provenance")
-                    inspections.append({"request": query.model_dump(), "result": evidence, "provider": provider})
+                    inspections.append({"tool": tool_name, "request": query.model_dump(), "result": evidence,
+                                        "provider": provider})
                     if pending_call:
                         tool_evidence.append({"call": pending_call, "result": evidence})
                     messages.extend([assistant_message,
@@ -806,20 +976,42 @@ class FreeCADOperationGenerator:
                          "content":json.dumps({"inspection_result":evidence,
                             "next_response":execution_next + " using these measured facts, or inspect missing details. Do not repeat unchanged queries."},ensure_ascii=False)}])
                     continue
-                if base_state is not None and not inspections and not constraint_context and not profile_context and not cut_context:
+                if (base_state is not None and not constraint_context and not profile_context and not cut_context
+                        and all(item.get("tool") == "freecad_inspect" and not item["request"]["objects"]
+                                for item in inspections)):
                     raise ValueError("inspect relevant existing objects before planning their modification")
                 operation_plan = FreeCADOperationPlan.model_validate(raw)
+                validate_assembly_plan(operation_plan, base_state)
+                if not settings.freecad_allow_programs and any(op.action == 'api.execute' for op in operation_plan.operations):
+                    raise ValueError('freecad_program_disabled: use typed FreeCAD operations')
+                if program_tool and any(op.action == "api.execute" for op in operation_plan.operations):
+                    raise ValueError("Use freecad_execute for typed operations. If required, first describe api.execute.")
+                if typed_first and base_state is None and user_payload.get('task') == 'generate':
+                    validate_new_sketch_drivers(operation_plan)
                 # Reject incompatible tool arguments before dispatch. The sandbox still
                 # checks the actual type and editability of every property at execution.
                 for operation in operation_plan.operations:
+                    if operation.action in ('feature.fillet', 'feature.chamfer') and operation.args.get('selector'):
+                        target = operation.args['target']
+                        owner = operation.args['selector']['object_name']
+                        if target != owner or any(
+                            obj['name'] == target and obj.get('type_id') == 'PartDesign::Body'
+                            for obj in (base_state or {}).get('objects', ())
+                        ):
+                            raise ValueError(
+                                f'{operation.op_id}: target {target} and selector.object_name {owner} must name '
+                                'the same feature, not a Body. Inspect the feature and use its own edge reference.'
+                            )
                     if operation.action == 'property.set' and operation.args['property'] == 'Placement':
                         raise ValueError('Placement is a compound FreeCAD property. property.set takes only '
                                          'scalars. Use a supported placement operation or native API if authorized.')
                 if base_state is not None:
+                    from app.freecad.state_contract import bind_parameter_writes
+                    operation_plan = bind_parameter_writes(operation_plan, base_state)
                     validate_constraint_edit_authority(operation_plan, base_state)
                 if profile_context:
                     profile_replan.validate_proposal(operation_plan, profile_context)
-                if cut_context and base_state is not None:
+                if (cut_context or selected) and base_state is not None:
                     validate_selected_operations(operation_plan, base_state)
                 if operation_plan.execution_mode == "checkpoint" and not user_payload.get("checkpoint_enabled"):
                     raise ValueError("checkpoint execution is not enabled for this turn")

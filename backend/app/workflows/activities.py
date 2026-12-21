@@ -14,6 +14,7 @@ from app.execution.backend import ExecutionBackend
 from app.execution.composition import get_execution_backend
 from app.execution.contracts import ArtifactInput
 from app.freecad.operation_generator import FreeCADOperationGenerator
+from app.freecad.observations import state_changes
 from app.freecad.repair_validation import NativeConstraintRepairValidation
 from app.validation.durable_visual import DurableVisualValidator
 from app.workflows.source_preparation import SourcePreparer
@@ -32,6 +33,7 @@ from app.workflows.handlers import planning
 from app.workflows.handlers import source_generation
 from app.workflows.handlers import native_generation
 from app.workflows.handlers import cad_execution
+from app.workflows.handlers import parameter_probe
 from app.workflows.handlers import geometry_validation
 from app.workflows.handlers import visual_validation
 from app.workflows.handlers import dfm_validation
@@ -53,6 +55,15 @@ from app.evaluation.integration import (
     record_workflow_terminal,
 )
 from app.evaluation.contracts import utc_now
+
+async def execute_native_plan(payload: dict[str, Any], *, backend: ExecutionBackend) -> dict[str, Any]:
+    return await cad_execution.agent_execute_freecad(
+        payload,
+        backend=backend,
+        state_changes=state_changes,
+        constraint_validation=NativeConstraintRepairValidation(),
+    )
+
 
 class McadWorkflowActivities:
     def __init__(
@@ -238,16 +249,19 @@ class McadWorkflowActivities:
         )
 
 
+    @activity.defn(name='agent_v2.probe_freecad')
+    async def agent_probe_freecad(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._run_observed(
+            "agent_v2.probe_freecad", payload,
+            lambda: parameter_probe.agent_probe_freecad(payload, backend=self.backend),
+        )
+
     @activity.defn(name='agent_v2.execute_freecad')
     async def agent_execute_freecad(self, payload: dict[str, Any]) -> dict[str, Any]:
         return await self._run_observed(
             "agent_v2.execute_freecad",
             payload,
-            lambda: cad_execution.agent_execute_freecad(
-                payload,
-                backend=self.backend,
-                constraint_validation=NativeConstraintRepairValidation(),
-            ),
+            lambda: execute_native_plan(payload, backend=self.backend),
         )
 
 
@@ -472,6 +486,7 @@ class McadWorkflowActivities:
             self.agent_repair_operations,
             self.agent_execute_model,
             self.agent_execute_freecad,
+            self.agent_probe_freecad,
             self.agent_validate_geometry,
             self.agent_render_visual,
             self.agent_judge_visual,

@@ -85,10 +85,11 @@ def bind_measurement_scope(check, *, acceptance_digest, context, artifact_sha256
         'proof': {'method': evidence['method'], 'coordinate_authority': (check.get('scope') or {}).get('frame','world'),
                   'selection': {k:v for k,v in evidence['details'].items() if k in
                       {'binding','face_indices','candidate_count','empty_intersections',
-                       'reason','resolved_frame_origin_mm','axis','overlap_area_mm2','component_selection',
+                       'reason','resolved_frame_origin_mm','axis','overlap_area_mm2','component_selection','component_pair',
                        'intervening_material_mm3','boolean_volume_tolerance_mm3','feature_count','feature_failure',
                        'hole_inventory_sha256','population_evaluation_sha256', 'material_primitive','cavity_walls',
-                       'rectangular_assembly','annular_segment','solid_segment','machined_feature'}},
+                       'rectangular_assembly','annular_segment','solid_segment','machined_feature',
+                       'gap_datum_mm','material_difference','intersection_mm3'}},
                   'selection_uses_comparison_target': False}}
     if 'observations' in evidence['details']:
         result['proof']['selection']['observations_sha256'] = binding_digest(evidence['details']['observations'])

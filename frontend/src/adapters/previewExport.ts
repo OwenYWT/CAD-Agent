@@ -3,7 +3,7 @@ import type { GenerationResult } from "../types";
 import type { ExportJob } from "../types/engineering";
 
 export type RenderedFrame =
-  | {kind:"native"; documentId:string; revisionId:string; featureIds:string[]}
+  | {kind:"native"; documentId:string; revisionId:string; featureIds:string[]; kernelNames?:string[]}
   | {kind:"stl"; url:string};
 
 export function matchesFrame(frame:RenderedFrame|null, identity:DocumentViewIdentity|null, meshUrl?:string|null) {
@@ -19,6 +19,16 @@ export function measuredExtents(bounds?: {min:number[];max:number[]}) {
   const lengths = bounds.max.map((high, axis) => high - bounds.min[axis]);
   if (!lengths.every(value => Number.isFinite(value) && value >= 0) || lengths.every(value => value === 0)) return;
   return lengths.map(value => Number(value.toPrecision(6))).join(" × ") + " mm";
+}
+
+export function reviewFeatureId(frame: RenderedFrame | null, documentId: string | undefined, revision: string, name: string) {
+  if (frame?.kind !== "native" || frame.documentId !== documentId || frame.revisionId !== revision) return;
+  const names = frame.kernelNames;
+  if (!names || names.length !== frame.featureIds.length) return;
+  const index = names.indexOf(name);
+  if (index === -1 || index !== names.lastIndexOf(name)) return;
+  const id = frame.featureIds[index];
+  return frame.featureIds.indexOf(id) === frame.featureIds.lastIndexOf(id) ? id : undefined;
 }
 
 export function linkedFeatures(features:SemanticFeature[], frame:RenderedFrame|null) {

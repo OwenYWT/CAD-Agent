@@ -57,13 +57,24 @@ async def _subscription(connection, tenant_id):
     return dict(row)
 
 
-async def month_usage(connection, tenant_id):
-    # Count the existing durable reservations, including retries and unknown
-    # dispatches. Changing plans cannot reset usage or turn unknown calls free.
-    return int(await connection.scalar(text("""SELECT count(*) FROM provider_budget_reservations
-        WHERE tenant_id=:tenant AND created_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+async def _month_counts(connection, tenant_id):
+    # Keep unresolved provider costs held independently of the customer
+    # quota. A late receipt moves the same reservation back into usage.
+    counts = (await connection.execute(text("""SELECT count(*) AS total,
+        count(*) FILTER (WHERE r.status='unknown' AND r.receipt IS NULL AND r.response IS NULL
+            AND EXISTS (SELECT 1 FROM model_jobs j
+                        WHERE j.id=r.model_job_id AND j.generation>r.generation)) AS pending
+        FROM provider_budget_reservations r
+        WHERE r.tenant_id=:tenant AND r.status<>'released_unsent'
+          AND created_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
           AND created_at<(date_trunc('month',now() AT TIME ZONE 'UTC')+interval '1 month') AT TIME ZONE 'UTC'"""),
-        {"tenant": tenant_id}))
+        {"tenant": tenant_id})).one()
+    return counts.total - counts.pending, counts.pending
+
+
+async def month_usage(connection, tenant_id):
+    used, _ = await _month_counts(connection, tenant_id)
+    return used
 
 
 async def check_provider_request(connection, tenant_id):
@@ -92,6 +103,7 @@ async def account_summary(connection, tenant_id, principal_id):
         {"tenant": tenant_id},
     )).mappings().one()
     now = await connection.scalar(text("SELECT clock_timestamp()"))
+    used, pending = await _month_counts(connection, tenant_id)
     effective_status = subscription["status"]
     if subscription["expires_at"] is not None and subscription["expires_at"] <= now:
         effective_status = "expired"
@@ -106,7 +118,7 @@ async def account_summary(connection, tenant_id, principal_id):
         },
         "wallet": dict(wallet),
         "usage": {"period": now.astimezone(timezone.utc).strftime("%Y-%m"),
-                  "provider_requests": await month_usage(connection, tenant_id),
+                  "provider_requests": used, "pending_receipts": pending,
                   "unit": "provider_request", "timezone": "UTC"},
         # The application has no payment gateway yet. Do not present an admin
         # adjustment or a stored provider-cost receipt as a successful payment.

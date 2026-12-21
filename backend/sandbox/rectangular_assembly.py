@@ -18,7 +18,8 @@ def _geometry():
 
 def _rectangle(wire, tolerance):
     """A complete four-edge planar rectangle, not just its bounding box."""
-    edges=wire.Edges()
+    # Wire iteration follows adjacency. Edges() merely enumerates subshapes.
+    edges=list(wire)
     if len(edges)!=4 or any(e.geomType()!='LINE' for e in edges):
         return False
     vectors=[(e.endPoint()-e.startPoint()).normalized() for e in edges]
@@ -139,11 +140,8 @@ def measure_rectangular_assembly(shape,tolerance):
         if not all(outer[a]<outside_bounds[a]<inside_bounds[a]<inner[a] and
                    inner[a+3]<inside_bounds[a+3]<outside_bounds[a+3]<outer[a+3] for a in [0,1]):continue
         grooves.append({'outer_bounds_mm':outside_bounds,'inner_bounds_mm':inside_bounds,'floor_z_mm':z})
-    if len(grooves)!=1:raise ValueError('a complete continuous rectangular sealing groove is absent or ambiguous')
-    groove=grooves[0]
-    groove_outer=[*groove['outer_bounds_mm'][:2],groove['floor_z_mm'],*groove['outer_bounds_mm'][3:5],top]
-    groove_inner=[*groove['inner_bounds_mm'][:2],groove['floor_z_mm'],*groove['inner_bounds_mm'][3:5],top]
-    groove_void=cut(box(groove_outer),box(groove_inner),'assembly_groove_ring')
+    if len(grooves)>1:raise ValueError('ambiguous sealing groove')
+    groove=grooves[0] if grooves else None
 
     boundary=[];passages=g._cylindrical_voids(body,tolerance,boundary_faces=boundary)
     if any(not p['complete'] or abs(p['diameter']-p['largest_section_diameter'])>tolerance for p in passages):
@@ -175,26 +173,47 @@ def measure_rectangular_assembly(shape,tolerance):
             connectors.append(row)
         else:raise ValueError('unclassified oblique passage in assembly')
         accounted.update(row['face_indices']);hole_tools.append(tool)
-    if len(connectors)!=1:
-        raise ValueError('the side connector passage is absent or ambiguous')
+    if len(connectors)>1:
+        raise ValueError('ambiguous side connector passage')
     if any(f['surface_type']=='CYLINDER' and f['face_index'] not in accounted for f in boundary):
         raise ValueError('unaccounted cylindrical assembly boundary')
     # Enumerate all missing material explicitly. Requested dimensions never
     # enter reconstruction; undeclared channels/bores leave a positive residual.
     reconstructed=cut(envelope,cavity,'assembly_shell')
     for tab_box in tab_boxes:reconstructed=reconstructed.fuse(tab_box)
-    reconstructed=cut(reconstructed,groove_void,'assembly_groove')
+    if groove:
+        groove_outer=[*groove['outer_bounds_mm'][:2],groove['floor_z_mm'],*groove['outer_bounds_mm'][3:5],top]
+        groove_inner=[*groove['inner_bounds_mm'][:2],groove['floor_z_mm'],*groove['inner_bounds_mm'][3:5],top]
+        groove_void=cut(box(groove_outer),box(groove_inner),'assembly_groove_ring')
+        reconstructed=cut(reconstructed,groove_void,'assembly_groove')
     for tool in hole_tools:reconstructed=cut(reconstructed,tool,'assembly_passage')
     body_missing,body_extra=assert_equal(reconstructed,body,'assembly_body_coverage')
     lid_bounds=list(g._geometric_bounds(lid))
-    lid_missing,lid_extra=assert_equal(box(lid_bounds),lid,'assembly_lid_coverage')
+    # The plate ends at its full-width underside. A locating protrusion
+    # below it contributes to material coverage, not plate thickness.
+    undersides=[f for f in lid.Faces() if f.geomType()=='PLANE' and f.normalAt().z<-1+tolerance
+                and _rectangle(f.outerWire(),tolerance)
+                and all(abs(g._geometric_bounds(f)[i]-lid_bounds[i])<=tolerance for i in (0,1,3,4))]
+    if len(undersides)!=1:
+        raise ValueError('lid plate has no unique rectangular underside')
+    lid_bounds[2]=undersides[0].Center().z
+    plate=box(lid_bounds)
+    protrusion=cut(lid,plate,'lid_protrusion_inventory')
+    insert=None
+    if protrusion is not None and protrusion.Solids():
+        insert=list(g._geometric_bounds(protrusion))
+        if abs(insert[5]-lid_bounds[2])>tolerance:
+            raise ValueError('lid protrusion does not meet the plate')
+        plate=plate.fuse(box(insert))
+    lid_missing,lid_extra=assert_equal(plate,lid,'assembly_lid_coverage')
     overlap=volume(g._measurement_common(body,lid,'assembly_component_overlap'))
     faces=shape.Faces()
     cert={'schema_version':'rectangular-assembly.v1','complete':True,'selection_uses_nominal':False,
         'frame':{'origin_mm':list(floor.Center().toTuple()),'x_axis':list(plane.xDir.toTuple()),
                  'y_axis':list(plane.yDir.toTuple()),'z_axis':list(plane.zDir.toTuple())},
         'body_bounds_mm':outer,'cavity_bounds_mm':inner,'lid_bounds_mm':lid_bounds,
-        'tabs':tabs,'mounting_holes':mounting,'connector':connectors[0],'groove':groove,
+        'tabs':tabs,'mounting_holes':mounting,'connector':connectors[0] if connectors else None,'groove':groove,
+        'lid_insert_bounds_mm':insert,
         'coverage':{'solid_count':2,'face_count':len(faces),'covered_face_indices':list(range(len(faces))),
             'face_types':[f.geomType() for f in faces],'body_missing_mm3':body_missing,'body_extra_mm3':body_extra,
             'lid_missing_mm3':lid_missing,'lid_extra_mm3':lid_extra,'component_overlap_mm3':overlap,

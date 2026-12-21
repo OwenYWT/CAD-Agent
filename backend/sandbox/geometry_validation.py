@@ -559,6 +559,7 @@ def validate_geometry_files(
     acceptance: dict[str, Any] | None = None,
     measurement_context: dict[str, Any] | None = None,
     native_path: str | None = None,
+    baseline_path: Path | None = None,
 ) -> dict[str, Any]:
     if expected_solid_count is not None and (
         type(expected_solid_count) is not int or expected_solid_count < 1
@@ -673,13 +674,20 @@ def validate_geometry_files(
             import cadquery as cq
             shape = cq.importers.importStep(steps[0]['path']).val()
             bound_shapes=None
+            baseline_shape=None
+            if baseline_path is not None:
+                baseline = measurement_context['baseline_step']
+                if (baseline_path.stat().st_size != baseline['size_bytes']
+                        or hashlib.sha256(baseline_path.read_bytes()).hexdigest() != baseline['sha256']):
+                    raise ValueError('base STEP differs from the bound revision')
+                baseline_shape = cq.importers.importStep(str(baseline_path)).val()
             if (measurement_context or {}).get('selected_objects'):
                 bound_shapes=selected_measurement_shapes(native_path,measurement_context,shape)
             evidence = measure_checks(shape, acceptance['checks'],
                 acceptance_version=acceptance.get('schema_version', 'engineering-acceptance.v1'),
                 comparison_policy_id=acceptance.get('comparison_policy_id'), binding_context=measurement_context,
                 acceptance_digest=digest, artifact_sha256=hashlib.sha256(Path(steps[0]['path']).read_bytes()).hexdigest(),
-                bound_shapes=bound_shapes)
+                bound_shapes=bound_shapes, baseline_shape=baseline_shape)
         else:
             evidence = [{'check_id':c['check_id'], 'outcome':'indeterminate',
                 'method':'final_step_brep', 'measured':[],

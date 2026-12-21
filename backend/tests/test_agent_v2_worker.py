@@ -56,6 +56,7 @@ def test_v1_and_v2_workers_use_distinct_queues_and_workflow_types(monkeypatch):
         "agent_v2.repair_operations",
         "agent_v2.execute_model",
         "agent_v2.execute_freecad",
+        "agent_v2.probe_freecad",
         "agent_v2.validate_geometry",
         "agent_v2.render_visual",
         "agent_v2.judge_visual",
