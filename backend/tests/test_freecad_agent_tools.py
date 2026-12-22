@@ -40,6 +40,44 @@ async def generate(provider, state=None):
 
 
 @pytest.mark.asyncio
+async def test_batch_description_reuses_only_already_returned_actions(monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "freecad_allow_programs", False)
+    provider = ProviderTurns(
+        [call("freecad_describe_operation", {"actions": ["sketch.create", "sketch.add_profile",
+            "feature.pad", "feature.pocket", "document.export"]}, "batch")],
+        [call("freecad_describe_operation", {"actions": ["sketch.create", "feature.hole",
+            "api.execute"]}, "extra")],
+        [call("freecad_execute", _valid_plan(), "build")])
+    result = await generate(provider)
+    first, second = (row["result"]["operations"] for row in result.provenance["tool_calls"])
+    assert len(first) == 5
+    assert all(row["parameters"] and row["execution_tool"] == "freecad_execute" for row in first)
+    assert second[0] == {"action": "sketch.create", "see_tool_call_id": "batch"}
+    assert second[1]["parameters"] and second[2]["restriction"] == "freecad_program_disabled"
+    assert all("freecad_execute_api" not in str(row["tools"]) for row in provider.requests)
+    assert len(provider.requests) == 3
+
+
+def test_batch_description_enforces_read_only_scope_and_size():
+    from pydantic import ValidationError
+    from app.freecad.agent_tools import OperationQuery
+    name = "freecad_describe_operation"
+    schema = OperationQuery.tool_schema()
+    jsonschema.validate({"action": "feature.hole"}, schema)
+    jsonschema.validate({"actions": ["feature.hole", "document.export"]}, schema)
+    queried = read_tool(name, {"actions": ["feature.pad", "api.execute"]},
+                        state=None, patch_tool="freecad_patch_cut")
+    assert all(item["execution_tool"] is None for item in queried["operations"])
+    for invalid in ({"actions": []}, {"actions": ["feature.pad"] * 9}, {"actions": ["feature.pad"] * 2},
+                    {"actions": ["feature.pad"], "action": "sketch.create"}, {}):
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(invalid, schema)
+        with pytest.raises(ValidationError):
+            read_tool(name, invalid, state=None)
+
+
+@pytest.mark.asyncio
 async def test_new_sketch_reports_conflicting_coordinates_and_fixed_arc_before_execution(monkeypatch):
     from app.config import settings
     monkeypatch.setattr(settings, "freecad_allow_programs", False)
@@ -221,6 +259,22 @@ def test_discovery_only_recovers_from_a_missing_module(tmp_path, monkeypatch):
     (tmp_path / "api_catalog.json").write_text(json.dumps({"freecad": "old"}))
     with pytest.raises(ValueError, match="version mismatch"):
         read_tool("freecad_discover", args, state=None)
+    path = tmp_path / "api_catalog.json"
+    path.write_text(json.dumps(dict(freecad="26.3.0", gui=False, functional_coverage="unverified",
+                                    modules=[dict(module="Part", symbols=[])])))
+    reads = []
+    read = api_catalog.Path.read_text
+    def counted(file, *args, **kwargs):
+        reads.append(file)
+        return read(file, *args, **kwargs)
+    monkeypatch.setattr(api_catalog.Path, "read_text", counted)
+    page = read_tool("freecad_discover", {}, state=None)
+    page["entries"][0]["module"] = "changed in one session"
+    assert read_tool("freecad_discover", {"limit": 1}, state=None)["entries"][0]["module"] == "Part"
+    assert reads == [path]
+    path.write_text(json.dumps({"freecad": "old"}))
+    with pytest.raises(ValueError, match="version mismatch"):
+        read_tool("freecad_discover", {}, state=None)
 
 
 @pytest.mark.asyncio

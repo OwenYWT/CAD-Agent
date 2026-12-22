@@ -23,6 +23,18 @@ def _event(sequence: int, event_type: str, payload: dict):
     }
 
 
+def test_visual_quota_pause_is_visible_and_never_a_verdict():
+    payload = {'operation': 'agent_v2.judge_visual', 'reason': 'provider_balance_wait'}
+    events = project_task_events([_event(1, 'agent.provider.paused', payload),
+                                  _event(2, 'agent.provider.resumed', payload)],
+                                 step_rows=[], attempt_rows=[])
+    wait, resume = [event['projection'] for event in events]
+    assert wait['stage'] == resume['stage'] == 'validation'
+    assert wait['status'] == 'warn' and '额度' in wait['message']
+    assert resume['status'] == 'running' and '视觉验收' in resume['message']
+    assert wait['outcome'] is resume['outcome'] is None
+
+
 def test_projection_preserves_order_and_maps_repair_and_validation():
     step_id = uuid4()
     attempt_id = uuid4()

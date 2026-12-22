@@ -505,6 +505,20 @@ def _event_projection(
             message = f"{label}状态已更新"
     elif event_type == "attempt.completed":
         status, message = "success", f"{label}计算已完成"
+    elif event_type in {"agent.provider.paused", "agent.provider.resumed"}:
+        operation = payload.get("operation")
+        if operation == "agent_v2.judge_visual":
+            stage, label = "validation", "视觉验收"
+        elif operation in {"agent_v2.generate_operations", "agent_v2.generate_source"}:
+            stage, label = "modeling", _STAGE_LABEL["modeling"]
+        elif operation in {"agent_v2.repair_operations", "agent_v2.repair_source", "agent_v2.repair_visual"}:
+            stage, label = "repair", _STAGE_LABEL["repair"]
+        if event_type == "agent.provider.resumed":
+            message = f"正在重新请求模型服务，继续{label}"
+        elif payload.get("reason") == "provider_balance_wait":
+            status, message = "warn", f"{label}已暂停，模型服务额度恢复后将自动继续，可取消任务"
+        else:
+            status, message = "queued", f"{label}暂未连上模型服务，稍后将自动重试"
     elif event_type == "agent.requirements.completed":
         stage, label, status, message = "planning", "需求与方案", "success", "工程需求已解析"
     elif event_type == "agent.requirements.question":

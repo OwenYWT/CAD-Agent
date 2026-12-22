@@ -14,7 +14,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.config import settings
 
 from app.freecad.api_catalog import CapabilityQuery, ModuleNotMeasured, query_capabilities
@@ -35,7 +35,34 @@ OperationAction = FreeCADOperation.model_fields["action"].annotation
 
 class OperationQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: OperationAction
+    action: OperationAction | None = None
+    actions: tuple[OperationAction, ...] = Field(default=(), min_length=1, max_length=8)
+
+    @model_validator(mode="after")
+    def one_query(self):
+        if (self.action is None) == (not self.actions) or len(self.model_fields_set) != 1:
+            raise ValueError("Supply either action or actions")
+        if len(set(self.actions)) != len(self.actions):
+            raise ValueError("List each action once")
+        return self
+
+    @classmethod
+    def tool_schema(cls):
+        schema = cls.model_json_schema()
+        fields = schema["properties"]
+        # Preserve the single-action enum consumed by existing clients.
+        fields["action"] = fields["action"]["anyOf"][0]
+        fields["actions"].pop("default", None)
+        schema.update(minProperties=1, maxProperties=1)
+        fields["actions"]["uniqueItems"] = True
+        if not settings.freecad_allow_programs:
+            for field in (fields["action"], fields["actions"]["items"]):
+                field["enum"].remove("api.execute")
+        return schema
+
+
+_DESCRIBE = ("Read argument schemas, effects and scope restrictions. Send all missing actions together "
+             "in actions (1 to 8), or use action for one. Reuse prior tool replies for known arguments.")
 
 
 EXECUTE_TOOL = "freecad_execute"
@@ -181,8 +208,9 @@ def tool_schemas(*, registry=None, has_document: bool, selected: bool = False, c
             'Do not include sketch.create, features or exports: the backend preserves them and compiles the full transaction. '
             'Execution, parameter coupling checks and frozen engineering acceptance follow the proposal.')
         return [{'type': 'function', 'function': {'name': name, 'description': description,
-                 'parameters': model.model_json_schema()}} for name, model, description in (
-            ('freecad_describe_operation', OperationQuery, 'Read a typed operation argument schema.'),
+                 'parameters': OperationQuery.tool_schema() if model is OperationQuery else model.model_json_schema()}}
+                for name, model, description in (
+            ('freecad_describe_operation', OperationQuery, _DESCRIBE),
             patch_tool)]
     registry = tool_registry() if registry is None else registry
     specs = [
@@ -222,12 +250,15 @@ def tool_schemas(*, registry=None, has_document: bool, selected: bool = False, c
             description = ("Use typed operations within the selection. Only the exact upstream_parameter_id "
                            "in the frozen selection, if present, additionally permits property.set. End with document.export "
                            "with formats only. Omit objects to preserve export roots. " + deferred)
-        schema = _native_arguments(required_formats) if name == API_EXECUTE_TOOL else model.model_json_schema()
-        if name == "freecad_describe_operation" and not settings.freecad_allow_programs:
-            schema['properties']['action']['enum'].remove('api.execute')
+        if name == "freecad_describe_operation":
+            schema = OperationQuery.tool_schema()
+        elif name == API_EXECUTE_TOOL:
+            schema = _native_arguments(required_formats)
+        else:
+            schema = model.model_json_schema()
         if name == PROBE_TOOL:
             variants = schema["$defs"]["ProbeCase"]["properties"]["updates"]["items"]
-            schemas = capability_schemas() if native_trials else {}
+            schemas = _release_schemas() if native_trials else {}
             allowed = {schemas[action]["title"] for action in native_trials or ()}
             if probe_units:
                 allowed.add("ProbeUpdate")
@@ -270,15 +301,28 @@ def discover_capabilities(query: CapabilityQuery, **_) -> dict:
         }
 
 
+@lru_cache(maxsize=1)
+def _release_schemas():
+    # Only immutable release information may cross document or task boundaries.
+    return capability_schemas()
+
+
 def _describe_operation(args, *, state, patch_tool, required_formats):
-    action = args.action
+    def describe(action):
+        return _action_description(action, state, patch_tool, required_formats)
+    if args.actions:
+        return {"operations": [describe(action) for action in args.actions]}
+    return describe(args.action)
+
+
+def _action_description(action, state, patch_tool, required_formats):
     if action == 'api.execute' and not settings.freecad_allow_programs:
         return {"action": action, "execution_tool": None, "restriction": "freecad_program_disabled"}
     reason = (f"Read-only reference during repair. Only {patch_tool} can submit a change."
               if patch_tool else selected_action_restriction(action, state or {}))
     return {
         "action": action,
-        "parameters": _native_arguments(required_formats) if action == "api.execute" else capability_schemas()[action],
+        "parameters": _native_arguments(required_formats) if action == "api.execute" else deepcopy(_release_schemas()[action]),
         "execution_tool": None if reason else API_EXECUTE_TOOL if action == "api.execute" else EXECUTE_TOOL,
         "restriction": reason, "target_validation_required": True,
         "effect": {"document.inspect": "read", "document.export": "export"}.get(action, "edit"),
@@ -294,7 +338,7 @@ AGENT_TOOLS = {
         "Look up Python APIs, document object types, commands and workbenches. "
         "For document.addObject type IDs such as App::VarSet use category=object_type, module=App, symbol=VarSet. "
         "Registration and discovery do not verify functionality.", discover_capabilities, False),
-    "freecad_describe_operation": AgentTool(OperationQuery, "Read argument schema, execution tool, effects and current scope restrictions for an operation.", _describe_operation, False),
+    "freecad_describe_operation": AgentTool(OperationQuery, _DESCRIBE, _describe_operation, False),
     "freecad_inspect": AgentTool(InspectionRequest, "Request fields=['inventory'] alone without objects to find omitted names. "
         "For named objects inspect parameters, expressions, properties, constraints, geometry, topology and native references. "
         "Page by offset and limit up to the recorded count. Use only returned edge/face selectors. "

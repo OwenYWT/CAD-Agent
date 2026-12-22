@@ -479,6 +479,9 @@ def _contract(inspection, inputs, base_state, concept):
 
 
 async def _submit(planner, name, model, prompt, data, references, validate):
+    # Share sourced part records retrieved in earlier dialogs, never their
+    # reasoning or unreviewed proposals. Snapshot at the start of each turn.
+    data = {**data, 'catalog': list(references.values())}
     dialog = [{'role': 'system', 'content': _COMMON + '\n' + prompt},
               {'role': 'user', 'content': _dump(data)}]
     for attempt in range(2):
@@ -522,9 +525,10 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
                    supplied_formats='auto' if auto else formats, document=document,
                    measured_baseline=(base_state or {}).get('verified_acceptance'),
                    material_parent_revision_id=(base_state or {}).get('material_parent_revision_id'),
-                   selected=(base_state or {}).get('selection_context'),
-                   profile=request.manufacturing_profile, catalog=list(references.values()),
+                   profile=request.manufacturing_profile,
                    concept_only=basis.concept_acknowledged if basis else bool(previous and previous.concept_only))
+    if not isinstance(document, dict) or 'selection_context' not in document:
+        context['selected'] = (base_state or {}).get('selection_context')
     prior = {item.id: item for item in previous.active} if previous else {}
 
     def proposed_formats(proposal):

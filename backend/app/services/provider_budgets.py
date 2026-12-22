@@ -20,6 +20,7 @@ from app.db import get_database_engine, tenant_transaction
 from app.execution.canonical import canonical_sha256
 from app.execution.model_fence import assert_model_execution_current
 from app.model_job_context import ModelJobContext
+from app.repositories.runs import append_workflow_event
 
 logger = logging.getLogger(__name__)
 
@@ -180,6 +181,30 @@ class PgProviderBudget:
                  'policy': json.dumps(policy)})).mappings().one_or_none()
             if completed:
                 return dict(completed)
+            pause = self.job.get('error') or {}
+            if self.job['generation'] > 1:
+                # Lease replacement alone cannot authorize a second POST. A
+                # confirmed 402 can be retried only by the balance recovery path.
+                ambiguous = await conn.scalar(text("""
+                    SELECT 1 FROM provider_budget_reservations r
+                    LEFT JOIN provider_budget_events e ON e.reservation_id=r.id AND e.event_type='unknown'
+                    WHERE r.model_job_id=:job AND r.generation<:generation AND r.logical_call_id=:logical
+                      AND r.status IN ('dispatch_claimed','unknown') AND r.response IS NULL
+                      AND NOT (:balance_retry AND r.request_digest=:digest
+                               AND (e.evidence->'diagnostics'->>'http_status') IS NOT DISTINCT FROM '402')
+                    LIMIT 1
+                """), {'job': self.job['id'], 'generation': self.job['generation'],
+                       'logical': logical_call_id, 'digest': request_digest,
+                       'balance_retry': pause.get('balance_rejected') is True
+                                        and logical_call_id == pause.get('logical_call_id')})
+                if ambiguous:
+                    raise _error('provider_dispatch_ambiguous', 'A previous worker may have sent this request')
+            if pause.get('logical_call_id'):
+                pending = int(pause['logical_call_id'].removeprefix('completion-'))
+                if self.ordinal < pending or (self.ordinal == pending and request_digest != pause['request_digest']):
+                    # Earlier calls were already paid. Missing/mismatched receipts
+                    # cannot be replaced with a fresh, potentially different design.
+                    raise _error('provider_budget_identity_conflict', 'Provider inputs changed during recovery')
             month = await conn.scalar(text("SELECT to_char(now() AT TIME ZONE 'UTC','YYYY-MM')"))
             scopes = [(f"task:{self.job['workflow_run_id']}", policy['request_limit'], cost['task_limit'] if cost else None),
                       (f'month:{month}', policy['month_request_limit'], cost['month_limit'] if cost else None)]
@@ -219,6 +244,9 @@ class PgProviderBudget:
                 await conn.execute(text('INSERT INTO provider_budget_allocations VALUES(:id,:account,:tenant)'),
                                    {'id': identity, 'account': account, 'tenant': self.job['tenant_id']})
             await self._event(conn, identity, 'reserved', {'request_digest': request_digest, 'amount': str(amount)})
+            if pause.get('logical_call_id') == logical_call_id and attempt == 1:
+                await append_workflow_event(conn, tenant_id=self.job['tenant_id'], workflow_id=self.job['workflow_run_id'],
+                    event_type='agent.provider.resumed', payload={'operation': self.job['operation'], 'reason': pause['code']})
             return dict(row)
 
     async def _event(self, conn, identity, event, evidence):

@@ -128,6 +128,8 @@ class Settings(BaseSettings):
 
     # A durable provider call may run for any length of time while it makes progress.
     worker_provider_idle_timeout_s: float = Field(default=900.0, gt=0, allow_inf_nan=False)
+    llm_keepalive_expiry_s: float = Field(default=30, gt=0, allow_inf_nan=False)
+    provider_balance_warning_cny: float = Field(default=10, ge=0, allow_inf_nan=False)
     llm_max_retries: int = 3
     # Overall hard deadline for one generate()/modify() pipeline (planning + N×LLM +
     # N×sandbox). Beyond this we fail fast instead of hanging a tester's request.

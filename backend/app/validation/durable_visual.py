@@ -10,6 +10,7 @@ from typing import Any, Callable, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator, model_serializer
 
 from app.config import make_llm_client, settings
+from app.contracts.provider_budget import ProviderPaused
 from app.contracts.acceptance import AcceptanceContract, acceptance_outcome, measurement_feedback
 from app.contracts.acceptance_v2 import decode_acceptance
 from app.validation.durable_geometry import DurableGeometryReport
@@ -349,7 +350,7 @@ class DurableVisualValidator:
                 design_brief=design_brief,
                 render_paths=render_paths,
             )
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ProviderPaused):
             raise
         except ReviewEvidenceError as exc:
             return indeterminate_visual_report(

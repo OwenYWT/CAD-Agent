@@ -14,6 +14,60 @@ from app.services import llm_usage
 
 
 @pytest.mark.asyncio
+async def test_assembly_decomposition_does_not_treat_a_pause_as_invalid_model_output():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.agent.assembly_planner import AssemblyPlanner
+    from app.contracts.provider_budget import ProviderPaused
+    from app.models.schemas import CADPlan
+    create = AsyncMock(side_effect=ProviderPaused('provider_balance_wait', 'completion-1', 'digest'))
+    planner = AssemblyPlanner()
+    planner._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    with pytest.raises(ProviderPaused):
+        await planner.plan_assembly(CADPlan(description="assembly", part_type="assembly",
+                                          dimensions={}, features=[]), allow_fallback=False)
+    assert create.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", [False, True, None])
+async def test_worker_shares_transport_and_preflight_distinguishes_balance(monkeypatch, caplog, state):
+    from app.llm_composition import worker_llm_pool, create_llm_client as configured_client
+
+    paths = []
+    async def provider(request):
+        assert request.url.host == 'api.deepseek.com'
+        assert request.method == 'GET'
+        paths.append(request.url.path)
+        if request.url.path == '/v1/models':
+            return httpx.Response(200, json={'data': [{'id': 'deepseek-flash'}], 'object': 'list'})
+        assert request.url.path == '/user/balance'
+        await asyncio.sleep(0)
+        return httpx.Response(200, json={'is_available': state if state is not None else 'false',
+            'balance_infos': [{'currency': 'CNY', 'total_balance': '0.18763'}]})
+
+    monkeypatch.setattr('app.llm.DefaultAsyncHttpxClient', lambda **kw:
+                        httpx.AsyncClient(transport=httpx.MockTransport(provider), **kw))
+    config = Settings(_env_file=None, deepseek_api_key='test-only', llm_base_url='https://api.deepseek.com/v1')
+    async with worker_llm_pool(config):
+        client = configured_client(config)
+        assert configured_client(config) is client
+        checks = await asyncio.gather(*(client.check_connection() for _ in range(3)))
+        assert paths.count('/user/balance') == 1
+        assert all(check['balance_available'] is state for check in checks)
+        assert all(check['status'] == {False:'unavailable', True:'ready', None:'unknown'}[state]
+                   and check['generation_tested'] is False for check in checks)
+        assert '0.18763' not in str(checks) + caplog.text
+        if state:
+            assert 'provider_balance_low' in caplog.text
+        client.chat.completions.balance.exhausted()
+        assert await client.chat.completions.balance.available() is False
+        client.chat.completions.balance._next_probe = 0
+        assert await client.chat.completions.balance.available() is (state is True)
+    assert client.is_closed()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('status', [200, 401])
 async def test_provider_preflight_uses_catalog_and_never_generation(monkeypatch, status):
     received = []

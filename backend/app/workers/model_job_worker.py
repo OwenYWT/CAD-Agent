@@ -2,6 +2,8 @@
 import asyncio
 
 from temporalio.worker import Worker
+from app.config import settings
+from app.llm_composition import create_llm_client, worker_llm_pool
 from app.services.model_jobs import run_model_jobs
 
 
@@ -33,7 +35,15 @@ class ModelJobWorker(Worker):
         return False
 
     async def run(self):
-        runner = asyncio.create_task(run_model_jobs(self.model_operations))
+        async with worker_llm_pool(settings):
+            await self._run_with_jobs()
+
+    async def _run_with_jobs(self):
+        async def balance_restored():
+            balance = create_llm_client(settings).chat.completions.balance
+            return balance is not None and await balance.available() is True
+
+        runner = asyncio.create_task(run_model_jobs(self.model_operations, balance_restored=balance_restored))
         temporal = asyncio.create_task(super().run())
         try:
             done, _ = await asyncio.wait({runner,temporal},return_when=asyncio.FIRST_COMPLETED)

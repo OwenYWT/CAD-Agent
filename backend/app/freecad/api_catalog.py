@@ -1,5 +1,7 @@
 """Read-only, paged lookup of a catalog measured in the pinned runtime."""
 import json
+from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
@@ -26,13 +28,21 @@ class CapabilityQuery(BaseModel):
     limit: int = Field(default=8,ge=1,le=32)
 
 
-def query_capabilities(query: CapabilityQuery):
-    path=Path(__file__).with_name('api_catalog.json')
-    if not path.is_file():
-        raise ValueError('native API catalog has not been generated for this release')
+@lru_cache(maxsize=1)
+def _release_catalog(path: Path, inode: int, size: int, modified_ns: int):
+    """Load once per release file. Callers receive copies of requested pages only."""
     catalog=json.loads(path.read_text(encoding='utf-8'))
     if catalog['freecad']!='26.3.0':
         raise ValueError('native API catalog runtime version mismatch')
+    return catalog
+
+
+def query_capabilities(query: CapabilityQuery):
+    path = Path(__file__).with_name('api_catalog.json')
+    if not path.is_file():
+        raise ValueError('native API catalog has not been generated for this release')
+    file = path.stat()
+    catalog = _release_catalog(path, file.st_ino, file.st_size, file.st_mtime_ns)
     details = {}
     if query.category != 'api':
         if query.module is not None and query.category != 'object_type':
@@ -56,7 +66,7 @@ def query_capabilities(query: CapabilityQuery):
         if name != query.module:
             details['resolved_module'] = name
         if module['status'] != 'importable_unverified':
-            return {**module, **details, 'freecad': catalog['freecad']}
+            return {**deepcopy(module), **details, 'freecad': catalog['freecad']}
         entries = module['symbols']
         if query.symbol:
             symbol = query.symbol
@@ -72,5 +82,5 @@ def query_capabilities(query: CapabilityQuery):
     return {**details, 'category':query.category, 'offset':query.offset,
         'freecad':catalog['freecad'],'environment':'gui' if catalog['gui'] else 'headless',
         'functional_coverage':catalog['functional_coverage'],'total':len(entries),
-        'entries':entries[query.offset:query.offset+query.limit],
+        'entries':deepcopy(entries[query.offset:query.offset+query.limit]),
         'next_offset':query.offset+query.limit if query.offset+query.limit<len(entries) else None}

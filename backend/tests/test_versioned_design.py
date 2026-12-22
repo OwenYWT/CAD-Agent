@@ -44,6 +44,19 @@ def proposals(width=50, *, text='板宽50mm', source='t1'):
 
 
 @pytest.mark.asyncio
+async def test_review_reuses_catalog_but_inspection_and_design_stay_independent():
+    inspect, design, agree = proposals()
+    planner = provider(('lookup_standard_part', {'designation': 'M6'}), inspect,
+                       ('lookup_standard_part', {'designation': '608'}), design, agree)
+    plan, _ = await plan_requirements(planner, request(), [])
+    payloads = [json.loads(planner._client.requests[i]['messages'][1]['content']) for i in (0, 2, 4)]
+    assert [[part['designation'] for part in row['catalog']] for row in payloads] == [[], ['M6'], ['M6', '608']]
+    assert 'design' not in payloads[0] and 'inspection' not in payloads[1]
+    assert payloads[2]['design'] and payloads[2]['inspection']
+    assert list(plan.design_brief.design_state.coverage) == ['width']
+
+
+@pytest.mark.asyncio
 async def test_durable_intake_preserves_context_without_legacy_reinterpretation(monkeypatch):
     @asynccontextmanager
     async def tx(*args, **kwargs):

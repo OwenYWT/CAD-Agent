@@ -261,6 +261,7 @@
       "public": [
         "app.services.llm_usage",
         "app.services.monitor_queries",
+        "app.services.reliability",
         "app.evaluation.contracts",
         "app.evaluation.mode",
         "app.evaluation.session",
@@ -730,6 +731,7 @@
     "backend/app/services/monitor_queries.py": "M11",
     "backend/app/services/operation_resolution.py": "M02",
     "backend/app/services/public_errors.py": "P00",
+    "backend/app/services/reliability.py": "M11",
     "backend/app/services/revision_validation.py": "M06",
     "backend/app/services/run_state.py": "M03",
     "backend/app/services/scene_jobs.py": "M07",

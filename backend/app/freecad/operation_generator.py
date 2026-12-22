@@ -118,7 +118,7 @@ transaction over checkpoints when the operations are already known. Sketch dimen
 feature properties are native editable drivers. Do not replace them with Python just to
 create variables. For circle centers driven by a rectangular profile, set center_of to that
 sketch in sketch.add_profile. A fixed coordinate alone stays fixed on future edits.
-Call just one tool per response. Look up missing arguments with freecad_describe_operation.
+Call just one tool per response. Group missing schemas in one freecad_describe_operation call with actions.
 Prefer simple constrained profiles over enumerating individual edges and constraints.
 Respect any user restrictions on modeling methods.
 Choose stable unique lowercase op_ids and include every required_export_format.
@@ -606,6 +606,7 @@ class FreeCADOperationGenerator:
         capability_queries = []
         capability_evidence = []
         capability_results = set()
+        described_by = {}
         inspection_queries = set()
         tool_evidence = []
         pending_call = None
@@ -906,11 +907,20 @@ class FreeCADOperationGenerator:
                         evidence = read_tool(name, arguments, state=base_state, registry=registry,
                             required_formats=self._required_formats(output_formats),
                             patch_tool=CUT_PATCH_TOOL if cut_context else PROFILE_PATCH_TOOL if profile_context else None)
-                        if (program_tool and name == 'freecad_describe_operation'
-                                and evidence['execution_tool'] == API_EXECUTE_TOOL):
-                            tools = [*tools, program_tool]
-                            program_tool = None
-                            messages[0]["content"] += "\n" + _GENERAL_PROMPT
+                        if name == 'freecad_describe_operation':
+                            descriptions = evidence.get('operations', [evidence])
+                            if program_tool and any(item['execution_tool'] == API_EXECUTE_TOOL for item in descriptions):
+                                tools = [*tools, program_tool]
+                                program_tool = None
+                                messages[0]["content"] += "\n" + _GENERAL_PROMPT
+                            # These IDs refer only to earlier messages in this exact
+                            # conversation, with the same snapshot and permissions.
+                            if 'operations' in evidence:
+                                evidence = {'operations': [
+                                    {'action': item['action'], 'see_tool_call_id': described_by[item['action']]}
+                                    if item['action'] in described_by else item for item in descriptions]}
+                            for item in descriptions:
+                                described_by.setdefault(item['action'], pending_call['id'])
                         identity = (name, json.dumps(evidence, sort_keys=True, ensure_ascii=False))
                         # The bounded profile-repair loop may reread the same schema after a rejection.
                         if identity in capability_results and not profile_context:
@@ -918,7 +928,7 @@ class FreeCADOperationGenerator:
                         capability_results.add(identity)
                         tool_evidence.append({"call": pending_call, "result": evidence})
                         messages.extend([assistant_message, {"role": "tool", "tool_call_id": pending_call["id"],
-                            "content": json.dumps(evidence, ensure_ascii=False)}])
+                            "content": json.dumps(evidence, ensure_ascii=False, separators=(',', ':'))}])
                         continue
                 else:
                     raw = decode_planner_response(content)
@@ -937,13 +947,15 @@ class FreeCADOperationGenerator:
                     raw = {'inspect': legacy_inspection}
                 if isinstance(raw,dict) and set(raw)=={'capability_query'}:
                     query=CapabilityQuery.model_validate(raw['capability_query'])
-                    evidence = read_tool("freecad_discover", raw['capability_query'], state=None, registry=registry)
                     if query in capability_queries:
                         if capability_queries.count(query) >= 2:
                             raise FreeCADPlanningError('capability_lookup_stalled',
                                 'capability lookup repeated without new information')
+                        evidence = capability_evidence[capability_queries.index(query)]['result']
                         evidence = {**evidence, 'repeated': True,
                                     'hint': 'Change the search or page, or use the results already returned.'}
+                    else:
+                        evidence = read_tool("freecad_discover", raw['capability_query'], state=None, registry=registry)
                     capability_queries.append(query)
                     capability_evidence.append({'request':query.model_dump(mode='json'),'result':evidence,
                                                 'provider':self.provenance_reader()})

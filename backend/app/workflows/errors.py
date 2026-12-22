@@ -6,9 +6,12 @@ from app.freecad.contracts import FreeCADPlanningError
 from app.freecad.state_contract import ParameterStateError
 from app.llm import is_nonretryable_provider_error, provider_error_details
 from app.contracts.acceptance_v2 import RequirementBindingError
-from app.contracts.provider_budget import ProviderBudgetError
+from app.contracts.provider_budget import ProviderBudgetError, ProviderPaused
 
 def planning_error(exc: Exception) -> ApplicationError:
+    if isinstance(exc, ProviderPaused):
+        # Keep the current logical step open while the durable runner waits.
+        raise exc
     if isinstance(exc, ApplicationError):
         return exc
     if isinstance(exc, (ParameterStateError, FreeCADPlanningError, RequirementBindingError, ProviderBudgetError)):

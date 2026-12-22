@@ -1,5 +1,6 @@
 """Real sockets, SDK and PostgreSQL; no model generation or CAD success fixture."""
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from decimal import Decimal
 import os
@@ -81,6 +82,134 @@ async def ledger(job):
             'JOIN provider_budget_reservations r ON r.id=e.reservation_id '
             'WHERE r.model_job_id=:id ORDER BY e.created_at'), job)).mappings().all()
         return rows, events
+
+
+async def make_due(job):
+    async with tenant_transaction(job['tenant_id'], job['principal_id']) as conn:
+        await conn.execute(text("UPDATE model_jobs SET lease_until=now()-interval '1 second' "
+                                "WHERE id=:id AND status='queued'"), job)
+
+
+@pytest.mark.asyncio
+async def test_required_visual_tls_retry_does_not_persist_a_verdict_or_repeat_cad(request_job):
+    from app.validation.durable_visual import DurableVisualValidator
+    request_job['operation'] = 'agent_v2.judge_visual'
+    request_job['payload'].update(gate_mode='required', staging_manifest_id='frozen', renders=['same-view'])
+    await jobs.submit(request_job)
+    job = await jobs.claim()
+    received = []
+    async with wire_server('tls_eof', received) as endpoint:
+        async def operation(payload):
+            assert payload == request_job['payload']
+            async def judge(**kwargs):
+                await invoke(provider_budget_context.get(), endpoint)
+            visual = DurableVisualValidator()
+            visual.judge = judge
+            report = await visual.report(objective='test', design_brief={}, render_paths=(),
+                                         renders=(), runtime_provenance=None)
+            return report.durable_evidence()
+        await jobs.execute(job, {job['operation']: operation})
+        waiting = await jobs.read(request_job)
+        assert waiting['status'] == 'queued' and waiting['result'] is None
+        assert waiting['error']['code'] == 'provider_connection_wait'
+        assert len(received) == 2 and await jobs.claim() is None
+        await make_due(job)
+        resumed = await jobs.claim()
+        assert resumed['id'] == job['id'] and resumed['generation'] == 2
+        await jobs.execute(resumed, {job['operation']: operation})
+    # A second exhaustion is terminal to the gate. It cannot turn into approval.
+    final = await jobs.read(request_job)
+    assert len(received) == 4
+    assert final['result']['outcome'] == 'indeterminate'
+    assert all(row['status'] == 'released_unsent' for row in (await ledger(job))[0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["resume", "drift", "cancel"])
+async def test_paid_prefix_survives_quota_pause_without_new_workflow(request_job, change):
+    await jobs.submit(request_job)
+    job = await jobs.claim()
+    calls = []
+    available = False
+
+    async def provider(request):
+        nonlocal available
+        if request.method == 'GET':
+            assert request.url.path == '/user/balance'
+            return httpx.Response(200, json={"is_available": available, "balance_infos": []})
+        stage = json.loads(request.content)['messages'][0]['content']
+        calls.append(stage)
+        if stage == 'design' and not available:
+            return httpx.Response(402, json={'error': {'message': 'Insufficient Balance'}})
+        return httpx.Response(200, json={'id': stage, 'model': 'deepseek-flash', 'created': 1,
+            'object': 'chat.completion', 'choices': [{'index': 0, 'finish_reason': 'stop',
+                'message': {'role': 'assistant', 'content': stage}}]})
+
+    async def operation(_):
+        nonlocal available
+        from unittest.mock import patch
+        client = httpx.AsyncClient(transport=httpx.MockTransport(provider))
+        with patch("app.llm.DefaultAsyncHttpxClient", return_value=client):
+            adapter = create_llm_client(Settings(_env_file=None, deepseek_api_key='test-only'), sink=llm_usage)
+        try:
+            answers = []
+            for stage in ["changed" if change == "drift" and calls else "inspection", "design", "review"]:
+                result = await adapter.chat.completions.create(model='deepseek-flash',
+                    messages=[{'role': 'user', 'content': stage}])
+                answers.append(result.id)
+                if stage == "inspection" and len(calls) == 1:
+                    available = False
+            return {"answers": answers}
+        except Exception as exc:
+            raise planning_error(exc) from exc
+        finally:
+            await adapter.close()
+
+    available = True
+    await jobs.execute(job, {job['operation']: operation})
+    state = await jobs.read(request_job)
+    assert state['status'] == 'queued' and state['error']['code'] == 'provider_balance_wait'
+    assert calls == ["inspection", "design"] and await jobs.claim() is None
+    if change == 'cancel':
+        await jobs.cancel(request_job)
+        assert (await jobs.read(request_job))['status'] == 'cancelled'
+        return
+    if change == 'resume':
+        async def depleted():
+            return False
+
+        await make_due(job)
+        await jobs.execute(await jobs.claim(), {}, balance_restored=depleted)
+        assert (await jobs.read(request_job))['error'] == state['error']
+        await make_due(job)
+        await jobs.execute(await jobs.claim(), {job['operation']: operation})
+        assert (await jobs.read(request_job))['status'] == 'queued'
+        assert calls == ["inspection", "design"]
+    available = True
+    await make_due(job)
+    await jobs.execute(await jobs.claim(), {job['operation']: operation})
+    final = await jobs.read(request_job)
+    if change == 'drift':
+        assert final['status'] == 'failed' and calls == ["inspection", "design"]
+        assert final['error']['code'] == 'provider_budget_identity_conflict'
+    else:
+        assert final['result']['answers'] == ["inspection", "design", "review"]
+        assert calls == ["inspection", "design", "design", "review"]
+        assert sorted(row['status'] for row in (await ledger(job))[0]) == ['settled'] * 3 + ['unknown']
+        from datetime import datetime, timedelta, timezone
+        from uuid import uuid4
+        from app.services.reliability import reliability_report
+        now = datetime.now(timezone.utc)
+        span = (now - timedelta(days=1), now + timedelta(days=1))
+        report = await reliability_report(job['tenant_id'], job['principal_id'], *span)
+        provider_row, = report['provider']
+        assert provider_row['calls'] == 3 and provider_row['dispatch_claims'] == 4
+        assert provider_row['first_replies'] == 2 and provider_row['retry_replies'] == 1
+        assert provider_row['retried'] == provider_row['http_402'] == 1
+        assert provider_row['response_models'] == ['deepseek-flash']
+        assert report['stages'][0]['reclaimed'] == 1 and report['results'][0]['delivered_for_review'] == 0
+        assert not (await reliability_report(job['tenant_id'], uuid4(), *span))['provider']
+        assert not (await reliability_report(uuid4(), job['principal_id'], *span))['results']
 
 
 @pytest.mark.asyncio

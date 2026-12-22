@@ -168,6 +168,23 @@ async def test_takeover_closes_abandoned_reservations_without_losing_late_receip
 
 
 @pytest.mark.asyncio
+async def test_takeover_does_not_resend_a_claim_without_a_reply(request_job):
+    await jobs.submit(request_job)
+    job = await jobs.claim()
+    first = PgProviderBudget(job)
+    await first.prepare_request({}, provider='deepseek')
+    await first.claim_dispatch(await reserve(first))
+    async with tenant_transaction(job['tenant_id'], job['principal_id']) as conn:
+        await conn.execute(text("UPDATE model_jobs SET lease_until=now()-interval '1 second' WHERE id=:id"), job)
+    resumed = PgProviderBudget(await jobs.claim())
+    await resumed.prepare_request({}, provider='deepseek')
+    with pytest.raises(ProviderBudgetError) as error:
+        await reserve(resumed)
+    assert error.value.code == 'provider_dispatch_ambiguous'
+    assert all(row['requests_used'] == 1 for row in await accounts(job))
+
+
+@pytest.mark.asyncio
 async def test_unknown_attempt_cannot_be_refunded_on_lease_or_timeout(budget_job):
     job, port = budget_job
     row = await reserve(port)

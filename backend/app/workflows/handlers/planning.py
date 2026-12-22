@@ -197,9 +197,9 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
                     if base_state is not None:
                         baseline = await revision_geometry_baseline(connection, request.branch_id, source)
                         base_state = {**base_state, 'verified_acceptance': baseline}
-                model_context = (json.dumps(bounded_agent_context(base_state), ensure_ascii=False,
-                                            sort_keys=True, separators=(',', ':'))
-                                 if base_state is not None else request.existing_code)
+                # plan_requirements serializes this document with the other
+                # inputs. Passing JSON text would escape it a second time.
+                model_context = bounded_agent_context(base_state) if base_state is not None else request.existing_code
             requirements, formats = await plan_requirements(
                 durable_planner.planner, request, clarifications, previous=previous, base_state=base_state,
                 document=model_context, references=references, prior_edits=edits, base_formats=base_formats)

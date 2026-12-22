@@ -40,8 +40,12 @@ async def provider_preflight(request: Request, api_key: str | None = Depends(ver
     client = None
     try:
         client = make_llm_client()
-        return {**await client.check_connection(), 'scope': 'api_process',
-                'worker_connection_checked': False}
+        result = {**await client.check_connection(), 'scope': 'api_process',
+                  'worker_connection_checked': False}
+        if result.get('balance_available') is False:
+            return JSONResponse(status_code=503, content={**result,
+                'error': {'type': 'ProviderQuotaError', 'message': '模型服务额度不足，请联系管理员。'}})
+        return result
     except (OpenAIError, RuntimeError) as exc:
         return JSONResponse(status_code=503, content={
             'status': 'unavailable', 'scope': 'api_process', 'generation_tested': False,

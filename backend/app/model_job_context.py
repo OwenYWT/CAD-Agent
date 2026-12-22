@@ -8,6 +8,8 @@ from uuid import UUID
 class ModelJobContext:
     job_id: UUID
     generation: int
+    recover_provider: bool = False
+    prior_pause: dict | None = None
 
 
 model_job_context: ContextVar[ModelJobContext | None] = ContextVar('model_job_context', default=None)

@@ -5421,7 +5421,7 @@ async def test_additive_cross_source_hole_populations_reach_commit():
 @pytest.mark.usefixtures("pre_design_state_history")
 async def test_unenumerated_through_holes_cannot_create_candidates(extra_cut):
     await _native_source_semantics_candidate_contract('板80×40×8mm，2个直径6mm通孔+2个直径4mm通孔。',
-        8, 6, False, 'agent_geometry_validation_failed', mixed_holes=[6, 6, 4, 4], extra_cut=extra_cut)
+        8, 6, False, 'agent_acceptance_measurement_failed', mixed_holes=[6, 6, 4, 4], extra_cut=extra_cut)
 
 
 @pytest.mark.asyncio(loop_scope='module')
@@ -5430,7 +5430,7 @@ async def test_unenumerated_through_holes_cannot_create_candidates(extra_cut):
 async def test_nurbs_blind_bore_cannot_create_candidates(grouped):
     objective = '板80×40×8mm，' + ('2个直径6mm通孔+2个直径4mm通孔。' if grouped else '4个孔。')
     await _native_source_semantics_candidate_contract(objective, 8, 6, False,
-        'agent_geometry_validation_failed', mixed_holes=[6, 6, 4, 4], extra_cut='nurbs_blind')
+        'agent_acceptance_measurement_failed', mixed_holes=[6, 6, 4, 4], extra_cut='nurbs_blind')
 
 
 @pytest.mark.asyncio(loop_scope='module')
@@ -5640,6 +5640,15 @@ async def _native_source_semantics_candidate_contract(objective, depth, diameter
         assert report['outcome'] == ('indeterminate' if extra_cut else 'passed' if candidate_created else 'failed')
         criteria = {c['check_id']:c for c in report['acceptance_contract']['checks']}
         evidence = {criteria[e['check_id']]['kind']:e for e in report['acceptance']['evidence']}
+        if extra_cut:
+            # An incomplete inventory blocks both publication and CAD repair.
+            # The old design fixture still uses the current measurement policy.
+            incomplete = [row for row in report['acceptance']['evidence']
+                          if row['details'].get('error_code') == 'acceptance_inventory_incomplete']
+            assert incomplete and all(row['outcome'] == 'indeterminate'
+                and row['details']['cad_source_repair_allowed'] is False for row in incomplete)
+            assert not await conn.scalar(text("""SELECT 1 FROM model_jobs WHERE workflow_run_id=:id
+                AND operation IN ('agent_v2.repair_operations','agent_v2.repair_source')"""), values)
         if require_passage_evidence and not omit_through and not requirements.source_unsupported:
             assert {'hole_diameter', 'hole_through'} <= evidence.keys()
             assert evidence['hole_through']['measured'] == [int(depth == 12)]
@@ -6203,7 +6212,54 @@ async def test_failed_diameter_repairs_on_original_base_and_rechecks_preserved_d
         "bore-0": "failed", "length-0": "passed", "width-0": "passed", "thickness-0": "passed"}
 
 
-async def _reviewed_native_delivery(*, correct_attribution, operations=None, modes=None, expect_probe=False):
+@pytest.mark.asyncio(loop_scope='module')
+@pytest.mark.parametrize("failure", ["tls", "quota"])
+async def test_required_visual_resume_reuses_native_manifest_and_geometry(monkeypatch, failure):
+    """Real workflow and artifacts. Simulate TLS EOF or 402, then a controlled SSE judgment."""
+    from app.config import Settings
+    from app.llm import create_llm_client
+    from app.services import llm_usage
+    from app.validation.durable_visual import DurableVisualValidator
+
+    requests = []
+    probes = []
+    async def provider(request):
+        if request.method == "GET":
+            assert failure == "quota" and request.url.path == "/user/balance"
+            probes.append(len(requests))
+            return httpx.Response(200, json={"is_available": True, "balance_infos": []})
+        requests.append(hashlib.sha256(request.content).hexdigest())
+        if len(requests) == 1:
+            if failure == "quota":
+                return httpx.Response(402, json={"error": {"message": "Insufficient Balance"}})
+            error = httpx.ConnectError("controlled TLS EOF", request=request)
+            await request.extensions["trace"]("connection.start_tls.failed", {"exception": error})
+            raise error
+        judgment = json.dumps(dict(is_match=True, confidence=0.99,
+            coverage={name: "passed" for name in ("length", "width", "thickness", "bore")}))
+        chunk = dict(id="controlled", model="deepseek-flash", created=1, object="chat.completion.chunk",
+                     choices=[dict(index=0, delta=dict(content=judgment), finish_reason="stop")])
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                              content=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
+
+    with monkeypatch.context() as patch:
+        patch.setattr("app.llm.DefaultAsyncHttpxClient", lambda **kw:
+                      httpx.AsyncClient(transport=httpx.MockTransport(provider), **kw))
+        endpoint = "https://api.deepseek.com" if failure == "quota" else "http://127.0.0.1:1/v1"
+        client = create_llm_client(Settings(_env_file=None, deepseek_api_key="test-only",
+            llm_base_url=endpoint, llm_max_retries=0), sink=llm_usage)
+    monkeypatch.setattr("app.workers.model_job_worker.create_llm_client", lambda settings: client)
+    try:
+        await _reviewed_native_delivery(correct_attribution=False, visual=DurableVisualValidator(client=client),
+                                        visual_failure=failure)
+    finally:
+        await client.close()
+    assert len(requests) == 2 and requests[0] == requests[1]
+    assert probes == ([0, 1] if failure == "quota" else [])
+
+
+async def _reviewed_native_delivery(*, correct_attribution, operations=None, modes=None, expect_probe=False,
+                                    visual=None, visual_failure=None):
     """New protocol, including the real measurement, evidence, seal and reload boundaries."""
     from app.agent.planner import Planner
     from app.services.revision_validation import revision_design_history, revision_geometry_baseline
@@ -6252,13 +6308,40 @@ async def _reviewed_native_delivery(*, correct_attribution, operations=None, mod
     client = await get_temporal_client()
     async with build_agent_v2_workflow_worker(client, backend=get_execution_backend(),
             durable_planner=DurableAgentPlanner(planner=planner), freecad_operations=operations or _NativeAPIProgramFixture(),
-            durable_visual=Review()):
+            durable_visual=visual or Review()):
         run_id, handle = await start_mcad_agent_v2_workflow(tenant_id=owner.tenant_id, project_id=project_id,
             principal_id=owner.principal_id, branch_id=initial.branch_id, expected_base_revision_id=initial.revision_id,
             operation='generate', modeling_backend='auto', objective=objective, clarifications=turns,
             kind='mcad.agent.v2.generate', idempotency_key='reviewed-' + str(project_id), require_worker_ready=False)
         result = await asyncio.wait_for(handle.result(), timeout=300)
     assert result['status'] == 'succeeded' and len(planner._client.requests) == 3 + len(revisions)
+    if visual:
+        async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+            jobs = (await conn.execute(text("""SELECT operation, generation FROM model_jobs
+                WHERE workflow_run_id=:id AND status='succeeded' ORDER BY created_at"""), {"id": run_id})).all()
+            assert [gen for op, gen in jobs if op == 'agent_v2.judge_visual'] == [2]
+            for operation in ('execute_freecad', 'validate_geometry', 'render_visual'):
+                assert [gen for op, gen in jobs if op == 'agent_v2.' + operation] == [1]
+            evidence = (await conn.execute(text("""SELECT gate, staging_manifest_id, outcome
+                FROM agent_validation_evidence WHERE workflow_run_id=:id AND gate IN ('geometry','visual')
+                ORDER BY gate"""), {"id": run_id})).all()
+            assert [(gate, outcome) for gate, _, outcome in evidence] == [('geometry','passed'), ('visual','passed')]
+            assert evidence[0][1] == evidence[1][1]
+            events = (await conn.execute(text("""SELECT event_type FROM task_events WHERE workflow_run_id=:id
+                AND event_type LIKE 'agent.provider.%' ORDER BY sequence"""), {"id": run_id})).scalars().all()
+            assert events == ['agent.provider.paused', 'agent.provider.resumed']
+        from datetime import datetime, timedelta, timezone
+        from app.services.reliability import reliability_report
+        now = datetime.now(timezone.utc)
+        report = await reliability_report(owner.tenant_id, owner.principal_id,
+                                          now - timedelta(days=1), now + timedelta(days=1))
+        visual_calls, = [r for r in report['provider'] if r['operation'] == 'agent_v2.judge_visual']
+        assert visual_calls['calls'] == visual_calls['retry_replies'] == 1
+        assert visual_calls['first_tls_failures'] == int(visual_failure == "tls")
+        assert visual_calls['http_402'] == int(visual_failure == "quota")
+        assert visual_calls['first_replies'] == 0 and visual_calls['dispatch_claims'] == 2
+        assert {r["gate"] for r in report["gates"] if r["outcome"] == "passed"} >= {"geometry", "visual"}
+        assert report["results"][0]["delivered_for_review"] == 1 and report["results"][0]["committed"] == 0
     if operations is not None:
         from temporalio.worker import Replayer
         from app.workflows.agent_v2 import McadAgentWorkflowV2
