@@ -7,6 +7,17 @@ SUPPORTED_PROVIDER_RECEIPT_CONTRACTS = frozenset({'provider-receipt-recovery.v1'
 UNSENT_CONNECTION_FAILURES = frozenset({'connection.connect_tcp.failed', 'connection.start_tls.failed'})
 
 
+class ProviderPaused(RuntimeError):
+    """Suspend this logical call. Planners propagate runtime errors without format retries."""
+
+    def __init__(self, code: str, logical_call_id: str, request_digest: str, *, rejected: bool = False):
+        super().__init__(code)
+        self.code = code
+        self.logical_call_id = logical_call_id
+        self.request_digest = request_digest
+        self.rejected = rejected
+
+
 class ProviderBudgetError(RuntimeError):
     def __init__(self, code: str, message: str, *, details: dict | None = None):
         self.code = code

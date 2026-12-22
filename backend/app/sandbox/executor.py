@@ -106,6 +106,7 @@ class PodmanRuntime:
             self.command, "run", "--rm",
             "--name", container_name,
             "--network", "none",
+            *(["--env", "FREECAD_ALLOW_PROGRAMS=0"] if not settings.freecad_allow_programs else []),
             "--memory", memory,
             "--cpus", cpus,
             "--security-opt", "no-new-privileges",
@@ -275,6 +276,16 @@ class CadQueryExecutor:
                 # the physical container and wait for the Podman CLI to return.
                 return await asyncio.shield(execution)
             except asyncio.CancelledError:
+                # Cancellation leaves no caller to dispose of the sandbox input copy.
+                # The thread may finish after a second cancellation interrupts cleanup.
+                def discard_result(future):
+                    if not future.cancelled() and future.exception() is None:
+                        import shutil
+                        directory = getattr(future.result(), "work_dir", None)
+                        if directory is not None:
+                            shutil.rmtree(directory, ignore_errors=True)
+
+                execution.add_done_callback(discard_result)
                 cancellation = loop.run_in_executor(
                     None,
                     self._cancel_execution,
@@ -444,6 +455,7 @@ class CadQueryExecutor:
                     raise RuntimeError("execution cancelled before container creation")
                 container = client.containers.run(
                     image=self.image_ref,
+                    **({"environment": {"FREECAD_ALLOW_PROGRAMS": "0"}} if not settings.freecad_allow_programs else {}),
                     detach=True,
                     volumes={
                         str(input_dir): {"bind": "/sandbox/input", "mode": "ro"},

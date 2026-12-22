@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import type { ConnectionState } from "../../hooks/useWebSocket";
 import { useSessionStore } from "../../stores/sessionStore";
 import type { EngineeringDomain } from "../../types/engineering";
-import type { CloudDocument } from "../../types/document";
+import type { CloudDocument, SemanticFeature, SemanticParameter } from "../../types/document";
 import type { ManufacturingProfile } from "../../types";
 import type { RequirementBasis } from "../../types/requirements";
 import { observedDocument } from "../../stores/documentHeads";
@@ -18,6 +18,7 @@ import type { FeatureLinks } from "./TaskProgressLine";
 import TaskCard from "./TaskCard";
 import ChatComposer from "./ChatComposer";
 import DesignAnswer from "./DesignAnswer";
+import SelectionGrant from "./SelectionGrant";
 
 interface AgentPanelProps {
   links?: FeatureLinks;
@@ -32,14 +33,16 @@ interface AgentPanelProps {
   viewError?: string;
   onReviewDraft?: (note: string) => void;
   context: EngineeringDomain; connection: ConnectionState; suggestedPrompt?: string;
-  onSend: (text:string,basis?:RequirementBasis)=>boolean;
+  onSend: (text:string,basis?:RequirementBasis,upstreamId?:string)=>boolean;
+  upstream?: SemanticParameter[];
+  selectionExpressions?: SemanticFeature["expressions"];
   onNewTask?:()=>void;onCancel?:()=>void;onPreview?:()=>void;onCollapse?:()=>void;embedded?:boolean;
   selectionKey?:string;selectionLabel?:string;onClearSelection?:()=>void;blockedReason?:string;
   onRetry?:(reply?:{question_id:string;answer:string})=>Promise<void>;onRecover?:(target:string,featureId?:string)=>void;onReview?:()=>void;isAdmin?:boolean;canModify?:boolean;canConfirm?:boolean;
   document?:CloudDocument | null;
 }
 
-export default function AgentPanel({links,conflict,onReadBase,streamNotice,cancelPending,onReconnect,onRetryView,mainThread=false,modelArtifact,viewError,onReviewDraft,context,connection,suggestedPrompt='',onSend,onNewTask,onCancel,onPreview,onCollapse,embedded=false,selectionKey,selectionLabel,onClearSelection,blockedReason,onRetry,onRecover,onReview,isAdmin=false,canModify=true,canConfirm=canModify,document}:AgentPanelProps) {
+export default function AgentPanel({links,conflict,onReadBase,streamNotice,cancelPending,onReconnect,onRetryView,mainThread=false,modelArtifact,viewError,onReviewDraft,context,connection,suggestedPrompt='',onSend,onNewTask,onCancel,onPreview,onCollapse,embedded=false,selectionKey,selectionLabel,upstream=[],selectionExpressions,onClearSelection,blockedReason,onRetry,onRecover,onReview,isAdmin=false,canModify=true,canConfirm=canModify,document}:AgentPanelProps) {
   const panel=useSessionStore(state=>state.getActivePanel());
   const task=taskState(panel,document);
   const [input,setInput]=useState(suggestedPrompt);const [pendingRequest,setPendingRequest]=useState<string|null>(null);
@@ -56,6 +59,7 @@ export default function AgentPanel({links,conflict,onReadBase,streamNotice,cance
   const thread = useRef<HTMLDivElement>(null);
   const stream = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
+  const upstreamChoice = useRef<HTMLSelectElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const examples = useRef<HTMLDetailsElement>(null);
   const history = useMemo(() => {
@@ -114,7 +118,11 @@ export default function AgentPanel({links,conflict,onReadBase,streamNotice,cance
     }
   };
   const confirmation = task.status === 'waiting_confirmation' ? panel.durable?.confirmation : null;
-  const recovery = conflict ? undefined : task.snapshot?.recovery_question;
+  const [sentDecision,setSentDecision] = useState<string>();
+  const planKey = confirmation?.plan_hash && confirmation.workflow_run_id + confirmation.plan_hash;
+  const decided = Boolean(planKey && sentDecision === planKey);
+  const draftSelection = !task.running && task.status !== 'waiting_confirmation';
+  const recovery = conflict || confirmation ? undefined : task.snapshot?.recovery_question;
   const question = confirmation?.question_id || recovery?.question_id;
   const answering = !!question;
   const restoring = (task.status === 'waiting_confirmation' && !confirmation) ||
@@ -153,20 +161,25 @@ export default function AgentPanel({links,conflict,onReadBase,streamNotice,cance
     if(reviewedTarget.current!==selectionKey){setPendingRequest(null);setError('AI 目标或版本已改变，请重新预览修改范围。');return;}
     if(blockedReason){setError(blockedReason);return;}
     const confirmedRequest = basis?.target || objective;
-    if (!onSend(confirmedRequest,basis)) {
+    if (!onSend(confirmedRequest,basis,upstreamChoice.current?.value || undefined)) {
       setError(connection === "connected" ? "需求已保留，请核对当前任务状态。" : "实时连接尚未就绪，需求已保留。");
       return;
     }
+    if (upstreamChoice.current) upstreamChoice.current.value = "";
     useSessionStore.getState().beginGeneration(undefined,basis);useSessionStore.getState().addMessage({role:'user',content:confirmedRequest});
     setChoice(undefined);setInput('');setPendingRequest(null);setError(null);
   };
   const submitServerConfirmation=async(accepted:boolean, answer="")=>{
-    if (confirmationPending || (!confirmation && !recovery)) return;
+    if (confirmationPending || decided || (!confirmation && !recovery)) return;
     setConfirmationPending(true);setError(null);
     try {
       if (recovery && onRetry) await onRetry({question_id:recovery.question_id,answer});
       else if (confirmation) await confirmDurableTask(confirmation.workflow_run_id,accepted,
         accepted?answer:'用户拒绝当前执行计划',confirmation.question_id,confirmation.plan_hash);
+      if (planKey) {
+        setSentDecision(planKey);
+        if (!accepted && confirmation?.selection_context) onClearSelection?.();
+      }
       if (answer) setInput(current=>current.trim()===answer?'':current);
     }
     catch(cause){setError(cause instanceof EngineeringApiError && cause.code==='confirmation_not_waiting'?'任务状态已变化，正在等待最新状态。':cause instanceof Error?cause.message:'任务确认失败');}
@@ -220,14 +233,44 @@ export default function AgentPanel({links,conflict,onReadBase,streamNotice,cance
         <DesignAnswer key={panel.durable.confirmation.question_id} question={panel.durable.confirmation.reason}
           references={panel.durable.confirmation.part_references}
           disabled={confirmationPending || !canConfirm} onAnswer={answer=>void submitServerConfirmation(true,answer)}/>
-        : task.status==='waiting_confirmation' && panel.durable?.confirmation?.plan_hash?<div className="ww-agent-confirmation ww-agent-confirmation--server" role="group" aria-label="服务端执行计划确认"><p>执行计划等待确认</p><dl><div><dt>需要确认</dt><dd>{panel.durable.confirmation.reason}</dd></div><div><dt>影响对象</dt><dd>{panel.durable.confirmation.affected_objects.map(item=>`${item.label}（${item.change}）`).join('、')}</dd></div></dl><details><summary>计划身份</summary><code>{panel.durable.confirmation.plan_hash}</code></details><div className="mt-3 flex gap-2"><button className="workspace-button" disabled={confirmationPending || !canConfirm} onClick={()=>void submitServerConfirmation(false)} type="button">拒绝</button><button className="workspace-button workspace-button--primary" disabled={confirmationPending || !canConfirm} onClick={()=>void submitServerConfirmation(true)} type="button">{confirmationPending?'提交中…':'确认并继续'}</button></div></div>:null}
+        : confirmation?.plan_hash ? <div className="ww-agent-confirmation ww-agent-confirmation--server" role="group" aria-label="服务端执行计划确认">
+          <p>执行计划等待确认</p>
+          <dl>
+            <div><dt>需要确认</dt><dd>{confirmation.reason}</dd></div>
+            <div><dt>影响对象</dt><dd>{confirmation.affected_objects.map(item => item.label).join('、')}</dd></div>
+          </dl>
+          <SelectionGrant selection={confirmation.selection_context} />
+          <details><summary>计划身份</summary><code>{confirmation.plan_hash}</code></details>
+          {decided ? <p role="status">已发送确认，等待任务更新</p> :
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button className="workspace-button" disabled={confirmationPending || !canConfirm} onClick={()=>void submitServerConfirmation(false)} type="button">
+                {confirmation.selection_context ? "撤回授权并拒绝计划" : "拒绝"}
+              </button>
+              <button className="workspace-button workspace-button--primary" disabled={confirmationPending || !canConfirm} onClick={()=>void submitServerConfirmation(true)} type="button">{confirmationPending?'提交中…':'确认并继续'}</button>
+            </div>}
+        </div> : null}
       {!modelArtifact && (task.phase==='candidate' || task.phase==='saved') && panel.result?.success && onPreview?<button className="workspace-button my-2" onClick={onPreview} type="button"><Icon name="box" size={14}/>查看{task.phase==='candidate'?'候选模型':'已保存模型'}</button>:null}
       {error?<p className="ww-agent-error" role="alert">{error}</p>:null}
       </div>
     </div>
     <footer className="ww-chat-dock">
-      {selectionLabel ? <div className="ww-chat-selection" data-testid="agent-selection">已选中：<span data-i18n-skip>{selectionLabel}</span>
+      {draftSelection && selectionLabel ? <div className="ww-chat-selection" data-testid="agent-selection">已选中：<span data-i18n-skip>{selectionLabel}</span>
         {onClearSelection ? <button type="button" onClick={onClearSelection}>清除本次 AI 选择</button> : null}</div> : null}
+      {draftSelection && selectionLabel && upstream.length > 0 && canModify && !answering && !onReviewDraft ?
+        <div className="ww-chat-notice ww-grant">
+          <label>本次可额外修改的上游参数
+          <select key={base} ref={upstreamChoice} defaultValue="" className="block max-w-full">
+            <option value="">仅限选区</option>
+            {upstream.map(p => <option key={p.id} value={p.id} data-i18n-skip>{p.id} · {p.value} {p.unit}</option>)}
+          </select></label>
+          <p>列出上游对象的可编辑参数。修改共享参数会影响引用它的其他特征。</p>
+          {!!selectionExpressions?.length && <details className="max-h-28 overflow-auto">
+            <summary>选区的驱动表达式</summary>
+            {selectionExpressions.map(row => <code key={row.property} className="block break-all" data-i18n-skip>
+              {row.property} = {row.expression}
+            </code>)}
+          </details>}
+        </div> : null}
       {blockedReason && !onReviewDraft ? <p role="status" className="ww-chat-notice">{blockedReason}</p> : null}
       {question && !pendingRequest && <div className="ww-chat-notice">
         正在回答：{recovery?.question || confirmation?.reason}

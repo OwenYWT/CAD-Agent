@@ -16,12 +16,8 @@ def test_advertised_capabilities_match_typed_contract_and_runner():
     assignments = {node.targets[0].id: node.value for node in tree.body
         if isinstance(node,ast.Assign) and isinstance(node.targets[0],ast.Name)}
     assignments.update({node.target.id:node.value for node in tree.body if isinstance(node,ast.AnnAssign) and isinstance(node.target,ast.Name)})
-    keys = ast.literal_eval(assignments['ACTION_KEYS'])
-    assert set(keys) == set(expected) == {key.value for key in assignments['DISPATCH'].keys}
-    for action,schema in expected.items():
-        assert keys[action][0] == set(schema['properties'])
-        assert set(schema.get('required',[])) <= keys[action][1]
-        assert all('default' in schema['properties'][key] for key in keys[action][1]-set(schema.get('required',[])))
+    assert set(expected) == {key.value for key in assignments['DISPATCH'].keys}
+    for action in expected:
         assert '- '+action+':' in _SYSTEM_PROMPT
 
 

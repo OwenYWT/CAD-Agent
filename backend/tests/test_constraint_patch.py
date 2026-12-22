@@ -30,6 +30,47 @@ def context_and_patch():
     return before, context, patch
 
 
+def test_conflicting_coordinate_can_only_move_to_proven_opposite_endpoint():
+    from app.freecad.constraint_patch import verify_compiled_contract
+    from app.freecad.contracts import FreeCADOperation
+    from app.freecad.failure_snapshot import digest
+
+    before, context, patch = context_and_patch()
+    line = context['construction_geometry'][0]
+    args = dict(kind='distance_x', first=dict(geometry_index=0, point_position=1),
+                value_mm=line['end'][0])
+    op = FreeCADOperation(op_id='misplaced', action='sketch.add_constraint',
+                          args=dict(sketch=context['sketch'], **args))
+    operations = list(before.operations)
+    index = next(i for i, item in enumerate(operations) if item.args.get('profile') == context['sketch'])
+    operations.insert(index, op)
+    before = before.model_copy(update={'operations': tuple(operations)})
+    patch['plan_hash'] = context['plan_hash'] = digest(before.model_dump(mode='json'))
+    native = next(sk for sk in context['snapshot']['sketches'] if sk['name'] == context['sketch'])
+    number = len(native['constraints'])
+    native['constraints'].append(dict(logical_id=op.op_id, operation_id=op.op_id, index=number,
+                                      operation_hash=digest(op.model_dump(mode='json'))))
+    native['solver'].update(constraint_status='conflicting', conflicting_constraint_numbers=[number + 1])
+    patch['diagnostic_hash'] = context['diagnostic_hash'] = digest(context['snapshot'])
+    fixed = dict(args, first=dict(geometry_index=0, point_position=2))
+    patch['changes'] = [dict(action='replace', logical_id=op.op_id, constraint=fixed)]
+    after, proof = compile_patch(before, patch, context)
+    verify_compiled_contract(after, proof, context['acceptance'])
+    assert after.operations[index].args['value_mm'] == op.args['value_mm']
+    assert after.operations[index].args['first'] == fixed['first']
+    assert proof['sketches'][context['sketch']]['derivations'][0]['supports']
+
+    for change in (dict(driving=False), dict(first=dict(geometry_index=1, point_position=1)),
+                   dict(value_mm=line['start'][0], first=args['first'])):
+        patch['changes'][0]['constraint'] = {**fixed, **change}
+        with pytest.raises(PatchRejected):
+            compile_patch(before, patch, context)
+    patch['changes'][0]['constraint'] = fixed
+    native['solver']['conflicting_constraint_numbers'] = []
+    with pytest.raises(PatchRejected, match='clarification'):
+        compile_patch(before, patch, context)
+
+
 def test_real_incident_patch_preserves_other_operations_and_has_a_relationship_proof():
     before, context, patch = context_and_patch()
     after, contract = compile_patch(before, patch, context)

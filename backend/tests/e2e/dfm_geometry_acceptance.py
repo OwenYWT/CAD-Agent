@@ -23,7 +23,8 @@ def check(shape,rules):
 
 
 def rule(name,category,**thresholds):
-    return {"id":name,"category":category,"check_type":"geometric","severity":"warning",**thresholds}
+    return {"id":name,"category":category,"check_type":"geometric","severity":"warning",
+            "unit": "ratio" if category == "overhang" else "mm", **thresholds}
 
 
 def bridge(gap):
@@ -39,6 +40,15 @@ def main():
     assert r['outcome']=='passed',r
     assert r['metrics']['overhang_ratio']==0 and r['metrics']['min_feature_size_mm']==4
     records={'bed_contact':r}
+    for offset, volume in ((21, 0), (20, 0), (19, 40)):
+        pair = cq.Compound.makeCompound([box.val(), box.val().translate((offset,0,0))])
+        measured = check(pair, [rule('fdm_min_feature', 'feature', threshold_min=.4)])
+        assert abs(measured['metrics']['pairwise_overlap_mm3'] - volume) < 1e-6, measured
+        assert measured['metrics']['overlapping_solid_pairs'] == int(volume > 0)
+        assert ('solid_overlap_requires_review' in measured['issues']) == bool(volume)
+        if volume:
+            assert measured['outcome'] == 'indeterminate'
+        records[f'pair_{offset}'] = measured
     for thickness in (.795, .8, .805):
         coupon=cq.Workplane('XY').box(20,10,thickness,centered=False)
         measured=check(coupon,[rule('fdm_wall_thickness','wall_thickness',threshold_min=.8)])

@@ -249,6 +249,7 @@ class TestPodmanRuntime:
 
     @pytest.mark.asyncio
     async def test_cancel_waits_until_physical_podman_execution_is_stopped(self):
+        directories = []
         started = threading.Event()
         physically_stopped = threading.Event()
 
@@ -261,6 +262,7 @@ class TestPodmanRuntime:
                 resource_limits=None,
                 cancel_event=None,
             ):
+                directories.append(input_dir.parent)
                 started.set()
                 cancel_event.wait(timeout=2)
                 physically_stopped.set()
@@ -279,6 +281,7 @@ class TestPodmanRuntime:
             await task
 
         assert physically_stopped.is_set()
+        assert directories and not directories[0].exists()
 
     def test_podman_runtime_writes_mode_and_invokes_podman(self, monkeypatch):
         from app.config import settings

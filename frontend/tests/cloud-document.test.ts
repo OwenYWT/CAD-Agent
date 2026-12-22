@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyDocumentEvent } from "../src/adapters/documentAdapter.ts";
+import { applyDocumentEvent, upstreamParameters } from "../src/adapters/documentAdapter.ts";
 import type { CloudDocument, DocumentEvent, SemanticFeature } from "../src/types/document.ts";
 
 const feature = { id: "hole", kernel_name: "Hole", parameters: [{ id: "Hole.Diameter", value: 6 }] } as SemanticFeature;
@@ -11,6 +11,19 @@ const event = { sequence: 13, event_type: "state_delta", payload: {
   upserted: [{ ...feature, parameters: [{ id: "Hole.Diameter", value: 8 }] }], removed: [], roots: ["hole"],
   mesh: { url: "/mesh2" }, fcstd: null, state: null, modeling_backend: "freecad", parameter_state_sha256: "new",
 } } as DocumentEvent;
+
+test("an explicit upstream grant lists editable direct dependencies on the selected revision only", () => {
+  const vars = {id: "vars", parameters: [
+    {id: "Vars.Diameter", editable: true}, {id: "Vars.Area", editable: false}]} as SemanticFeature;
+  const current = {...doc, parameter_state_sha256:"state", features:[
+    {...feature, dependencies:["vars","vars"]}, vars, {...vars, id:"other"}]};
+  const selected = {feature_ids:["hole"], revision_id:"r1", state_version:4};
+  assert.deepEqual(upstreamParameters(current, selected).map(p=>p.id), ["Vars.Diameter"]);
+  assert.deepEqual(upstreamParameters(current, {...selected, state_version:5}), []);
+  assert.deepEqual(upstreamParameters(current, {...selected, revision_id:"r2"}), []);
+  assert.deepEqual(upstreamParameters(current, {...selected, topology_selector:{} as never}), []);
+  assert.deepEqual(upstreamParameters(current, null), []);
+});
 
 test("ordered state delta updates one feature and mesh without mutating committed input", () => {
   const next = applyDocumentEvent(doc, event);

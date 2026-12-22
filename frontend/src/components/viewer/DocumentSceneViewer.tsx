@@ -4,7 +4,7 @@ import { useRenderedFrame, type FrameObserver } from "../../hooks/useRenderedFra
 import CameraFit from "./CameraFit";
 import CameraLink, {type CameraPose} from './CameraLink';
 import ViewControls, { type StandardView } from "./ViewControls";
-import { Grid, OrbitControls } from "@react-three/drei";
+import { Edges, Grid, OrbitControls } from "@react-three/drei";
 import { Canvas, useFrame } from "@react-three/fiber";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Box3, BufferGeometry, Color, InstancedMesh, Matrix4, Vector3, Plane } from "three";
@@ -18,7 +18,7 @@ import type { DocumentScene, SceneInstance, SceneLOD, SceneMesh } from "../../ty
 const CACHE_BYTES = 128 * 1024 * 1024;
 type GeometryEntry = { geometry: BufferGeometry; bytes: number };
 
-type InlineStyle = { hoveredSize?: string; inline?:boolean; hovered?:string | null; highlight?:(id:string|null)=>void };
+type InlineStyle = { reviewBounds?: {min:number[];max:number[]}; hoveredSize?: string; inline?:boolean; hovered?:string | null; highlight?:(id:string|null)=>void };
 function InstanceGroup({ hovered, highlight, onDraw, geometry, instances, selectedId, onSelect, onOpenProperties, clippingPlanes, mesh, onFace }: InlineStyle & { onDraw: ReturnType<typeof useRenderedFrame>;
   geometry: BufferGeometry; instances: SceneInstance[]; selectedId?: string | null; onSelect?: (id: string) => void; onOpenProperties?: () => void; clippingPlanes?: Plane[]; mesh: SceneMesh; onFace?: (instance: SceneInstance, faceIndex: number) => void;
 }) {
@@ -69,7 +69,7 @@ function ExtentAnchor({point, label}: {point:Vector3; label: React.RefObject<HTM
   return null;
 }
 
-export default function DocumentSceneViewer({ inline, onPreviewError, onFrame, hovered, hoveredSize, highlight, documentId, revisionId, selectedId, onSelect, onOpenProperties, fitRequest = 0, nativeDocument, onSelectTopology, comparison }: InlineStyle & { onFrame?:FrameObserver; onPreviewError?:(failed:boolean)=>void;
+export default function DocumentSceneViewer({ inline, reviewBounds, onPreviewError, onFrame, hovered, hoveredSize, highlight, documentId, revisionId, selectedId, onSelect, onOpenProperties, fitRequest = 0, nativeDocument, onSelectTopology, comparison }: InlineStyle & { onFrame?:FrameObserver; onPreviewError?:(failed:boolean)=>void;
   documentId: string; revisionId: string; selectedId?: string | null; onSelect?: (id: string) => void; onOpenProperties?: () => void; fitRequest?: number; nativeDocument?: CloudDocument | null; onSelectTopology?: (id: string, selector: NonNullable<SelectionContext["topology_selector"]>) => void;
   comparison?:{id:string;pose:CameraPose|null;onPose:(pose:CameraPose)=>void;onBounds:(revision:string,bounds:{min:number[];max:number[]})=>void;bounds:Box3|null};
 }) {
@@ -178,10 +178,14 @@ export default function DocumentSceneViewer({ inline, onPreviewError, onFrame, h
     }
     return groups;
   }, [current, hidden, isolated]);
-  const frame = useMemo(() => current && composition.size ? {
-    kind:"native" as const,documentId:current.scene.document_id,revisionId:current.scene.revision_id,
-    featureIds:Array.from(composition.values()).flat().map(item=>item.feature_id),
-  } : null,[current,composition]);
+  const frame = useMemo(() => {
+    if (!current || !composition.size) return null;
+    const instances = Array.from(composition.values()).flat();
+    return {
+      kind: "native" as const, documentId: current.scene.document_id, revisionId: current.scene.revision_id,
+      featureIds: instances.map(item => item.feature_id), kernelNames: instances.map(item => item.kernel_name),
+    };
+  }, [current, composition]);
   const onDraw = useRenderedFrame(frame, inline, onFrame);
   const bounds = useMemo(() => {
     if (!current || !anchor) return null;
@@ -227,7 +231,7 @@ export default function DocumentSceneViewer({ inline, onPreviewError, onFrame, h
         <button type="button" className="workspace-button" onClick={showAll}>显示全部</button>
         <button type="button" className="workspace-button" aria-pressed={section} onClick={() => setSection(value => !value)}>剖切查看</button>
       </div></details>
-      {current ? <p>{current.scene.instances.length} 个部件 · {current.geometries.size} 份几何 · {triangles.toLocaleString()} 个三角形</p> : null}
+      {current ? <p>{`${current.scene.instances.length} 个部件 · ${current.geometries.size} 份几何 · ${triangles.toLocaleString()} 个三角形`}</p> : null}
       {selectedId && current && !current.scene.instances.some(instance => instance.feature_id === selectedId)
         ? <p role="status">已选中特征；此特征没有独立部件网格，无法单独高亮。</p> : null}
     </div>
@@ -252,6 +256,12 @@ export default function DocumentSceneViewer({ inline, onPreviewError, onFrame, h
       {comparison ? <CameraLink id={comparison.id} pose={comparison.pose} onPose={comparison.onPose}/> : null}
       <ViewControls orthographic={orthographic} view={view} request={viewRequest} />
       <group position={comparison ? [0,0,0] : anchor?.center}>
+        {matchingRevision && reviewBounds && <mesh raycast={() => null}
+          position={new Vector3().fromArray(reviewBounds.min).lerp(new Vector3().fromArray(reviewBounds.max), .5)}>
+          <boxGeometry args={reviewBounds.max.map((high,i) => high - reviewBounds.min[i]) as [number,number,number]} />
+          <meshBasicMaterial visible={false} />
+          <Edges color="#b45309" lineWidth={2} depthTest={false} renderOrder={10} />
+        </mesh>}
         {current && Array.from(composition, ([digest, instances]) => <InstanceGroup onDraw={onDraw} inline={inline} hovered={hovered} highlight={matchingRevision ? highlight : undefined} key={`${digest}:${current.lod}`}
           geometry={current.geometries.get(digest)!.geometry} instances={instances} selectedId={matchingRevision ? selectedId : null} onSelect={matchingRevision ? onSelect : undefined} onOpenProperties={matchingRevision ? onOpenProperties : undefined} clippingPlanes={clippingPlanes} mesh={current.scene.definitions[digest].lods[current.lod]} onFace={matchingRevision && selectionMode === "face" ? (instance, faceIndex) => {
             const mapped = instance.face_bindings?.find(binding => binding.face_index === faceIndex);

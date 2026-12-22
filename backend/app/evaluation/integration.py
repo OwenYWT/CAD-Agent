@@ -12,6 +12,7 @@ from functools import wraps
 from typing import Any, Awaitable, Callable, Mapping
 
 from app.model_job_context import model_job_context
+from app.contracts.provider_budget import ProviderPaused
 
 from .contracts import EvaluationEvidence, EvaluationMode, EvaluationStatus, LiveEventStatus, utc_now
 from .mode import resolve_mode
@@ -70,7 +71,7 @@ def observe_model_operation(
         started_monotonic = time.perf_counter()
         try:
             result = await operation(payload)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ProviderPaused):
             raise
         except Exception as exc:
             try:
@@ -202,6 +203,7 @@ def _event_type(activity_name: str) -> str:
         "agent_v2.repair_operations": "operation_finished",
         "agent_v2.execute_model": "operation_finished",
         "agent_v2.execute_freecad": "operation_finished",
+        "agent_v2.probe_freecad": "operation_finished",
         "agent_v2.validate_geometry": "geometry_validation_finished",
         "agent_v2.render_visual": "visual_validation_finished",
         "agent_v2.judge_visual": "visual_validation_finished",

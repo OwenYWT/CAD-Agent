@@ -23,6 +23,12 @@ def freeze_selection(projection: dict, selection: SelectionContextV1, *,
     features = [by_id[str(key)] for key in selection.feature_ids]
     if any(f.get("type") in {"App::Plane", "App::Line", "App::Point", "App::Origin"} for f in features):
         raise SelectionError("基准显示对象不支持此原生修改，请选择实际建模特征")
+    if selection.upstream_parameter_id:
+        dependencies = {key for f in features for key in f.get("dependencies", [])}
+        if not projection.get("parameter_state_sha256") or not any(
+                p["id"] == selection.upstream_parameter_id and p["editable"]
+                for key in dependencies for p in by_id[key].get("parameters", [])):
+            raise SelectionError("需要在当前版本明确选择一个可编辑的直接上游参数")
     selector = selection.topology_selector
     if selector:
         feature = features[0]
@@ -42,12 +48,7 @@ def freeze_selection(projection: dict, selection: SelectionContextV1, *,
                           "label": f["label"], "type": f.get("type")} for f in features]}
 
 
-def validate_selected_operations(plan, base_state: dict) -> None:
-    """A provider may inspect the document but cannot silently edit another target."""
-    selection = base_state.get("selection_context")
-    if not selection:
-        return
-    objects = {obj["name"]: obj for obj in base_state.get("objects", [])}
+def selected_targets(selection: dict, objects: dict) -> set[str]:
     allowed = {f["kernel_name"] for f in selection["features"]}
     if not allowed or not allowed <= objects.keys():
         raise SelectionError("冻结的选择对象已缺失，不能推测替代目标")
@@ -62,11 +63,43 @@ def validate_selected_operations(plan, base_state: dict) -> None:
         for member in structure.get("members", []):
             if member in objects and member not in allowed:
                 allowed.add(member); pending.append(member)
-    bodies = {name for name in allowed if objects[name].get("type_id") == "PartDesign::Body"}
     for name in tuple(allowed):
         if objects[name].get("type_id", "").startswith("PartDesign::"):
             allowed.update(dependency for dependency in objects[name].get("out", [])
                 if objects.get(dependency, {}).get("type_id") == "Sketcher::SketchObject")
+    return allowed
+
+
+_PROFILE_FEATURES = {"feature.pad", "feature.pocket", "feature.hole"}
+_BODY_FEATURES = {"feature.loft", "feature.sweep", "feature.revolve", "feature.polar_pattern", "feature.linear_pattern"}
+
+
+def selected_action_restriction(action: str, state: dict) -> str | None:
+    """Preconditions independent of arguments. Specific targets are validated on the full plan."""
+    selection = state.get("selection_context")
+    if not selection:
+        return None
+    if action == "api.execute":
+        return "This action cannot be limited to the selected feature."
+    if selection.get("topology_selector") and action not in {
+        "feature.fillet", "feature.chamfer", "document.inspect", "document.export"
+    }:
+        return "A frozen subelement only permits fillet or chamfer with the exact selector."
+    if action == "sketch.create" or action in _PROFILE_FEATURES or action in _BODY_FEATURES:
+        objects = {obj["name"]: obj for obj in state.get("objects", [])}
+        if not any(objects[k].get("type_id") == "PartDesign::Body" for k in selected_targets(selection, objects)):
+            return "Creating a sketch or body feature requires selecting its PartDesign::Body."
+    return None
+
+
+def validate_selected_operations(plan, base_state: dict) -> None:
+    """A provider may inspect the document but cannot silently edit another target."""
+    selection = base_state.get("selection_context")
+    if not selection:
+        return
+    objects = {obj["name"]: obj for obj in base_state.get("objects", [])}
+    allowed = selected_targets(selection, objects)
+    bodies = {name for name in allowed if objects[name].get("type_id") == "PartDesign::Body"}
     new_sketches = set()
 
     def require_target(name):
@@ -90,12 +123,12 @@ def validate_selected_operations(plan, base_state: dict) -> None:
             if args.get("body", "Body") not in bodies:
                 raise SelectionError("新增草图需要明确选择所属 Body，不能在其他容器中创建几何")
             allow_created(args["name"]); new_sketches.add(args["name"])
-        elif action in {"feature.pad", "feature.pocket", "feature.hole"}:
+        elif action in _PROFILE_FEATURES:
             require_target(args["profile"])
             if args["profile"] not in new_sketches and not bodies:
                 raise SelectionError("新增实体特征需要明确选择所属 Body，不能借助依赖改变未选择的实体")
             allow_created(args["name"])
-        elif action in {"feature.loft", "feature.sweep", "feature.revolve", "feature.polar_pattern", "feature.linear_pattern"}:
+        elif action in _BODY_FEATURES:
             if not bodies:
                 raise SelectionError("新增原生特征需要选择所属 Body，不能扩展对单个特征的修改授权")
             targets = args.get("profiles") or args.get("originals") or [args["profile"]]
@@ -109,6 +142,9 @@ def validate_selected_operations(plan, base_state: dict) -> None:
         elif action == "assembly.instance":
             require_target(args["source"]); allow_created(args["object"])
         elif action in {"property.set", "assembly.place"}:
+            if action == "property.set" and selection.get("upstream_parameter_id") == (
+                    f"{args['object']}.{args['property']}"):
+                continue
             require_target(args["object"])
         elif action.startswith("sketch."):
             require_target(args["sketch"])

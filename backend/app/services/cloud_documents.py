@@ -20,6 +20,9 @@ from app.repositories.projects import principal_has_permission
 from app.services.feature_annotations import annotation_context, annotate_projection
 
 
+PROJECTOR_VERSION = 7
+
+
 class DocumentConflict(ValueError):
     code = "document_state_stale"
 
@@ -218,8 +221,8 @@ async def checkpoint(context: PrincipalContext, document_id: UUID, revision_id: 
         async with tenant_transaction(context.tenant_id, context.principal_id) as conn:
             doc = await authorized_document(conn, context, current_doc)
             cached = await conn.scalar(text("""SELECT projection FROM document_checkpoints
-                WHERE document_id=:doc AND revision_id=:revision AND projector_version=6"""),
-                {"doc": current_doc, "revision": current_rev})
+                WHERE document_id=:doc AND revision_id=:revision AND projector_version=:version"""),
+                {"doc": current_doc, "revision": current_rev, "version": PROJECTOR_VERSION})
             if cached is not None:
                 previous = dict(cached)
                 break
@@ -266,15 +269,16 @@ async def checkpoint(context: PrincipalContext, document_id: UUID, revision_id: 
         if imported:
             origin = {key: imported[key] for key in ('filename', 'format', 'sha256')}
             origin.update(state.get('import_units') or {})
-        projection.update(projector_version=6, import_source=origin, work_order=work_order or previous.get('work_order'),
+        projection.update(projector_version=PROJECTOR_VERSION, import_source=origin, work_order=work_order or previous.get('work_order'),
             revision_id=str(current_rev), parameter_state_sha256=state_hash,
             lineage_id=str(lineage_id), fcstd=ref("fcstd"), mesh=ref("stl"), state=ref("state"),
             modeling_backend="freecad" if any(a["artifact_kind"] == "fcstd" for a in artifacts) else "cadquery" if artifacts else None)
         async with tenant_transaction(context.tenant_id, context.principal_id) as conn:
             await authorized_document(conn, context, current_doc)
             await conn.execute(text("""INSERT INTO document_checkpoints(tenant_id, document_id, revision_id, projector_version, projection)
-                VALUES(:tenant, :doc, :rev, 6, CAST(:projection AS jsonb)) ON CONFLICT DO NOTHING"""),
-                {"tenant": context.tenant_id, "doc": current_doc, "rev": current_rev, "projection": json.dumps(projection)})
+                VALUES(:tenant, :doc, :rev, :version, CAST(:projection AS jsonb)) ON CONFLICT DO NOTHING"""),
+                {"tenant": context.tenant_id, "doc": current_doc, "rev": current_rev,
+                 "version": PROJECTOR_VERSION, "projection": json.dumps(projection)})
         previous = projection
     return previous
 

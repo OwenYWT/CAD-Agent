@@ -153,6 +153,46 @@ def verify_geometry_evidence(report, *, request_sha256, acceptance, expected_sol
                         context=measurement_context, artifact_sha256s=[a.sha256 for a in report.artifacts if a.format=='step'])
                     if row.outcome in {'passed', 'failed'} and row.details['measurement_binding']['status'] != 'bound':
                         raise ValueError('a definite measurement requires a bound scope')
+                    if row.outcome != 'indeterminate':
+                        selection = row.details['measurement_binding']['proof']['selection']
+                        scope = checks[row.check_id].scope
+                        if scope.gap_datum_mm is not None and selection.get('gap_datum_mm') != list(scope.gap_datum_mm):
+                            raise ValueError('planar gap differs from its frozen datum')
+                        if checks[row.check_id].kind == 'interference_volume':
+                            overlap = selection.get('intersection_mm3')
+                            pair = selection.get('component_pair', [])
+                            if scope.component_pair and (
+                                    pair != row.details.get('component_pair')
+                                    or [item['region'] for item in pair] != [r.model_dump(mode='json') for r in scope.component_pair]
+                                    or pair[0]['solid_index'] == pair[1]['solid_index']
+                                    or any(item['method'] != 'unique_positive_volume_overlap' or item['clipped'] for item in pair)):
+                                raise ValueError('interference requires two distinct frozen members')
+                            method = 'occt_component_intersection' if scope.component_pair else 'occt_frozen_volume_intersection'
+                            if (overlap is None or overlap < 0 or list(row.measured) != [overlap]
+                                    or row.details.get('intersection_mm3') != overlap
+                                    or row.method != method
+                                    or row.details['numerical_tolerance'] != 0):
+                                raise ValueError('interference differs from the frozen volume intersection')
+                        if checks[row.check_id].kind == 'unchanged_material':
+                            delta = row.details.get('material_difference')
+                            if (not delta or not measurement_context.get('baseline_step')
+                                    or (scope.restore_revision_id is not None and (
+                                        row.method != 'occt_restored_material_symmetric_difference'
+                                        or str(scope.restore_revision_id) != measurement_context['baseline_step']['revision_id']))
+                                    or (scope.outer_chamfer_mm is None and scope.allowed_change is not None
+                                        and row.method != 'occt_outside_edit_symmetric_difference')
+                                    or delta.get('outer_chamfer_mm') != scope.outer_chamfer_mm
+                                    or (scope.outer_chamfer_mm is not None and (
+                                        row.method != 'occt_outer_chamfer_symmetric_difference'
+                                        or not delta.get('baseline_edges')))
+                                    or delta != selection.get('material_difference')
+                                    or delta['baseline'] != measurement_context['baseline_step']
+                                    or delta['base_mm3'] < 0
+                                    or (delta['base_mm3'] == 0 and row.method != 'occt_outside_edit_symmetric_difference')
+                                    or min(delta['removed_mm3'],delta['added_mm3']) < 0
+                                    or list(row.measured) != [delta['added_mm3'] + delta['removed_mm3']]
+                                    or row.details['numerical_tolerance'] != 0):
+                                raise ValueError('material difference is not bound to the verified base')
                     if row.details.get('feature_count') is not None:
                         selection = row.details['measurement_binding']['proof']['selection']
                         if any(selection.get(key) != row.details.get(key) for key in ('feature_count','feature_failure')):

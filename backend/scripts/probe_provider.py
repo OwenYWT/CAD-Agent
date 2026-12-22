@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run in the worker environment; query the provider catalogue without generation."""
+"""Run in the worker environment to check the catalogue and balance without generation."""
 import asyncio
 import json
 from pathlib import Path

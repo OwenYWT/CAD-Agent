@@ -67,5 +67,6 @@ async def checkpoint_context(request, candidate_build_id, checkpoint_id, origina
         "status": "executed", "checkpoint_id": str(checkpoint_id),
         "source_id": manifest["source_id"], "source_hash": manifest["source_hash"],
         "state_sha256": artifact["sha256"],
+        **({"changes": manifest["native_changes"]} if "native_changes" in manifest else {}),
         "engineering_validation": "pending", "saved_revision": None,
     }

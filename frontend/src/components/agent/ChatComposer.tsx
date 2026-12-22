@@ -20,7 +20,7 @@ interface ChatComposerProps {
 
 export default function ChatComposer({
   label, submitLabel, placeholder, value, onChange, onSubmit, tools, disabled,
-  sendDisabled, onStop, stopDisabled, autoFocus, maxLength, inputRef,
+  sendDisabled, onStop, stopDisabled, autoFocus, maxLength = 4000, inputRef,
 }: ChatComposerProps) {
   const localRef = useRef<HTMLTextAreaElement>(null);
   const field = inputRef ?? localRef;
@@ -31,16 +31,21 @@ export default function ChatComposer({
     input.style.height = `${input.scrollHeight}px`;
   }, [value, field]);
 
-  const canSend = Boolean(value.trim()) && !disabled && !sendDisabled && !onStop;
+  const length = Array.from(value).length;
+  const overLimit = length > maxLength;
+  const canSend = !overLimit && Boolean(value.trim()) && !disabled && !sendDisabled && !onStop;
   return (
     <form className="ww-chat-composer" onSubmit={event => { event.preventDefault(); if (canSend) onSubmit(); }}>
       <textarea ref={field} rows={1} aria-label={label} placeholder={placeholder} autoFocus={autoFocus}
-        maxLength={maxLength} disabled={disabled} value={value} onChange={event => onChange(event.target.value)}
+        aria-invalid={overLimit} disabled={disabled} value={value} onChange={event => onChange(event.target.value)}
         onKeyDown={event => {
           if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
           event.preventDefault();
           if (canSend) onSubmit();
         }} />
+      {length > 0 && <div className="type-caption px-2 text-right tabular-nums" role="status">
+        {overLimit && <span className="text-red-700">内容已保留，请缩短后发送。</span>} {length} / {maxLength}
+      </div>}
       <div className="ww-chat-composer-tools">
         {tools}
         {onStop ? <button type="button" className="ww-chat-send" aria-label="取消任务" title="取消任务" disabled={stopDisabled} onClick={onStop}><Icon name="stop" size={16}/></button>

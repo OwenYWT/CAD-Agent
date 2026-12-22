@@ -74,6 +74,34 @@ def test_inspection_is_bounded_and_reports_unknown_and_unrecorded_data():
 
 
 @pytest.mark.asyncio
+async def test_inventory_and_driver_pages_reach_omitted_objects_without_skipping_inspection():
+    inventory = {'inspect': {'fields': ['inventory'], 'offset': 96}}
+    detail = {'inspect': {'objects': ['Item99'], 'fields': ['parameters', 'expressions'], 'offset': 32}}
+    objects = [{'name': f'Item{i}'} for i in range(100)]
+    objects[-1]['expressions'] = {'total': 48, 'items': [{'property': f'Length{i}', 'expression': 'Base.Length'}
+                                                        for i in range(34)]}
+    state = {'objects': objects, 'parameters': [
+        {'object_name': 'Item99', 'id': f'Item99.Driver{i}', 'editable': True, 'unit': 'mm', 'value': i}
+        for i in range(35)]}
+    client = _client([inventory, _valid_plan(), detail, _valid_plan()])
+    result = await FreeCADOperationGenerator(client=client, provenance_reader=_provenance)._complete(
+        user_payload={'task': 'modify'}, generator_kind='freecad_operations',
+        output_formats=('step','stl'), base_state=state)
+    listing, inspection = result.provenance['inspection_calls']
+    assert client.completions.calls == 4
+    assert listing['result']['inventory']['items'][-1]['name'] == 'Item99'
+    assert listing['result']['inventory']['total'] == 100
+    measured = inspection['result']['objects'][0]
+    assert measured['parameters']['items'] == state['parameters'][32:]
+    assert measured['expressions']['recorded'] == 34 and measured['expressions']['total'] == 48
+    assert measured['expressions']['items'][-1]['property'] == 'Length33'
+    with pytest.raises(ValidationError):
+        InspectionRequest(fields=['parameters'])
+    with pytest.raises(ValidationError):
+        InspectionRequest(objects=['Item99'], fields=['inventory', 'constraints'])
+
+
+@pytest.mark.asyncio
 async def test_agent_executes_inspection_before_returning_existing_model_plan():
     query={'inspect':{'objects':['Pad'],'fields':['properties']}}
     client=_client([query,_valid_plan()])

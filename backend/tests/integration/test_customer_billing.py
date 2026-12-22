@@ -283,13 +283,23 @@ async def test_subscription_quota_is_checked_in_real_provider_reservation(reques
         await billing.assign_subscription(connection, tenant_id=tenant, actor_subject="user:admin",
             idempotency_key=uuid4().hex, plan_version_id=UUID(upgraded["id"]), expected_revision=1,
             expires_at=None, status="active")
-    await reserve("after-upgrade")
+    unsent = await reserve("after-upgrade")
     with pytest.raises(ProviderBudgetError) as exhausted:
         await reserve("over-upgrade")
     assert exhausted.value.code == "tenant_quota_exhausted"
     async with tenant_transaction(tenant, principal) as connection:
         assert await billing.month_usage(connection, tenant) == 2
         assert await connection.scalar(text("SELECT max(request_limit) FROM provider_budget_accounts")) == 100
+
+    await budget.release_unsent(unsent)
+    async with tenant_transaction(tenant, principal) as connection:
+        assert await billing.month_usage(connection, tenant) == 1
+    uncertain = await reserve("replacement")
+    await budget.claim_dispatch(uncertain)
+    await budget.mark_unknown(uncertain, reason="response_interrupted")
+    with pytest.raises(ProviderBudgetError) as still_held:
+        await reserve("ambiguous-retry")
+    assert still_held.value.code == "tenant_quota_exhausted"
 
     # Pausing/expiry blocks new requests, but previously persisted responses,
     # account reads and reservation identity are still available for recovery.

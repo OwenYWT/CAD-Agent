@@ -311,15 +311,15 @@ async def test_projection_upgrade_preserves_immutable_v1_v2_and_v3_caches():
             VALUES(:tenant,:doc,:rev,2,CAST(:projection AS jsonb))"""),
             {"tenant": owner.tenant_id, "doc": branch.branch_id, "rev": branch.revision_id, "projection": json.dumps(legacy)})
         await conn.execute(text("""INSERT INTO document_checkpoints(tenant_id,document_id,revision_id,projector_version,projection)
-            SELECT :tenant,:doc,:rev,version,CAST(:projection AS jsonb) FROM generate_series(3,5) AS version"""),
+            SELECT :tenant,:doc,:rev,version,CAST(:projection AS jsonb) FROM generate_series(3,6) AS version"""),
             {"tenant": owner.tenant_id, "doc": branch.branch_id, "rev": branch.revision_id, "projection": json.dumps(legacy)})
     snapshot = await document_snapshot(owner, branch.branch_id)
-    assert snapshot["projector_version"] == 6 and snapshot["features"] == []
+    assert snapshot["projector_version"] == 7 and snapshot["features"] == []
     async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
         rows = (await conn.execute(text("SELECT projector_version,projection FROM document_checkpoints WHERE document_id=:doc ORDER BY projector_version"),
                                   {"doc": branch.branch_id})).mappings().all()
-        assert [r["projector_version"] for r in rows] == [1, 2, 3, 4, 5, 6]
-        assert all(r["projection"] == legacy for r in rows[:5])
+        assert [r["projector_version"] for r in rows] == [1, 2, 3, 4, 5, 6, 7]
+        assert all(r["projection"] == legacy for r in rows[:-1])
     with pytest.raises(Exception, match="document evidence is immutable"):
         async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
             await conn.execute(text("UPDATE document_checkpoints SET projection='{}'::jsonb WHERE document_id=:doc"), {"doc": branch.branch_id})

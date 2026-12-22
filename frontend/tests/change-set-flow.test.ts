@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { adaptDurableChangeSet } from "../src/adapters/changeSetAdapter.ts";
+import { reviewFeatureId } from "../src/adapters/previewExport.ts";
 import type { DurableChangeSetDetail } from "../src/types/engineering.ts";
 
 
@@ -97,6 +98,75 @@ function durableDetail(): DurableChangeSetDetail {
   };
 }
 
+
+test("native review separates measurements and incomplete checks from the model diff", () => {
+  const detail = durableDetail();
+  const base = adaptDurableChangeSet(detail, "panel-1");
+  assert.equal(base.validation.nativeReview, undefined);
+  detail.validation_summary.native_review = {
+    schema_version: "freecad-review.v1", comparable: true, unverified: ["载荷"], omitted_objects: 3,
+    objects: [{ object: "Pad", change: "modified", fields: ["shape"],
+      before: { bounds_mm: { min: [0, 0, 0], max: [20, 4, 3] } },
+      after: { bounds_mm: { min: [0, 0, 0], max: [24, 4, 3] } },
+      parameters: [{ id: "Pad.Length", before: 20, after: 24, unit_before: "mm", unit_after: "mm" }],
+      constraint_changes: [{index:2, type:"Angle", before:Math.PI/2, after:Math.PI}] }],
+    checks: [{ id: "keep", kind: "overall_dimension", condition: "高度不变", outcome: "passed",
+        measured: [3], comparison: { op: "eq", unit: "mm", value: 3, tolerance_minus: 0.1, tolerance_plus: 0.2 } },
+      { id: "gap", condition: "配合", outcome: "absent", measured: [null] },
+      { id: "hole", kind: "feature_pattern", pattern: {feature:"bore", diameter:6}, condition:"孔径",
+        outcome: "passed", measured:[1], comparison:{op:"eq",unit:"count",value:1} },
+      { id:"group", kind:"hole_count", condition:"一组孔", hole_group_id:"a",
+        outcome:"passed", measured:[2], comparison:{op:"eq",unit:"count",value:2} }],
+  };
+  const result = adaptDurableChangeSet(detail, "panel-1");
+  const review = result.validation.nativeReview!;
+  assert.equal(review.objects[0].before, "20 × 4 × 3 mm");
+  assert.equal(review.objects[0].after, "24 × 4 × 3 mm");
+  assert.equal(review.objects[0].parameters[0].after, "24 mm");
+  assert.deepEqual(review.objects[0].parameters[1], {id:"Angle [2]", before:"90°", after:"180°"});
+  assert.equal(review.omittedObjects, 3);
+  assert.equal(review.checks[0].actual, "3 mm");
+  assert.match(review.checks[0].expected, /−0.1 \/ \+0.2/);
+  assert.equal(review.checks[3].measuredLabel, "本组实测");
+  assert.equal(review.checks[3].actual, "2");
+  assert.equal(review.checks[1].outcome, "indeterminate");
+  assert.equal(review.checks[1].actual, "");
+  assert.equal(review.checks[2].actual, "满足");
+  assert.match(review.checks[2].expected, /6 mm/);
+  assert.deepEqual(review.unverified, ["载荷"]);
+  assert.equal(result.validation.status, base.validation.status);
+  detail.validation_summary.native_review = { schema_version: "future" };
+  assert.equal(adaptDurableChangeSet(detail, "panel-1").validation.nativeReview, undefined);
+});
+
+test("review locates a moved feature without inferring its position from partial bounds", () => {
+  const detail = durableDetail();
+  const before = { bounds_mm: { min: [32, 14, -1], max: [40, 22, 6] } };
+  const after = { bounds_mm: { min: [38, 14, -1], max: [46, 22, 6] } };
+  const change = { object: "Tool", change: "modified", fields: ["global_placement"], parameters: [], before, after };
+  detail.validation_summary.native_review = {
+    schema_version: "freecad-review.v1", comparable: true, unverified: [], checks: [],
+    objects: [change, { ...change, object: "Same", after: before },
+      { ...change, object: "Absent", before: null },
+      { ...change, object: "Invalid", after: { bounds_mm: { min: [1, 1, 1], max: [0, 0, 0] } } }],
+  };
+  const { objects } = adaptDurableChangeSet(detail, "panel-1").validation.nativeReview!;
+  assert.deepEqual(objects[0].bounds, after.bounds_mm);
+  assert.equal(objects[3].bounds, undefined);
+  assert.equal(objects[0].before, objects[0].after);
+  assert.equal(objects[0].centerChange, "(36, 18, 2.5) mm → (42, 18, 2.5) mm");
+  assert.ok(objects.slice(1).every(row => row.centerChange === undefined));
+});
+
+test("review highlights only a unique visible feature of this document and revision", () => {
+  const frame = {kind: "native" as const, documentId: "d", revisionId: "r", featureIds: ["p"], kernelNames:["Pad"]};
+  assert.equal(reviewFeatureId(frame, "d", "r", "Pad"), "p");
+  assert.equal(reviewFeatureId(frame, "d", "old", "Pad"), undefined);
+  assert.equal(reviewFeatureId(frame, "other", "r", "Pad"), undefined);
+  assert.equal(reviewFeatureId({...frame, featureIds:["p","q"], kernelNames:["Pad","Pad"]}, "d", "r", "Pad"), undefined);
+  assert.equal(reviewFeatureId({...frame, featureIds:["p","p"], kernelNames:["Pad","Box"]}, "d", "r", "Pad"), undefined);
+  assert.equal(reviewFeatureId({kind: "stl",url:"old"}, "d", "r", "Pad"), undefined);
+});
 
 test("durable Change Set UI is derived only from persisted evidence", () => {
   const result = adaptDurableChangeSet(durableDetail(), "panel-1");

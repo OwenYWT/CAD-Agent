@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import hashlib
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -225,10 +226,13 @@ async def test_reclaimed_lease_interrupts_preparation_and_preserves_new_owner():
                 attempt_id=attempt.attempt_id, lease_token=lease.token, lease_generation=lease.generation,
             ):
                 async with tenant_transaction(owner.tenant_id, owner.principal_id) as connection:
+                    # lease_attempt compares against the worker clock. A remote
+                    # PostgreSQL host can be ahead even for this local test.
+                    expired = datetime.now(timezone.utc) - timedelta(seconds=1)
                     await connection.execute(text("""
-                        UPDATE execution_attempts SET leased_until=now()-interval '1 second'
+                        UPDATE execution_attempts SET leased_until=:expired
                         WHERE id=:attempt
-                    """), {"attempt": attempt.attempt_id})
+                    """), {"attempt": attempt.attempt_id, "expired": expired})
                     successor = await lease_attempt(connection, attempt.attempt_id, worker_id="replacement")
                     await start_attempt(connection, attempt.attempt_id,
                                         lease_token=successor.token, lease_generation=successor.generation)

@@ -22,6 +22,25 @@ def catalog_and_plan():
     return catalog,plan
 
 
+def test_snapshot_owner_requires_the_reopened_artifact_and_measured_feature():
+    catalog, typed = catalog_and_plan()
+    owner = catalog['objects']['Pad']
+    owner['origin'] = {'snapshot_sha256':catalog['fcstd_sha256']}
+    owner['incarnation'] = digest([owner['origin'], 'Pad'])
+    ref = owner['references'][0]
+    ref['reference_id'] = reference_id(owner['incarnation'], 'edge', ref['mapped_name'])
+    objects = [{'name':'Pad','type_id':owner['type_id']}]
+    program = {'operations':[{'action':'api.execute'}]}
+    verify_transition(catalog, program, measured_objects=objects)
+    verify_transition(catalog, {'operations':[]}, imported=True, measured_objects=objects)
+    with pytest.raises(NativeReferenceError):
+        verify_transition(catalog, typed)
+    with pytest.raises(NativeReferenceError):
+        verify_transition(catalog, program, measured_objects=[dict(objects[0], type_id='Part::Box')])
+    with pytest.raises(NativeReferenceError):
+        verify_transition(dict(catalog, fcstd_sha256='e'*64), program, measured_objects=objects)
+
+
 def test_native_selector_carries_only_published_identity_and_v1_is_unchanged():
     catalog,_=catalog_and_plan()
     payload=selectors(catalog,'Pad',UUID(int=1))[0]

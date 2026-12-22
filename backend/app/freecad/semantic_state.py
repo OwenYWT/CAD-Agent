@@ -1,11 +1,17 @@
 """Small, evidence-based browser/Agent projection of verified kernel state."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, get_args
 from uuid import UUID, uuid5
 import hashlib
 import json
 import math
+
+from app.freecad.reference_geometry import REFERENCE_KINDS
+from app.freecad.contracts import SketchSetConstraintArgs
+from app.freecad.inspection import constraint_expression_bindings
+
+DIMENSION_TYPES = get_args(SketchSetConstraintArgs.model_fields["expected_type"].annotation)
 
 
 def measured_topology_bindings(obj: dict, revision_id: UUID | str | None) -> list[dict]:
@@ -115,6 +121,17 @@ def project_semantic_state(document_id: UUID, state: dict[str, Any], *,
             feature['native_topology_bindings'] = selectors(state['native_topology'], name, revision_id)[:32]
         # Presentation metadata is outside the established feature fingerprint:
         # a projector upgrade cannot manufacture edits to historical geometry.
+        if obj.get("type_id") == "Sketcher::SketchObject":
+            constraints = (obj.get("inspection") or {}).get("constraints", {})
+            if "items" in constraints:
+                feature["sketch_dimensions"] = [
+                    {k: row[k] for k in ("index", "type", "name", "logical_id", "value") if k in row}
+                    for row in constraints["items"]
+                    if row.get("driving") and row["type"] in DIMENSION_TYPES
+                    and row.get("value") is not None and not constraint_expression_bindings(obj, row)
+                ]
+        if obj.get("expressions", {}).get("items"):
+            feature["expressions"] = obj["expressions"]["items"]
         structure = obj.get("structure", {})
         feature["structure"] = {"category": structure.get("category"),
             "container_ids": [feature_id(document_id, n) for n in parents[name]],
@@ -136,6 +153,26 @@ def semantic_delta(before: dict, after: dict) -> dict:
             "removed": sorted(old.keys() - new.keys()), "roots": after.get("roots", [])}
 
 
+def _measured_details(obj: dict) -> dict:
+    inspection = obj.get("inspection") or {}
+    if obj.get("release_component"):
+        topology = inspection.get("topology", {})
+        faces = [f for f in topology.get("items", ()) if f.get("kind") == "face"]
+        fields = ("center", "normal", "area_mm2")
+        planes = [f for f in faces if f.get("geometry_type") == "Part::GeomPlane"
+                  and all(f.get(k) is not None for k in fields)]
+        return {"native_shape_planes": [{k: f[k] for k in fields} for f in planes[:32]],
+                "unlisted_faces": topology.get("total_faces", len(faces)) - len(planes[:32])}
+    if obj.get("type_id") == "Sketcher::SketchObject":
+        constraints = inspection.get("constraints", {})
+        fields = ("index", "type", "value")
+        items = constraints.get("items", ())
+        driving = [c for c in items if c.get("driving") and all(c.get(k) is not None for k in fields)]
+        return {"driving_constraints": [{k: c[k] for k in fields} for c in driving[:32]],
+                "unlisted_constraints": constraints.get("total", len(items)) - len(driving[:32])}
+    return {}
+
+
 def bounded_agent_context(state: dict, *, target_names: list[str] | None = None) -> dict:
     """L0 inventory and L1 selected features; report omissions explicitly.
 
@@ -151,7 +188,11 @@ def bounded_agent_context(state: dict, *, target_names: list[str] | None = None)
     for name in requested:
         selected.extend(by_name.get(name, {}).get("out", []))
     if not selected:
-        selected = [obj["name"] for obj in objects[-16:]]
+        # Saved document order can end with entire Origin groups. A downstream
+        # feature's bounds alone cannot describe the other released solids.
+        selected = [o["name"] for o in objects if o.get("release_component")]
+        selected.extend([o["name"] for o in objects if o.get("type_id") not in REFERENCE_KINDS
+                         and o.get("type_id") not in {"App::Origin", "App::Point"}][-16:])
     selected = list(dict.fromkeys(selected))[:32]
     params = state.get("parameters", [])
     annotations = {a["kernel_name"]: a for a in state.get("feature_annotations", [])}
@@ -163,6 +204,7 @@ def bounded_agent_context(state: dict, *, target_names: list[str] | None = None)
     dfm = state.get("dfm_summary") or {"status": "unavailable", "reason": "no_verified_dfm_evidence_for_revision"}
     return {
         "schema_version": "cad-agent-context.v1",
+        **({"last_native_edits": state["last_native_edits"]} if state.get("last_native_edits") else {}),
         "summary": {"document": state.get("document"), "object_count": len(objects),
                     "inventory": [{"name": o["name"], "type_id": o.get("type_id"),
                                    "label": str(o.get("label", o["name"]))[:160]} for o in objects[:80]],
@@ -175,6 +217,12 @@ def bounded_agent_context(state: dict, *, target_names: list[str] | None = None)
                     "dfm": {**{k: v for k, v in dfm.items() if k in {"status", "revision_id", "evidence_id", "reason", "policy_hash"}},
                             "issues": list(dfm.get("issues") or [])[:12], "violations": list(dfm.get("violations") or [])[:12]}},
         "features": [{"name": name, "type_id": by_name[name].get("type_id"),
+                      "release_component": by_name[name].get("release_component"),
+                      **_measured_details(by_name[name]),
+                      "world_bounds_mm": (by_name[name].get("shape") or {}).get("bounds_mm"),
+                      "extrusion": {key: value for key, value in by_name[name].get("properties", {}).items()
+                                    if key in {"SideType", "Reversed", "AlongSketchNormal", "StartType",
+                                               "StartOffset", "Direction", "TaperAngle", "BaseFeature"}},
                       "global_placement": by_name[name].get("global_placement"),
                       "user_role": annotations.get(name, {}).get("role"),
                       "user_intent": str(annotations.get(name, {}).get("intent") or "")[:500] or None,

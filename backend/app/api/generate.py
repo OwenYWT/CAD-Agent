@@ -40,8 +40,12 @@ async def provider_preflight(request: Request, api_key: str | None = Depends(ver
     client = None
     try:
         client = make_llm_client()
-        return {**await client.check_connection(), 'scope': 'api_process',
-                'worker_connection_checked': False}
+        result = {**await client.check_connection(), 'scope': 'api_process',
+                  'worker_connection_checked': False}
+        if result.get('balance_available') is False:
+            return JSONResponse(status_code=503, content={**result,
+                'error': {'type': 'ProviderQuotaError', 'message': '模型服务额度不足，请联系管理员。'}})
+        return result
     except (OpenAIError, RuntimeError) as exc:
         return JSONResponse(status_code=503, content={
             'status': 'unavailable', 'scope': 'api_process', 'generation_tested': False,
@@ -70,6 +74,7 @@ async def generate(req: GenerateRequest, request: Request, api_key: str | None =
             operation="generate",
             objective=req.prompt,
             output_formats=req.output_formats,
+            output_formats_explicit="output_formats" in req.model_fields_set,
             manufacturing_profile=req.manufacturing_profile,
             modeling_backend=resolution.modeling_backend,
             operation_context=resolution.operation_context,
@@ -160,6 +165,7 @@ async def modify(req: ModifyRequest, request: Request, api_key: str | None = Dep
             objective=req.prompt,
             **({"manufacturing_profile": req.manufacturing_profile} if req.manufacturing_profile is not None else {}),
             output_formats=req.output_formats,
+            output_formats_explicit="output_formats" in req.model_fields_set,
             code=resolution.existing_code,
             modeling_backend=resolution.modeling_backend,
             operation_context=resolution.operation_context,

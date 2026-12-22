@@ -3,7 +3,7 @@ import type { PanelState } from "../stores/sessionStore";
 import type { CloudDocument } from "../types/document";
 import type { EngineeringTaskSummary } from "../types/engineeringTask";
 import type { DesignAnalysis, GenerationResult, InspectCheck } from "../types";
-import { engineeringTaskEventLabel } from "../utils/engineeringLabels.ts";
+import { engineeringSourceLabel, engineeringTaskEventLabel } from "../utils/engineeringLabels.ts";
 import {
   parameterDisplayLabel,
   splitEngineeringParameters,
@@ -93,12 +93,11 @@ export function adaptValidation(result: GenerationResult | null, analysis?: Desi
     });
   }
   for (const gate of result?.validation?.gates || []) {
-    const names: Record<string, string> = { geometry: "几何门禁", visual: "视觉一致性", dfm: "制造检查", artifact_integrity: "产物完整性", bom: "物料清单" };
     const outcomes: Record<string, string> = { passed: "通过", failed: "未通过", indeterminate: "无法确认", disabled: "未启用", skipped: "未执行" };
     checks.push({
       id: `gate-${gate.gate}`,
       domain: gate.gate === "dfm" ? "DFM" : gate.gate === "bom" ? "装配" : "几何",
-      title: `${names[gate.gate] || gate.gate}（${gate.mode === "required" ? "必需" : "参考"}）`,
+      title: `${engineeringSourceLabel(gate.gate)}（${gate.mode === "required" ? "必需" : "参考"}）`,
       status: gate.outcome === "passed" ? "pass" : gate.outcome === "failed" ? "fail" : "unknown",
       outcome:gate.outcome,evidenceId:gate.evidence_id,revisionId:result?.revision_id,
       description: [outcomes[gate.outcome] || "尚无确定结果", ...(gate.issues || [])].join("；"),

@@ -2,19 +2,22 @@ import asyncio
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import logging
+import random
 import ssl
 import time
 from typing import Any
 
-from openai import AsyncOpenAI, DefaultAsyncHttpxClient, OpenAIError, RateLimitError
+import httpx
+from openai import APIConnectionError, AsyncOpenAI, DefaultAsyncHttpxClient, OpenAIError, RateLimitError
 from openai.types.chat import ChatCompletion
 
 from app.config import Settings, settings
 from app.contracts.provider_budget import (
-    ProviderBudgetError, UNSENT_CONNECTION_FAILURES, provider_budget_context,
+    ProviderBudgetError, ProviderPaused, UNSENT_CONNECTION_FAILURES, provider_budget_context,
 )
 from app.model_job_context import model_job_context
 
@@ -23,6 +26,10 @@ logger = logging.getLogger(__name__)
 
 class ProviderIdleTimeout(OpenAIError):
     """A durable provider call stopped making progress after dispatch."""
+
+
+class ProviderStreamInterrupted(OpenAIError):
+    """A dispatched request lost its response before completion."""
 
 
 @dataclass
@@ -202,7 +209,7 @@ def is_nonretryable_provider_error(exc: BaseException) -> bool:
     provider_error = find_provider_exception(exc)
     if provider_error is None:
         return False
-    if isinstance(provider_error, ProviderIdleTimeout) or is_provider_quota_error(provider_error):
+    if isinstance(provider_error, (ProviderIdleTimeout, ProviderStreamInterrupted)) or is_provider_quota_error(provider_error):
         return True
     status_code = getattr(provider_error, "status_code", None)
     return status_code in {400, 401, 403, 404, 422}
@@ -237,9 +244,60 @@ def build_chat_params(
 from app.contracts.usage import UsageSink
 
 
+class ProviderBalance:
+    """One bounded, lazy balance probe per worker per minute. Never log account amounts."""
+
+    def __init__(self, client: httpx.AsyncClient, configuration: Settings):
+        self.client = client
+        self.settings = configuration
+        self._lock = asyncio.Lock()
+        self._next_probe = 0.0
+        self._available = None
+        self._version = 0
+
+    def exhausted(self):
+        self._version += 1
+        self._available = False
+        self._next_probe = time.monotonic() + 60
+
+    async def available(self) -> bool | None:
+        async with self._lock:
+            if time.monotonic() < self._next_probe:
+                return self._available
+            version = self._version
+            available = None
+            try:
+                async with asyncio.timeout(5):
+                    response = await self.client.get("https://api.deepseek.com/user/balance",
+                        headers={"Authorization": f"Bearer {self.settings.llm_api_key}"},
+                        timeout=5, follow_redirects=False)
+                response.raise_for_status()
+                body = response.json()
+                if isinstance(body, dict) and type(body.get("is_available")) is bool:
+                    available = body["is_available"]
+                    if not available:
+                        logger.warning("provider_balance_exhausted")
+                    elif any(isinstance(row, dict) and row.get("currency") == "CNY"
+                             and Decimal(str(row["total_balance"])) <= Decimal(str(self.settings.provider_balance_warning_cny))
+                             for row in body.get("balance_infos", [])):
+                        logger.warning("provider_balance_low currency=CNY")
+            except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError, InvalidOperation):
+                pass
+            # A concurrent 402 supersedes an older successful probe.
+            if version == self._version:
+                if available is None:
+                    logger.warning("provider_balance_unavailable")
+                # After a rejection, a failed probe cannot authorize a new POST.
+                if available is not None or self._available is not False:
+                    self._available = available
+                self._next_probe = time.monotonic() + 60
+            return self._available
+
+
 class ChatCompletionAdapter:
     def __init__(self, raw_completions: Any, llm_settings: Settings, *, sink: UsageSink):
         self._usage = sink
+        self.balance: ProviderBalance | None = None
         self._raw_completions = raw_completions
         self._settings = llm_settings
 
@@ -255,8 +313,20 @@ class ChatCompletionAdapter:
             async with deadline:
                 response = await self._raw_completions.create(**params)
                 if params.get("stream"):
-                    return await _complete_stream(response, record_progress)
+                    try:
+                        return await _complete_stream(response, record_progress)
+                    except (httpx.RemoteProtocolError, httpx.ReadError, httpx.ReadTimeout) as exc:
+                        raise ProviderStreamInterrupted(
+                            "模型服务的响应中途断开，本次未收到完整结果。请求已发出，未自动重发。"
+                        ) from exc
                 return response
+        except APIConnectionError as exc:
+            # The SDK also wraps disconnects while waiting for response headers.
+            # Once sending started, a second POST could duplicate a billed call.
+            trace = _transport_trace.get()
+            if trace and trace.request_headers_started:
+                raise ProviderStreamInterrupted("模型请求已开始发送，连接在收到结果前断开，未自动重发。") from exc
+            raise
         except TimeoutError as exc:
             if not deadline.expired():
                 raise
@@ -285,6 +355,18 @@ class ChatCompletionAdapter:
             logical_call = budget.logical_call_id()
         request_hash = _request_hash(params)
         reset_chat_completion_provenance()
+        context = model_job_context.get()
+        recover = bool(context and context.recover_provider and budget is not None)
+        pause = (context.prior_pause or {}) if recover else {}
+        waiting = pause.get("code") == "provider_balance_wait"
+        # Reconstruct earlier messages exclusively from the persisted receipts.
+        # Wait for a positive balance observation before retrying a rejected request.
+        if pause.get("logical_call_id") == logical_call and logical_call is not None and pause["request_digest"] != request_hash:
+            raise ProviderBudgetError("provider_budget_identity_conflict", "Paused request changed during recovery")
+        if recover and (not pause or pause["logical_call_id"] == logical_call):
+            available = await self.balance.available() if self.balance else None
+            if available is False or (waiting and available is None):
+                raise ProviderPaused("provider_balance_wait", logical_call, request_hash)
         failures = []
         for attempt in range(self._settings.llm_max_retries + 1):
             reservation = None
@@ -336,6 +418,22 @@ class ChatCompletionAdapter:
                 return response
             except OpenAIError as exc:
                 error = exc
+                if self.balance and getattr(exc, "status_code", None) == 402:
+                    self.balance.exhausted()
+                    if recover:
+                        raise ProviderPaused("provider_balance_wait", logical_call, request_hash, rejected=True) from exc
+                if (recover and isinstance(exc, APIConnectionError)
+                        and trace.failure_phase not in UNSENT_CONNECTION_FAILURES):
+                    # An unobserved transport provides no proof that the POST was unsent.
+                    raise
+                if (recover and isinstance(exc, APIConnectionError)
+                        and attempt == self._settings.llm_max_retries
+                        and not pause.get("connection_retried")
+                        and trace.failure_phase in UNSENT_CONNECTION_FAILURES
+                        and not trace.request_headers_started
+                        and all(f["transport"]["failure_phase"] in UNSENT_CONNECTION_FAILURES
+                                and not f["transport"]["request_headers_started"] for f in failures)):
+                    raise ProviderPaused("provider_connection_wait", logical_call, request_hash) from exc
                 if (
                     is_nonretryable_provider_error(exc)
                     or attempt >= self._settings.llm_max_retries
@@ -364,7 +462,7 @@ class ChatCompletionAdapter:
             # Only a retryable error reaches here. Space out failed handshakes
             # without extending the retry budget or replaying a sent request.
             if trace.failure_phase in UNSENT_CONNECTION_FAILURES and not trace.request_headers_started:
-                await asyncio.sleep(2 ** min(attempt, 2))
+                await asyncio.sleep(random.uniform(0.5, 1.5) * 2 ** min(attempt, 2))
 
 
 async def _complete_stream(stream, record_progress: Callable[[], None]) -> ChatCompletion:
@@ -435,7 +533,7 @@ async def _complete_stream(stream, record_progress: Callable[[], None]) -> ChatC
     finally:
         await stream.close()
     if identity is None or finish is None:
-        raise ValueError("model stream ended without a terminal provider response")
+        raise ProviderStreamInterrupted("模型响应缺少结束标记，未收到完整结果。请求已发出，未自动重发。")
     ordered_calls = [calls[index] for index in sorted(calls)]
     if finish == "tool_calls" or calls:
         if finish not in {"tool_calls", "length", "content_filter"} or not calls:
@@ -485,9 +583,14 @@ class LLMClientAdapter:
             token = _transport_trace.set(trace)
             try:
                 models = await self.raw_client.models.list(timeout=10)
-                return {'status': 'ready', 'provider': self._settings.normalized_llm_provider,
+                balance = self.chat.completions.balance
+                available = await balance.available() if balance else None
+                status = ('unavailable' if available is False else
+                          'unknown' if balance and available is None else 'ready')
+                return {'status': status, 'provider': self._settings.normalized_llm_provider,
                         'model': self._settings.llm_model,
                         'model_listed': any(model.id == self._settings.llm_model for model in models.data),
+                        'balance_available': available,
                         'generation_tested': False, 'attempts': attempt + 1,
                         'provider_attempts': failures}
             except OpenAIError as exc:
@@ -506,7 +609,9 @@ def create_llm_client(llm_settings: Settings = settings, *, sink: UsageSink):
     if not llm_settings.has_llm_credentials:
         raise RuntimeError(llm_settings.llm_credentials_error)
 
-    http_client = DefaultAsyncHttpxClient(timeout=None, event_hooks={'request': [_observe_provider_request]})
+    http_client = DefaultAsyncHttpxClient(timeout=None, event_hooks={'request': [_observe_provider_request]},
+        limits=httpx.Limits(max_connections=1000, max_keepalive_connections=100,
+                            keepalive_expiry=llm_settings.llm_keepalive_expiry_s))
     raw_client = AsyncOpenAI(
         api_key=llm_settings.llm_api_key,
         base_url=llm_settings.llm_base_url,
@@ -515,4 +620,7 @@ def create_llm_client(llm_settings: Settings = settings, *, sink: UsageSink):
         max_retries=0,
         http_client=http_client,
     )
-    return LLMClientAdapter(raw_client, llm_settings, sink=sink)
+    adapter = LLMClientAdapter(raw_client, llm_settings, sink=sink)
+    if llm_settings.llm_base_url.rstrip('/') in {'https://api.deepseek.com', 'https://api.deepseek.com/v1'}:
+        adapter.chat.completions.balance = ProviderBalance(http_client, llm_settings)
+    return adapter

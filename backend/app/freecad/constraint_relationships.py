@@ -183,6 +183,41 @@ def derive_row(target, rows):
     return [coefficients.get(index, Fraction(0)) for index in range(len(rows))]
 
 
+def arc_projections(geometry, equations):
+    """Recover a dependent endpoint coordinate from the retained circle and drivers.
+
+    Resolve radius and transverse offset using only independent linear equations.
+    Construction geometry selects the branch. Native probes recompute the projection
+    with their own driver values and check the actual endpoint on that branch.
+    """
+    homogeneous = [dict(row, value=0) for row in equations]
+
+    def implied(terms):
+        weights = derive_row({'terms': terms, 'value': 0}, homogeneous)
+        if weights is not None:
+            return sum(w * row['value'] for w, row in zip(weights, equations))
+
+    for arc in geometry:
+        if arc['type'] != 'Part::GeomArcOfCircle':
+            continue
+        i = arc['index']
+        radius = implied({f'{i}:r': Fraction(1)})
+        if radius is None or radius <= 0:
+            continue
+        for point in ('start', 'end'):
+            offsets = [{f'{i}:{point[0]}{axis}': Fraction(1), f'{i}:c{axis}': Fraction(-1)}
+                       for axis in 'xy']
+            for axis, terms in enumerate(offsets):
+                side = arc[point][axis] - arc['center'][axis]
+                if abs(side) <= TOLERANCE:
+                    continue
+                transverse = implied(offsets[1 - axis])
+                if transverse is None or abs(transverse) >= radius:
+                    continue
+                value = math.copysign(math.sqrt(radius**2 - transverse**2), side)
+                yield (i, point, axis), {'terms': terms, 'value': number(value)}
+
+
 def serialize_row(row):
     return {'terms': {key: str(value) for key, value in row['terms'].items()}, 'value': str(row['value'])}
 

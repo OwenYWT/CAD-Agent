@@ -56,7 +56,12 @@ def verify(path):
             elif mutation=='measured':evidence['measured'][0]+=1
             elif mutation=='tabs':cert['tabs'].pop()
             elif mutation=='holes':cert['mounting_holes'].pop()
-            elif mutation=='groove':cert['groove']['inner_bounds_mm'][0]+=.1
+            elif mutation=='groove':
+                if cert['groove'] is None:
+                    cert['groove']={'outer_bounds_mm':cert['body_bounds_mm'],
+                                    'inner_bounds_mm':cert['cavity_bounds_mm'],'floor_z_mm':0.}
+                else:
+                    cert['groove']['inner_bounds_mm'][0]+=.1
             elif mutation=='nominal':cert['selection_uses_nominal']=True
             binding=evidence['details']['measurement_binding']
             binding['proof']['selection']['rectangular_assembly']=deepcopy(cert)

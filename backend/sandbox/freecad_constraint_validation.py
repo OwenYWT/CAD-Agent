@@ -10,7 +10,7 @@ import tempfile
 
 from freecad_failure_snapshot import constraint_records, digest, geometry_snapshot, sketch_snapshot
 from freecad_constraint_relationships import (
-    TOLERANCE, deserialize_row, measured, relation_rows, satisfies, native_args,
+    TOLERANCE, arc_projections, deserialize_row, measured, relation_rows, satisfies, native_args,
 )
 from freecad_sketch_diagnostics import diagnose_sketch
 from freecad_state_projector import project_parameters
@@ -98,15 +98,23 @@ def validate_sketch(sketch, specification, *, nominal):
     for rule, _, rows in rules:
         if not all(satisfies(row, actual) for row in rows):
             raise ConstraintVerificationError(f'constraint relation does not hold in native geometry: {rule["logical_id"]}')
+    projections = None
     for proof in specification['derivations']:
         target = deserialize_row(proof['target'])
         value = Fraction(0)
         terms = {}
         for support in proof['supports']:
-            key = (support['logical_id'], support['row'])
-            if key not in refs:
-                raise ConstraintVerificationError('derived relationship lost its supporting constraint')
-            row = equations[refs.index(key)]
+            if 'arc' in support:
+                if projections is None:
+                    projections = dict(arc_projections(specification['construction_geometry'], equations))
+                row = projections.get(tuple(support['arc']))
+                if row is None or not satisfies(row, actual):
+                    raise ConstraintVerificationError('arc endpoint no longer follows the retained drivers')
+            else:
+                key = (support['logical_id'], support['row'])
+                if key not in refs:
+                    raise ConstraintVerificationError('derived relationship lost its supporting constraint')
+                row = equations[refs.index(key)]
             weight = Fraction(support['coefficient'])
             value += weight * row['value']
             for variable, coefficient in row['terms'].items():

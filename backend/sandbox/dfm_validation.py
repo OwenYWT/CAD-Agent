@@ -215,6 +215,8 @@ def evaluate_dfm(
     issues: list[str] = []
     if not policy.get("rules"):
         issues.append("no_active_rules")
+    if metrics.get("overlapping_solid_pairs"):
+        issues.append("solid_overlap_requires_review")
     if policy["process"] == "FDM" and metrics.get("unanchored_roof_area_mm2",0)>1e-6:
         issues.append("horizontal_roof_requires_support")
     if not metrics["is_watertight"]:

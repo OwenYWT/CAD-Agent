@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 
 
-def check_image(image, expected):
+def check_image(image, expected, runtime="docker"):
     code = """
 import hashlib,json,sys
 from pathlib import Path
@@ -16,7 +16,7 @@ for name in json.load(sys.stdin):
 print(json.dumps(result))
 """
     result = subprocess.run(
-        ["docker", "run", "--rm", "-i", "--network", "none", "--read-only",
+        [runtime, "run", "--rm", "-i", "--network", "none", "--read-only",
          "--entrypoint", "python", image, "-c", code],
         input=json.dumps(list(expected)), text=True, capture_output=True, check=True,
         timeout=120,
@@ -43,7 +43,7 @@ def main():
     sandbox = {"/opt/cad-agent/default_knowledge.json": sources["backend/app/dfm/default_knowledge.json"]}
     names = (
         "executor_entry.py", "capability_entry.py", "freecad_entry.py", "step_import_normalization.py", "freecad_api.py", "freecad_catalog.py", "freecad_cut_diagnostics.py",
-        "freecad_edge_scope.py", "freecad_bom.py", "freecad_constraint_validation.py",
+        "freecad_edge_scope.py", "freecad_bom.py", "freecad_constraint_validation.py", "freecad_parameter_probe.py",
         "freecad_scene.py", "freecad_engineering.py", "freecad_cam.py", "freecad_release.py", "freecad_manufacturing.py", "freecad_result_channel.py",
         "geometry_validation.py", "feature_verification.py", "surface_inventory.py", "machined_features.py", "material_measurements.py", "rectangular_assembly.py", "measurement_source.py", "mesh_normalization.py", "visual_render.py", "dfm_brep.py", "dfm_validation.py",
         "runtime_probe.py", "freecad_runtime_probe.py", "runtime-lock.json",

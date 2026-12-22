@@ -60,6 +60,7 @@ export function failurePresentation(code: string, message = "") {
     : code === "repair_capability_unsupported" ? "当前操作暂不支持自动修复"
     : code === "document_operation_in_progress" ? "文档已有任务进行中"
     : code === "worker_unavailable" ? "建模服务暂未就绪，请稍后重试"
+    : code === "ProviderStreamInterrupted" ? "模型响应中断，本次未自动重发"
     : ["ProviderConnectionError","APIConnectionError","ProviderIdleTimeout","APITimeoutError","provider_unavailable"].includes(code) ? "模型服务连接中断，请稍后重试"
     : ERROR_CODE_LABELS[code] || "本次任务失败";
   return {title,quota,configuration};

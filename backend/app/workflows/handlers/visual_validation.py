@@ -13,6 +13,7 @@ from temporalio import activity
 from app.workflows.execution_support import execution_identity, execution_timeout
 from temporalio.exceptions import ApplicationError
 from app.db import tenant_transaction
+from app.contracts.provider_budget import ProviderPaused
 from app.domain.runs import StepStatus
 from app.execution.backend import ExecutionBackend, MaterializedExecutionOutcome
 from app.execution.contracts import ExecutionSource, ExecutionSpec, ExecutionStatus, OutputDeclaration, ResourceLimits, RuntimeRequirement
@@ -484,6 +485,8 @@ async def agent_repair_visual(payload: dict[str, Any], *, durable_visual: Durabl
             "provenance": provenance,
             "replayed": recorded.replayed,
         }
+    except ProviderPaused:
+        raise
     except Exception as exc:
         await _fail_agent_logical_step(
             tenant_id=request.tenant_id,

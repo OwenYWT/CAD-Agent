@@ -649,7 +649,7 @@ async def test_agent_v2_real_freecad_generation_validation_seal_and_commit(scope
     current = await document_snapshot(owner,initial.branch_id)
     current_hole = next(f for f in current['features'] if f['id']==hole_feature['id'])
     assert current_hole['annotation_version']==2
-    assert_centered_cut(current_hole, 4)
+    assert_centered_cut(current_hole, 4, outer_chamfer=1)
     async with tenant_transaction(owner.tenant_id,owner.principal_id) as connection:
         reports=(await connection.execute(text("SELECT outcome,evidence FROM agent_validation_evidence WHERE workflow_run_id IN (:generated,:modified) AND gate='dfm'"),
             {'generated':created.workflow_id,'modified':modified_run.workflow_id})).mappings().all()
@@ -4298,8 +4298,7 @@ async def test_native_engineering_acceptance_gates_commit(required_diameter,exec
             from functools import partial
             from temporalio.testing import ActivityEnvironment
             from app.workflows.handlers.native_generation import agent_generate_operations
-            from app.workflows.handlers.cad_execution import agent_execute_freecad
-            from app.freecad.repair_validation import NativeConstraintRepairValidation
+            from app.workflows.activities import execute_native_plan
             async with tenant_transaction(owner.tenant_id,owner.principal_id) as conn:
                 job_payload=await conn.scalar(text("SELECT payload FROM model_jobs WHERE workflow_run_id=:id AND operation='agent_v2.generate_operations'"),{'id':created.workflow_id})
             # Replay after commit must return persisted results, never call the
@@ -4307,8 +4306,7 @@ async def test_native_engineering_acceptance_gates_commit(required_diameter,exec
             replay=await agent_generate_operations(job_payload,freecad_operations=operation_generator)
             assert replay['replayed'] and operation_generator.calls==2
             replay_execution=await ActivityEnvironment().run(
-                partial(agent_execute_freecad,backend=get_execution_backend(),
-                    constraint_validation=NativeConstraintRepairValidation()),{**job_payload,**replay})
+                partial(execute_native_plan, backend=get_execution_backend()), {**job_payload, **replay})
             assert replay_execution['replayed']
             assert replay_execution['tool_result']==receipt
         if execution_path in {'live_tools','live_checkpoints'} and os.environ.get('CAD_NATIVE_TOOL_REPORT'):
@@ -5423,7 +5421,7 @@ async def test_additive_cross_source_hole_populations_reach_commit():
 @pytest.mark.usefixtures("pre_design_state_history")
 async def test_unenumerated_through_holes_cannot_create_candidates(extra_cut):
     await _native_source_semantics_candidate_contract('板80×40×8mm，2个直径6mm通孔+2个直径4mm通孔。',
-        8, 6, False, 'agent_geometry_validation_failed', mixed_holes=[6, 6, 4, 4], extra_cut=extra_cut)
+        8, 6, False, 'agent_acceptance_measurement_failed', mixed_holes=[6, 6, 4, 4], extra_cut=extra_cut)
 
 
 @pytest.mark.asyncio(loop_scope='module')
@@ -5432,7 +5430,7 @@ async def test_unenumerated_through_holes_cannot_create_candidates(extra_cut):
 async def test_nurbs_blind_bore_cannot_create_candidates(grouped):
     objective = '板80×40×8mm，' + ('2个直径6mm通孔+2个直径4mm通孔。' if grouped else '4个孔。')
     await _native_source_semantics_candidate_contract(objective, 8, 6, False,
-        'agent_geometry_validation_failed', mixed_holes=[6, 6, 4, 4], extra_cut='nurbs_blind')
+        'agent_acceptance_measurement_failed', mixed_holes=[6, 6, 4, 4], extra_cut='nurbs_blind')
 
 
 @pytest.mark.asyncio(loop_scope='module')
@@ -5642,6 +5640,15 @@ async def _native_source_semantics_candidate_contract(objective, depth, diameter
         assert report['outcome'] == ('indeterminate' if extra_cut else 'passed' if candidate_created else 'failed')
         criteria = {c['check_id']:c for c in report['acceptance_contract']['checks']}
         evidence = {criteria[e['check_id']]['kind']:e for e in report['acceptance']['evidence']}
+        if extra_cut:
+            # An incomplete inventory blocks both publication and CAD repair.
+            # The old design fixture still uses the current measurement policy.
+            incomplete = [row for row in report['acceptance']['evidence']
+                          if row['details'].get('error_code') == 'acceptance_inventory_incomplete']
+            assert incomplete and all(row['outcome'] == 'indeterminate'
+                and row['details']['cad_source_repair_allowed'] is False for row in incomplete)
+            assert not await conn.scalar(text("""SELECT 1 FROM model_jobs WHERE workflow_run_id=:id
+                AND operation IN ('agent_v2.repair_operations','agent_v2.repair_source')"""), values)
         if require_passage_evidence and not omit_through and not requirements.source_unsupported:
             assert {'hole_diameter', 'hole_through'} <= evidence.keys()
             assert evidence['hole_through']['measured'] == [int(depth == 12)]
@@ -6140,7 +6147,119 @@ async def test_corrected_attribution_survives_native_delivery_and_reload():
     await _reviewed_native_delivery(correct_attribution=True)
 
 
-async def _reviewed_native_delivery(*, correct_attribution):
+_LINKED_PLATE_SOURCE = """
+plate = document.addObject('Part::Box', 'Stock')
+plate.Length, plate.Width, plate.Height = 60, 40, 8
+tool = document.addObject('Part::Cylinder', 'Drill')
+tool.Radius, tool.Height = 3, 10
+tool.Placement = App.Placement(App.Vector(30, 20, -1), App.Rotation())
+tool.setExpression('Placement.Base.x', 'Stock.Length / 2')
+cut = document.addObject('Part::Cut', 'Plate')
+cut.Base, cut.Tool = plate, tool
+document.recompute()
+"""
+
+
+@pytest.mark.asyncio(loop_scope='module')
+async def test_freecad_parameter_trials_restore_checkpoint_and_commit_original():
+    from app.freecad.operation_generator import FreeCADOperationGenerator
+    from tests.test_freecad_agent_tools import ProviderTurns, call
+    from tests.test_freecad_operation_generator import _provenance
+    inspect = dict(objects=["Stock", "Plate"], fields=["properties", "dependencies"])
+    cases = [dict(updates=[dict(parameter_id="Stock.Length", value=x, unit="mm")]) for x in (80, -2, 100)]
+    provider = ProviderTurns(
+        [call("freecad_describe_operation", {"action": "api.execute"}, "describe")],
+        [call("freecad_execute_api", dict(execution_mode="checkpoint", objects=["Plate"],
+                                           source=_LINKED_PLATE_SOURCE, formats=["fcstd"]))],
+        [call("freecad_inspect", inspect)],
+        [call("freecad_probe_parameters", dict(cases=cases, objects=["Plate"]))],
+        [call("freecad_inspect", inspect)],
+        [call("freecad_execute", dict(operations=[dict(op_id="deliver", action="document.export",
+                  args=dict(formats=["fcstd", "step", "stl"], objects=["Plate"]))]))])
+    generator = FreeCADOperationGenerator(client=provider, provenance_reader=_provenance)
+    await _reviewed_native_delivery(correct_attribution=False, operations=generator, expect_probe=True)
+    first = json.loads(provider.requests[2]["messages"][1]["content"])
+    final = json.loads(provider.requests[4]["messages"][1]["content"])
+    assert first["execution_feedback"] == final["execution_feedback"]
+    assert "Stock" in {row["object"] for row in first["execution_feedback"]["changes"]["objects"]}
+    report = final["probe_feedback"]
+    assert report["checkpoint_id"] == first["execution_feedback"]["checkpoint_id"]
+    assert report["persisted"] is False and report["engineering_validation"] == "pending"
+    assert [item["status"] for item in report["cases"]] == ["observed", "failed", "observed"]
+    for index, length in ((0, 80), (2, 100)):
+        measured = report["cases"][index]["measurements"][0]
+        assert measured["bounds_mm"]["max"] == pytest.approx([length, 40, 8])
+        assert measured["cylindrical_faces"][0]["axis_point_mm"][0] == pytest.approx(length / 2)
+    assert "freecad_probe_parameters" not in {t["function"]["name"] for t in provider.requests[4]["tools"]}
+
+
+@pytest.mark.asyncio(loop_scope='module')
+async def test_failed_diameter_repairs_on_original_base_and_rechecks_preserved_dimensions():
+    from app.freecad.operation_generator import FreeCADOperationGenerator
+    from tests.test_freecad_agent_tools import ProviderTurns, call
+    from tests.test_freecad_operation_generator import _provenance
+
+    def execute(source):
+        return [call("freecad_execute_api", dict(objects=["Plate"], source=source, formats=["fcstd", "step", "stl"]))]
+
+    provider = ProviderTurns([call("freecad_describe_operation", {"action": "api.execute"}, "describe")],
+        execute(_LINKED_PLATE_SOURCE.replace("= 3, 10", "= 2, 10")), execute(_LINKED_PLATE_SOURCE))
+    generator = FreeCADOperationGenerator(client=provider, provenance_reader=_provenance)
+    await _reviewed_native_delivery(correct_attribution=False, operations=generator, modes=["final", "final"])
+    repair = json.loads(provider.requests[2]["messages"][1]["content"])
+    assert {r["object"] for r in repair["failed_candidate"]["changes"]["objects"]} >= {"Drill", "Plate"}
+    assert {c["id"]: c["outcome"] for c in repair["repair_checks"]} == {
+        "bore-0": "failed", "length-0": "passed", "width-0": "passed", "thickness-0": "passed"}
+
+
+@pytest.mark.asyncio(loop_scope='module')
+@pytest.mark.parametrize("failure", ["tls", "quota"])
+async def test_required_visual_resume_reuses_native_manifest_and_geometry(monkeypatch, failure):
+    """Real workflow and artifacts. Simulate TLS EOF or 402, then a controlled SSE judgment."""
+    from app.config import Settings
+    from app.llm import create_llm_client
+    from app.services import llm_usage
+    from app.validation.durable_visual import DurableVisualValidator
+
+    requests = []
+    probes = []
+    async def provider(request):
+        if request.method == "GET":
+            assert failure == "quota" and request.url.path == "/user/balance"
+            probes.append(len(requests))
+            return httpx.Response(200, json={"is_available": True, "balance_infos": []})
+        requests.append(hashlib.sha256(request.content).hexdigest())
+        if len(requests) == 1:
+            if failure == "quota":
+                return httpx.Response(402, json={"error": {"message": "Insufficient Balance"}})
+            error = httpx.ConnectError("controlled TLS EOF", request=request)
+            await request.extensions["trace"]("connection.start_tls.failed", {"exception": error})
+            raise error
+        judgment = json.dumps(dict(is_match=True, confidence=0.99,
+            coverage={name: "passed" for name in ("length", "width", "thickness", "bore")}))
+        chunk = dict(id="controlled", model="deepseek-flash", created=1, object="chat.completion.chunk",
+                     choices=[dict(index=0, delta=dict(content=judgment), finish_reason="stop")])
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                              content=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
+
+    with monkeypatch.context() as patch:
+        patch.setattr("app.llm.DefaultAsyncHttpxClient", lambda **kw:
+                      httpx.AsyncClient(transport=httpx.MockTransport(provider), **kw))
+        endpoint = "https://api.deepseek.com" if failure == "quota" else "http://127.0.0.1:1/v1"
+        client = create_llm_client(Settings(_env_file=None, deepseek_api_key="test-only",
+            llm_base_url=endpoint, llm_max_retries=0), sink=llm_usage)
+    monkeypatch.setattr("app.workers.model_job_worker.create_llm_client", lambda settings: client)
+    try:
+        await _reviewed_native_delivery(correct_attribution=False, visual=DurableVisualValidator(client=client),
+                                        visual_failure=failure)
+    finally:
+        await client.close()
+    assert len(requests) == 2 and requests[0] == requests[1]
+    assert probes == ([0, 1] if failure == "quota" else [])
+
+
+async def _reviewed_native_delivery(*, correct_attribution, operations=None, modes=None, expect_probe=False,
+                                    visual=None, visual_failure=None):
     """New protocol, including the real measurement, evidence, seal and reload boundaries."""
     from app.agent.planner import Planner
     from app.services.revision_validation import revision_design_history, revision_geometry_baseline
@@ -6188,14 +6307,70 @@ async def _reviewed_native_delivery(*, correct_attribution):
                                      decision='agree', explanation='撤回加宽，保留居中孔'))])
     client = await get_temporal_client()
     async with build_agent_v2_workflow_worker(client, backend=get_execution_backend(),
-            durable_planner=DurableAgentPlanner(planner=planner), freecad_operations=_NativeAPIProgramFixture(),
-            durable_visual=Review()):
+            durable_planner=DurableAgentPlanner(planner=planner), freecad_operations=operations or _NativeAPIProgramFixture(),
+            durable_visual=visual or Review()):
         run_id, handle = await start_mcad_agent_v2_workflow(tenant_id=owner.tenant_id, project_id=project_id,
             principal_id=owner.principal_id, branch_id=initial.branch_id, expected_base_revision_id=initial.revision_id,
             operation='generate', modeling_backend='auto', objective=objective, clarifications=turns,
             kind='mcad.agent.v2.generate', idempotency_key='reviewed-' + str(project_id), require_worker_ready=False)
         result = await asyncio.wait_for(handle.result(), timeout=300)
     assert result['status'] == 'succeeded' and len(planner._client.requests) == 3 + len(revisions)
+    if visual:
+        async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+            jobs = (await conn.execute(text("""SELECT operation, generation FROM model_jobs
+                WHERE workflow_run_id=:id AND status='succeeded' ORDER BY created_at"""), {"id": run_id})).all()
+            assert [gen for op, gen in jobs if op == 'agent_v2.judge_visual'] == [2]
+            for operation in ('execute_freecad', 'validate_geometry', 'render_visual'):
+                assert [gen for op, gen in jobs if op == 'agent_v2.' + operation] == [1]
+            evidence = (await conn.execute(text("""SELECT gate, staging_manifest_id, outcome
+                FROM agent_validation_evidence WHERE workflow_run_id=:id AND gate IN ('geometry','visual')
+                ORDER BY gate"""), {"id": run_id})).all()
+            assert [(gate, outcome) for gate, _, outcome in evidence] == [('geometry','passed'), ('visual','passed')]
+            assert evidence[0][1] == evidence[1][1]
+            events = (await conn.execute(text("""SELECT event_type FROM task_events WHERE workflow_run_id=:id
+                AND event_type LIKE 'agent.provider.%' ORDER BY sequence"""), {"id": run_id})).scalars().all()
+            assert events == ['agent.provider.paused', 'agent.provider.resumed']
+        from datetime import datetime, timedelta, timezone
+        from app.services.reliability import reliability_report
+        now = datetime.now(timezone.utc)
+        report = await reliability_report(owner.tenant_id, owner.principal_id,
+                                          now - timedelta(days=1), now + timedelta(days=1))
+        visual_calls, = [r for r in report['provider'] if r['operation'] == 'agent_v2.judge_visual']
+        assert visual_calls['calls'] == visual_calls['retry_replies'] == 1
+        assert visual_calls['first_tls_failures'] == int(visual_failure == "tls")
+        assert visual_calls['http_402'] == int(visual_failure == "quota")
+        assert visual_calls['first_replies'] == 0 and visual_calls['dispatch_claims'] == 2
+        assert {r["gate"] for r in report["gates"] if r["outcome"] == "passed"} >= {"geometry", "visual"}
+        assert report["results"][0]["delivered_for_review"] == 1 and report["results"][0]["committed"] == 0
+    if operations is not None:
+        from temporalio.worker import Replayer
+        from app.workflows.agent_v2 import McadAgentWorkflowV2
+        await Replayer(workflows=[McadAgentWorkflowV2]).replay_workflow(await handle.fetch_history())
+        async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+            saved_modes = (await conn.execute(text(
+                "SELECT manifest->>'execution_mode' FROM agent_staging_manifests WHERE workflow_run_id=:id"
+            ), {"id": run_id})).scalars().all()
+            assert sorted(saved_modes) == (modes or ["checkpoint", "final"])
+            if expect_probe:
+                receipt = (await conn.execute(text("""
+                    SELECT payload->'probe_feedback' FROM model_jobs WHERE workflow_run_id=:id
+                      AND operation='agent_v2.generate_operations' AND payload->'probe_feedback' IS NOT NULL
+                """), {"id": run_id})).scalar_one()
+                assert receipt["schema_version"] == "freecad-probe-receipt.v1" and "cases" not in receipt
+                observation = await conn.scalar(text("""
+                    SELECT result_payload->'observation' FROM execution_attempts
+                    WHERE workflow_run_id=:id AND id=:attempt AND status='succeeded'
+                """), {"id": run_id, "attempt": UUID(receipt["attempt_id"])})
+                from app.execution.canonical import canonical_sha256
+                assert receipt["observation_sha256"] == canonical_sha256(observation)
+            review = await conn.scalar(text(
+                "SELECT validation_summary->'native_review' FROM change_sets WHERE source_workflow_run_id=:id"
+            ), {"id": run_id})
+            assert {r["object"] for r in review["objects"]} >= {"Stock", "Plate"}
+            assert all(r["object"] != "CADAgentLedger" for r in review["objects"])
+            assert all(r["change"] == "added" for r in review["objects"])
+            assert len(review["checks"]) == 4 and {c["outcome"] for c in review["checks"]} == {"passed"}
+            assert next(c for c in review["checks"] if c["id"] == "length-0")["measured"] == pytest.approx([60])
     change_set = UUID(result['change_set_id'])
     await accept_change_set(tenant_id=owner.tenant_id, reviewer_principal_id=owner.principal_id, change_set_id=change_set)
     await commit_change_set(tenant_id=owner.tenant_id, reviewer_principal_id=owner.principal_id, change_set_id=change_set)

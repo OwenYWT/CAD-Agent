@@ -2344,3 +2344,44 @@ button.ww-breadcrumb:hover { color: var(--agent); }
   .ww-shared .workspace-header > strong { min-width: 0; overflow-wrap: anywhere; font-size: var(--type-caption-size); }
   .ww-design-content { padding-bottom: max(20px, env(safe-area-inset-bottom)); }
 }
+
+.ww-grant { display: block; }
+.ww-grant select, .ww-chat-selection > button {
+  min-height: 40px;
+  padding: 4px 8px;
+  font-size: var(--type-body-size);
+  color: var(--ink);
+}
+.ww-grant select { width: 100%; margin: 4px 0; border: 1px solid var(--line-strong); border-radius: 8px; background: white; }
+.ww-grant select:focus-visible, .ww-chat-selection > button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.ww-review-preview { height: clamp(180px, 36dvh, 320px); }
+.ww-review-preview .ww-scene-toolbar { display: none; }
+.ww-review-large { height: calc(85dvh - 74px); }
+.ww-review-large .ww-scene-toolbar { flex-wrap: nowrap; overflow-x: auto; }
+.ww-review-large .ww-scene-toolbar > * { flex: none; white-space: nowrap; }
+@media (max-width: 760px), (max-height: 500px) {
+  .ww-grant select, .ww-chat-selection > button { min-height: 44px; }
+  .ww-scene-toolbar { flex-wrap: nowrap; overflow-x: auto; }
+  .ww-scene-toolbar > * { flex: none; white-space: nowrap; }
+  .ww-view-actions[open] > div { position: fixed; inset: auto 12px 12px auto; max-height: 80dvh; overflow-y: auto; }
+  .ww-viewport-meta, .ww-viewer-statusbar { flex-wrap: nowrap; overflow-x: auto; pointer-events: auto; }
+  .ww-viewport-meta > *, .ww-viewer-statusbar > * { flex-shrink: 0; }
+  .ww-version-source > div { position: fixed; inset: auto 12px 12px; }
+  .ww-model-tree-shelf[open] { flex: 0 1 auto; min-height: 44px; max-height: 28dvh; overflow: auto; }
+  .ww-model-tree-shelf > summary { position: sticky; top: 0; z-index: 1; background: white; }
+  .ww-review-preview { position: relative; }
+}
+@media (max-width: 760px) and (min-height: 501px) {
+  .ww-viewer-shell[data-inline="false"] .ww-viewer-canvas { min-height: min(38dvh, 220px); }
+}
+@media (max-height: 500px) {
+  .ww-viewer-shell[data-inline="false"] { display: grid; grid-template-rows: auto auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
+  .ww-viewer-shell[data-inline="false"]:has(.ww-model-tree-shelf) { grid-template-columns: minmax(100px, 32%) minmax(0, 1fr); }
+  .ww-viewer-shell[data-inline="false"] > :is(.ww-viewer-toolbar, .ww-viewport-meta) { grid-column: 1 / -1; flex-wrap: nowrap; overflow-x: auto; }
+  .ww-model-tree-shelf, .ww-model-tree-shelf[open] { min-height: 0; max-height: none; overflow: auto; }
+  .ww-viewer-shell[data-inline="false"] > .ww-viewer-statusbar { display: none; }
+  .ww-modal-layer:has(.ww-review-preview) { padding: 0; }
+  .ww-modal-layer [role="dialog"]:has(.ww-review-preview) { max-height: 100dvh; }
+  .ww-modal-layer [role="dialog"]:has(.ww-review-preview) > :is(header, footer) { padding-block: 4px; min-height: auto; }
+  .ww-modal-layer [role="dialog"]:has(.ww-review-preview) > footer { max-height: 30dvh; overflow-y: auto; }
+}

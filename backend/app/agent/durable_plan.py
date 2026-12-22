@@ -6,9 +6,10 @@ import math
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator, model_serializer
 
 from app.models.schemas import DesignBrief
+from app.domain.selection import SelectionContextV1
 
 
 Identifier = str
@@ -210,6 +211,7 @@ class AgentPlan(FrozenContract):
     modeling_backend: Literal["freecad", "cadquery"] | None = None
     design_brief: DesignBrief
     expected_base_revision_id: UUID | None = None
+    selection_context: SelectionContextV1 | None = None
     affected_objects: tuple[AffectedObject, ...]
     steps: tuple[AgentPlanStep, ...]
     confirmation_policy: ConfirmationPolicy = ConfirmationPolicy.NONE
@@ -265,6 +267,13 @@ class AgentPlan(FrozenContract):
                 "计划会修改或创建工程对象，请确认后执行。",
             )
         return self
+
+    @model_serializer(mode="wrap")
+    def preserve_unselected_plan_hash(self, handler):
+        payload = handler(self)
+        if self.selection_context is None:
+            payload.pop("selection_context", None)
+        return payload
 
     def temporal_payload(self) -> dict:
         """Return the complete deterministic payload stored in Temporal history."""

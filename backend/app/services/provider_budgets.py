@@ -20,6 +20,7 @@ from app.db import get_database_engine, tenant_transaction
 from app.execution.canonical import canonical_sha256
 from app.execution.model_fence import assert_model_execution_current
 from app.model_job_context import ModelJobContext
+from app.repositories.runs import append_workflow_event
 
 logger = logging.getLogger(__name__)
 
@@ -180,6 +181,30 @@ class PgProviderBudget:
                  'policy': json.dumps(policy)})).mappings().one_or_none()
             if completed:
                 return dict(completed)
+            pause = self.job.get('error') or {}
+            if self.job['generation'] > 1:
+                # Lease replacement alone cannot authorize a second POST. A
+                # confirmed 402 can be retried only by the balance recovery path.
+                ambiguous = await conn.scalar(text("""
+                    SELECT 1 FROM provider_budget_reservations r
+                    LEFT JOIN provider_budget_events e ON e.reservation_id=r.id AND e.event_type='unknown'
+                    WHERE r.model_job_id=:job AND r.generation<:generation AND r.logical_call_id=:logical
+                      AND r.status IN ('dispatch_claimed','unknown') AND r.response IS NULL
+                      AND NOT (:balance_retry AND r.request_digest=:digest
+                               AND (e.evidence->'diagnostics'->>'http_status') IS NOT DISTINCT FROM '402')
+                    LIMIT 1
+                """), {'job': self.job['id'], 'generation': self.job['generation'],
+                       'logical': logical_call_id, 'digest': request_digest,
+                       'balance_retry': pause.get('balance_rejected') is True
+                                        and logical_call_id == pause.get('logical_call_id')})
+                if ambiguous:
+                    raise _error('provider_dispatch_ambiguous', 'A previous worker may have sent this request')
+            if pause.get('logical_call_id'):
+                pending = int(pause['logical_call_id'].removeprefix('completion-'))
+                if self.ordinal < pending or (self.ordinal == pending and request_digest != pause['request_digest']):
+                    # Earlier calls were already paid. Missing/mismatched receipts
+                    # cannot be replaced with a fresh, potentially different design.
+                    raise _error('provider_budget_identity_conflict', 'Provider inputs changed during recovery')
             month = await conn.scalar(text("SELECT to_char(now() AT TIME ZONE 'UTC','YYYY-MM')"))
             scopes = [(f"task:{self.job['workflow_run_id']}", policy['request_limit'], cost['task_limit'] if cost else None),
                       (f'month:{month}', policy['month_request_limit'], cost['month_limit'] if cost else None)]
@@ -219,6 +244,9 @@ class PgProviderBudget:
                 await conn.execute(text('INSERT INTO provider_budget_allocations VALUES(:id,:account,:tenant)'),
                                    {'id': identity, 'account': account, 'tenant': self.job['tenant_id']})
             await self._event(conn, identity, 'reserved', {'request_digest': request_digest, 'amount': str(amount)})
+            if pause.get('logical_call_id') == logical_call_id and attempt == 1:
+                await append_workflow_event(conn, tenant_id=self.job['tenant_id'], workflow_id=self.job['workflow_run_id'],
+                    event_type='agent.provider.resumed', payload={'operation': self.job['operation'], 'reason': pause['code']})
             return dict(row)
 
     async def _event(self, conn, identity, event, evidence):
@@ -251,9 +279,27 @@ class PgProviderBudget:
             row = await self._reservation(conn, reservation)
             if row['status'] not in {'dispatch_claimed', 'unknown'}:
                 return
-            await conn.execute(text("UPDATE provider_budget_reservations SET status='unknown',updated_at=now() WHERE id=:id"), {'id': row['id']})
-            await self._event(conn, row['id'], 'unknown', {'reason': reason,
-                **({'diagnostics': diagnostics} if diagnostics is not None else {})})
+            await self._unknown(conn, row, reason, diagnostics)
+
+    async def _unknown(self, conn, row, reason, diagnostics=None):
+        await conn.execute(text("UPDATE provider_budget_reservations SET status='unknown',updated_at=now() WHERE id=:id"), {'id': row['id']})
+        await self._event(conn, row['id'], 'unknown', {'reason': reason,
+            **({'diagnostics': diagnostics} if diagnostics is not None else {})})
+
+    async def close_superseded_attempts(self):
+        # Only a committed takeover fences out further dispatch by the old worker.
+        # Leave durable replies to the settlement queue and accept late receipts.
+        async with self._transaction(fenced=False) as conn:
+            rows = (await conn.execute(text("""
+                SELECT * FROM provider_budget_reservations
+                WHERE model_job_id=:id AND generation<:generation AND status IN ('reserved','dispatch_claimed')
+                  AND response IS NULL AND receipt IS NULL ORDER BY id FOR UPDATE
+            """), dict(self.job))).mappings().all()
+            for row in rows:
+                if row['status'] == 'reserved':
+                    await self._release(conn, row, 'dispatch_never_claimed')
+                else:
+                    await self._unknown(conn, row, 'worker_generation_replaced')
 
     async def _accounts(self, conn, identity):
         return (await conn.execute(text('''SELECT a.* FROM provider_budget_accounts a
@@ -344,13 +390,16 @@ class PgProviderBudget:
                 and row['response'] is None and row['receipt'] is None)
             if row['status'] != 'reserved' and not proven_unsent:
                 raise _error('provider_dispatch_ambiguous', 'A dispatch claim prevents an unproven refund')
-            for account in await self._accounts(conn, row['id']):
-                await conn.execute(text('UPDATE provider_budget_accounts SET held=held-:amount WHERE id=:id'),
-                                   {'id': account['id'], 'amount': row['reserved_amount']})
-            await conn.execute(text("UPDATE provider_budget_reservations SET status='released_unsent',updated_at=now() WHERE id=:id"), {'id': row['id']})
-            await self._event(conn, row['id'], 'released_unsent', {
-                'proof': 'connection_failed_before_http' if proven_unsent else 'dispatch_never_claimed',
-                **({'diagnostics': diagnostics} if diagnostics is not None else {})})
+            await self._release(conn, row, 'connection_failed_before_http' if proven_unsent else 'dispatch_never_claimed',
+                                diagnostics)
+
+    async def _release(self, conn, row, proof, diagnostics=None):
+        for account in await self._accounts(conn, row['id']):
+            await conn.execute(text('UPDATE provider_budget_accounts SET held=held-:amount WHERE id=:id'),
+                               {'id': account['id'], 'amount': row['reserved_amount']})
+        await conn.execute(text("UPDATE provider_budget_reservations SET status='released_unsent',updated_at=now() WHERE id=:id"), {'id': row['id']})
+        await self._event(conn, row['id'], 'released_unsent', {
+            'proof': proof, **({'diagnostics': diagnostics} if diagnostics is not None else {})})
 
 
 async def recover_next_settlement():

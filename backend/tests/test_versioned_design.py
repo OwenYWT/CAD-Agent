@@ -9,8 +9,8 @@ import pytest
 from app.agent.code_gen import CodeGenerator
 from app.agent.durable_planner import DurableAgentPlanner
 from app.agent.planner import Planner
-from app.agent.requirements import Measurement, plan_requirements
-from app.contracts.acceptance_v2 import AcceptanceCheckV2, RequirementBindingError
+from app.agent.requirements import Measurement, Obligation, plan_requirements
+from app.contracts.acceptance_v2 import AcceptanceCheckV2, AcceptanceContractV2, RequirementBindingError
 from app.contracts.feature_patterns import select_bores
 from app.models.workflow_requests import McadAgentWorkflowV2Request
 from app.validation.durable_visual import verify_visual_coverage
@@ -41,6 +41,19 @@ def proposals(width=50, *, text='板宽50mm', source='t1'):
                   active=[dict(id='width', part_id='plate', feature_id='outline', values_mm=dict(width=width), **ref)])
     review = dict(decision='agree', coverage={'width': ['measure']}, explanation='核对原话和最新方案后同意')
     return [('submit_inspection', inspection), ('submit_design', design), ('review_design', review)]
+
+
+@pytest.mark.asyncio
+async def test_review_reuses_catalog_but_inspection_and_design_stay_independent():
+    inspect, design, agree = proposals()
+    planner = provider(('lookup_standard_part', {'designation': 'M6'}), inspect,
+                       ('lookup_standard_part', {'designation': '608'}), design, agree)
+    plan, _ = await plan_requirements(planner, request(), [])
+    payloads = [json.loads(planner._client.requests[i]['messages'][1]['content']) for i in (0, 2, 4)]
+    assert [[part['designation'] for part in row['catalog']] for row in payloads] == [[], ['M6'], ['M6', '608']]
+    assert 'design' not in payloads[0] and 'inspection' not in payloads[1]
+    assert payloads[2]['design'] and payloads[2]['inspection']
+    assert list(plan.design_brief.design_state.coverage) == ['width']
 
 
 @pytest.mark.asyncio
@@ -79,6 +92,112 @@ async def test_durable_intake_preserves_context_without_legacy_reinterpretation(
     assert len(messages) == 3
     assert 'design' not in messages[0] and 'inspection' not in messages[1]
     assert messages[2]['inspection'] and messages[2]['design']
+
+
+@pytest.mark.asyncio
+async def test_protected_region_touching_only_the_boundary_is_corrected_before_freeze():
+    text = '保留底部的材料'
+    def inspection(top):
+        name, data = proposals(text=text)[0]
+        data['obligations'][0]['measurements'] = [dict(
+            kind='unchanged_material',
+            scope=dict(region_min_mm=[-5, -5, -2], region_max_mm=[5, 5, top]),
+            comparison=dict(op='eq', value=0, unit='mm3'))]
+        return name, data
+
+    bounds = dict(x_min=-10, y_min=-10, z_min=0, x_max=10, y_max=10, z_max=8)
+    p = provider(inspection(0), inspection(2), *proposals(text=text)[1:])
+    plan, _ = await plan_requirements(p, request(text, operation='modify'), [],
+                                     base_state={'verified_acceptance': {'bounds_mm': bounds}})
+    assert len(p._client.requests) == 4
+    assert 'positive volume' in p._client.requests[1]['messages'][-1]['content']
+    assert plan.acceptance.checks[0].scope.region_max_mm[2] == 2
+
+
+def test_fit_obligation_cannot_freeze_a_local_sample_or_an_unrelated_empty_box():
+    gap = dict(kind='planar_gap', scope=dict(axis=[0,0,1], gap_datum_mm=[0,0,1]),
+               comparison=dict(op='eq', value=32, unit='mm'))
+    item = dict(id='fit', source_id='t1', quote='安装适配', condition='净空', evidence='geometry')
+    with pytest.raises(ValueError, match='gap_purpose'):
+        Obligation(**item, measurements=[gap])
+    Obligation(**item, gap_purpose='local_distance', measurements=[gap])
+    def envelope(z):
+        return dict(kind='interference_volume', scope=dict(region_min_mm=[-5,-5,z], region_max_mm=[5,5,32]),
+                    comparison=dict(op='eq', value=0, unit='mm3'))
+    for measures in ([gap], [gap, envelope(2)], [gap, envelope(1)]):
+        with pytest.raises(ValueError, match='interference_volume'):
+            Obligation(**item, gap_purpose='mating_fit', measurements=measures)
+    Obligation(**item, gap_purpose='mating_fit', measurements=[gap, envelope(0)])
+
+
+@pytest.mark.asyncio
+async def test_material_inverse_requires_verified_direct_parent_and_no_partial_mask():
+    parent, unrelated = str(uuid4()), str(uuid4())
+    text = '撤销上次更改'
+    inspect, design, review = proposals(text=text)
+    def restore(target):
+        item = inspect[1]['obligations'][0]
+        return 'submit_inspection', dict(obligations=[dict(item, measurements=[dict(
+            kind='unchanged_material', scope=dict(restore_revision_id=target),
+            comparison=dict(op='eq', value=0, unit='mm3'))])])
+    planner = provider(restore(unrelated), restore(parent), design, review)
+    plan, _ = await plan_requirements(planner, request(text, operation='modify', modeling_backend='freecad'),
+        [], base_state={'material_parent_revision_id': parent, 'objects': []})
+    assert 'direct parent' in planner._client.requests[1]['messages'][-1]['content']
+    contract = plan.acceptance
+    assert str(contract.checks[0].scope.restore_revision_id) == parent
+    raw = contract.model_dump(mode='json')
+    check = raw['checks'][0]
+    with pytest.raises(ValueError, match='entire direct parent'):
+        AcceptanceContractV2.model_validate({**raw, 'checks': [{**check, 'scope': {
+            'restore_revision_id': parent, 'region_min_mm': [0,0,0], 'region_max_mm': [1,1,1]}}]})
+    with pytest.raises(ValueError, match='single baseline'):
+        AcceptanceContractV2.model_validate({**raw, 'checks': [check, {**check, 'check_id': 'current',
+            'scope': {'region_min_mm': [0,0,0], 'region_max_mm': [1,1,1]}}]})
+
+
+@pytest.mark.asyncio
+async def test_review_independently_checks_gap_purpose_before_coverage_agreement():
+    text = '留出32毫米供配件装入'
+    inspection, design, review = proposals(32, text=text)
+    design[1]['dimensions']['contact_edge_y'] = 5
+    gap = dict(kind='planar_gap', scope=dict(axis=[0,0,1], gap_datum_mm=[0,0,1]),
+               comparison=dict(op='eq', value=32, unit='mm'))
+    volume = dict(kind='interference_volume', scope=dict(region_min_mm=[-5,-5,0], region_max_mm=[5,5,32]),
+                  comparison=dict(op='eq', value=0, unit='mm3'))
+    item = inspection[1]['obligations'][0]
+    item.update(gap_purpose='local_distance', measurements=[gap])
+    review[1]['gap_purposes'] = {'measure': 'mating_fit'}
+    corrected = ('submit_inspection', {'obligations': [dict(item, gap_purpose='mating_fit',
+                                                            measurements=[gap, volume])]})
+    p = provider(inspection, design, review, ('review_design', dict(decision='reconsider_inspection',
+                 explanation='需验证整个配合体积')), corrected, review)
+    plan, _ = await plan_requirements(p, request(text), [])
+    first = json.loads(p._client.requests[2]['messages'][1]['content'])
+    assert 'gap_purpose' not in first['inspection']['obligations'][0]
+    assert 'gap_purposes' in p._client.requests[3]['messages'][-1]['content']
+    initial = json.loads(p._client.requests[0]['messages'][1]['content'])
+    revision = json.loads(p._client.requests[4]['messages'][1]['content'])
+    assert 'proposed_dimensions_for_location' not in initial and 'previous_inspection' not in initial
+    assert 'design' not in revision
+    assert revision['proposed_dimensions_for_location']['contact_edge_y'] == 5
+    assert revision['previous_inspection']['obligations'][0]['gap_purpose'] == 'local_distance'
+    assert [c.kind for c in plan.design_brief.acceptance.checks] == ['planar_gap', 'interference_volume']
+
+
+@pytest.mark.asyncio
+async def test_independent_review_receives_executable_scope_semantics_for_active_checks_only():
+    text = '外侧所有边倒角1mm，保留孔口'
+    inspect, design, review = proposals(text=text)
+    inspect[1]['obligations'][0]['measurements'] = [dict(
+        kind='unchanged_material', scope=dict(outer_chamfer_mm=1),
+        comparison=dict(op='eq', value=0, unit='mm3'))]
+    p = provider(inspect, design, review)
+    await plan_requirements(p, request(text, operation='modify', modeling_backend='freecad'), [],
+                            base_state={'objects': [], 'revision_id':str(uuid4())})
+    message = json.loads(p._client.requests[-1]['messages'][-1]['content'])
+    assert set(message['measurement_scope_definitions']) == {'outer_chamfer_mm'}
+    assert 'symmetric difference' in message['measurement_scope_definitions']['outer_chamfer_mm']
 
 
 @pytest.mark.asyncio
@@ -133,6 +252,20 @@ async def test_correct_attribution_after_geometry_revision_preserves_design_and_
     assert dialogs[6]['inspection'] == dialogs[4]['inspection'] == dialogs[2]['inspection']
     assert dialogs[6]['design']['active'][0] == fit
     assert dialogs[6]['design']['dimensions'] == revised['dimensions']
+
+
+@pytest.mark.asyncio
+async def test_correction_discards_only_known_draft_ids_without_creating_history():
+    inspect, design, agree = proposals()
+    width = design[1]['active'][0]
+    design[1]['active'].append(dict(width, id='editable', condition='设计者自选参数'))
+    objection = ('review_design', dict(decision='reconsider_attribution', explanation='自选驱动移入假设'))
+    fix = ('correct_attribution', dict(active=[width], retired_ids=['editable'], moved_assumptions=['自选驱动']))
+    p = provider(inspect, design, objection, fix, agree)
+    plan, _ = await plan_requirements(p, request(), [])
+    state = plan.design_brief.design_state
+    assert [r.id for r in state.active] == ['width'] and not state.retired
+    assert not json.loads(p._client.requests[-1]['messages'][-1]['content'])['design'].get('retired_ids')
 
 
 @pytest.mark.parametrize('invalid', ['geometry', 'target_params', 'inspection', 'source', 'retired_ids', 'coverage'])
@@ -194,6 +327,32 @@ async def test_unresolved_attribution_stops_without_further_replanning(decision)
         await plan_requirements(p, request(), [])
     assert caught.value.code == 'design_review_conflict'
     assert caught.value.details == {'decision': decision} and len(p._client.requests) == 5
+
+
+@pytest.mark.asyncio
+async def test_manual_edit_history_uses_only_checks_bound_to_the_revision():
+    from unittest.mock import AsyncMock, Mock
+    from app.services.revision_validation import revision_design_history
+
+    revision = uuid4()
+    edit = dict(expected_state_sha256='a' * 64, parameter_updates=[dict(parameter_id='Box.Length', value=32)])
+    change = dict(kind='parameter_updates', status='passed', quantity='Box.Length', before=25, after=32)
+    hashes = dict(base='a' * 64, candidate='b' * 64)
+    manifest = dict(artifacts=[dict(artifact_kind='state', sha256=hashes['candidate'])])
+    result = Mock()
+    result.mappings.return_value.one_or_none.return_value = dict(
+        manifest=manifest, request_payload=dict(structured_modification=edit))
+    conn = SimpleNamespace(execute=AsyncMock(return_value=result))
+    args = conn, uuid4(), uuid4(), revision
+    assert (await revision_design_history(*args))[1] == [('edit', edit)]
+    manifest['validation'] = dict(modification_state_sha256=hashes, modification_checks=[change])
+    assert (await revision_design_history(*args))[1] == [
+        ('edit', dict(edit, revision_id=str(revision), verified_parameter_changes=[change]))]
+    for key in ('base', 'candidate'):
+        saved, hashes[key] = hashes[key], 'c' * 64
+        with pytest.raises(ValueError, match='parameter history'):
+            await revision_design_history(*args)
+        hashes[key] = saved
 
 
 @pytest.mark.asyncio
@@ -424,6 +583,31 @@ async def test_visual_review_only_retries_incomplete_positive_format(tmp_path, i
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('complete', [True, False])
+async def test_unparseable_review_uses_one_format_retry(tmp_path, complete):
+    from app.validation.durable_visual import DurableVisualValidator, ReviewEvidenceError
+
+    retry = dict(is_match=True, confidence=1, coverage={'width': 'passed'} if complete else {})
+    outputs = iter(['{invalid', json.dumps(retry)])
+    async def create(**kwargs):
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=next(outputs)))])
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    image = tmp_path / 'part.png'
+    image.write_bytes(b'render')
+    validator = DurableVisualValidator(client=client, provenance_reader=lambda: {'model': 'controlled'})
+    state = dict(active=[dict(id='width')], obligations={'measure': dict(evidence='geometry')})
+    args = dict(objective='检查', render_paths=(image,) * 4,
+                design_brief=dict(design_state=state, verified_geometry={'evidence': [1]}))
+    if complete:
+        judgment, _ = await validator.judge(**args)
+        assert judgment.coverage == {'width': 'passed'}
+    else:
+        with pytest.raises(ReviewEvidenceError, match='incomplete_coverage'):
+            await validator.judge(**args)
+
+
+@pytest.mark.asyncio
 async def test_numeric_requirement_cannot_pass_from_pixels_alone():
     turns = proposals()
     item = turns[0][1]['obligations'][0]
@@ -431,6 +615,18 @@ async def test_numeric_requirement_cannot_pass_from_pixels_alone():
     item.update(evidence='visible')
     with pytest.raises(ValueError, match='Numeric dimensions'):
         await plan_requirements(provider(*turns, turns[-1]), request(), [])
+
+
+@pytest.mark.asyncio
+async def test_measured_interface_can_disclose_unrequested_physical_tests_without_certifying_them():
+    turns = proposals()
+    turns[0][1]['obligations'][0].update(limitation_category='physical_performance',
+                                         verification_notice='仅核对尺寸，承载能力未经验证')
+    plan, _ = await plan_requirements(provider(*turns), request(), [])
+    contract = plan.design_brief.acceptance
+    assert contract.checks[0].required and not contract.verification_limits
+    notice, = contract.verification_notices
+    assert notice.status == 'unverified' and notice.message == '仅核对尺寸，承载能力未经验证'
 
 
 @pytest.mark.asyncio
@@ -448,6 +644,23 @@ async def test_unverified_claim_has_source_and_cannot_be_certified():
     assert contract.verification_limits == ('承载能力',) and contract.manual_review_only
     ref = contract.verification_notices[0].source_refs[0]
     assert req.objective[slice(*ref.source_span)] == ref.source_quote == '承载能力'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('formats', [('step', 'stl'), ('stl', 'step')])
+async def test_explicit_formats_survive_incomplete_proposal_and_context_roundtrip(formats):
+    from app.services.operation_resolution import resolve_rest_generate_submission
+    req = request(output_formats=formats)
+    ctx = resolve_rest_generate_submission(base_revision_id=req.expected_base_revision_id,
+                                           output_formats=list(formats)).operation_context
+    assert 'output_formats_explicit' not in ctx.model_dump()
+    req = req.model_copy(update={'operation_context': ctx.model_copy(update={'output_formats_explicit': True})})
+    req = McadAgentWorkflowV2Request.model_validate(req.temporal_payload())
+    inspection, design, review = proposals()
+    planner = provider(inspection, ('submit_design', dict(design[1], output_formats=['step'])), design, review)
+    plan, actual = await plan_requirements(planner, req, [])
+    assert actual == plan.design_brief.design_state.output_formats == formats
+    assert len(planner._client.requests) == 4
 
 
 @pytest.mark.asyncio
@@ -498,10 +711,13 @@ async def test_feature_evidence_keeps_declared_ownership_without_classifying_nam
     from app.validation.verification.evaluator import build_verification_targets
 
     for invalid in (dict(feature='blend', width=1), dict(feature='bore', equally_spaced=True),
+                    dict(feature='bore', count=1, diameter=6, through=True, entrance='+z'),
                     dict(feature='outer_cylinder', depth=3), dict(feature='pocket', width=2),
                     dict(feature='projection', count=3, through=True)):
         with pytest.raises(ValueError):
             Measurement(kind='feature_pattern', comparison=dict(op='eq', value=1, unit='count'), pattern=invalid)
+    Measurement(kind='feature_pattern', comparison=dict(op='eq', value=1, unit='count'),
+                pattern=dict(feature='bore', count=1, diameter=6, through=False, entrance='-z'))
     Measurement(kind='feature_pattern', comparison=dict(op='eq', value=1, unit='count'),
                 pattern=dict(feature='bore', count=1, centered=True, through=True, diameter=5))
 
@@ -519,3 +735,45 @@ async def test_feature_evidence_keeps_declared_ownership_without_classifying_nam
     assert projection.features[0].target_refs == ('measure',)
     assert not build_verification_targets(plan)
     assert plan.design_brief.acceptance.checks[0].comparison.value == 50
+
+
+@pytest.mark.asyncio
+async def test_revise_design_then_relocate_component_pair_without_weakening_target():
+    text = '两个零件留出2毫米间距，不能穿插'
+    inspection, design, agree = proposals(2, text=text)
+    gap = dict(kind='planar_gap', scope=dict(axis=[0,0,1], gap_datum_mm=[0,0,1]),
+               comparison=dict(op='eq', value=2, unit='mm'))
+    volume = dict(kind='interference_volume', comparison=dict(op='eq', value=0, unit='mm3'),
+                  scope=dict(region_min_mm=[-5,-5,0], region_max_mm=[5,5,2]))
+    item = inspection[1]['obligations'][0]
+    item.update(gap_purpose='local_distance', measurements=[gap])
+    with pytest.raises(ValueError, match='component_pair'):
+        Obligation.model_validate(dict(item, gap_purpose='component_fit', measurements=[gap, volume]))
+    regions = [dict(min_mm=[0,0,z], max_mm=[1,1,z+1]) for z in (-2,3)]
+    volume['scope'] = dict(component_pair=regions)
+    corrected = ('submit_inspection', {'obligations': [dict(item, gap_purpose='component_fit',
+                                                            measurements=[gap, volume])]})
+    agree[1]['gap_purposes'] = {'measure':'component_fit'}
+    p = provider(inspection, design, ('review_design', dict(decision='reconsider_design', explanation='基准错误')),
+                 design, ('review_design', dict(decision='reconsider_inspection', explanation='缺少整件求交')),
+                 corrected, agree)
+    plan, _ = await plan_requirements(p, request(text), [])
+    first, second = plan.design_brief.acceptance.checks
+    assert first.comparison.value == 2 and second.comparison.value == 0
+    assert second.scope.model_dump(mode='json', exclude_none=True)['component_pair'] == regions
+    for scope in (dict(component_pair=[regions[0]]*2), dict(component_pair=regions, region_min_mm=[0,0,0],
+                                                          region_max_mm=[1,1,1])):
+        with pytest.raises(ValueError):
+            AcceptanceCheckV2.model_validate({**second.model_dump(), 'scope':scope})
+
+
+@pytest.mark.asyncio
+async def test_regional_box_does_not_turn_whole_volume_into_a_local_probe():
+    inspection, design, agree = proposals()
+    bad = dict(kind='volume', comparison=dict(op='eq', value=2, unit='mm3'),
+               scope=dict(region_min_mm=[0,0,0], region_max_mm=[1,1,2]))
+    wrong = ('submit_inspection', {'obligations':[dict(inspection[1]['obligations'][0], measurements=[bad])]})
+    p = provider(wrong, inspection, design, agree)
+    plan, _ = await plan_requirements(p, request(), [])
+    assert 'volume cannot clip material' in p._client.requests[1]['messages'][-1]['content']
+    assert [c.kind for c in plan.design_brief.acceptance.checks] == ['overall_dimension']

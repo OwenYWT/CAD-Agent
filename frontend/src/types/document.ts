@@ -13,15 +13,13 @@ export interface SemanticFeature {
   annotation_version?: number; annotation_source?: "user";
   revision_created?: string | null; last_modified?: string | null;
   structure?: { category: string; container_ids: string[]; member_ids: string[]; body_tip_id: string | null } | null;
-  native_topology_bindings?: Array<{ schema_version: "topology-selector.v2"; backend: "freecad";
-    revision_id: string; object_name: string; subelement_kind: "face" | "edge"; reference_id: string }>;
-  topology_bindings?: Array<{ schema_version: "topology-selector.v1"; backend: "freecad";
-    revision_id: string; object_name: string; subelement_kind: "face" | "edge";
-    geometry: "planar" | "circular"; axis: "x" | "y" | "z"; extreme: "min" | "max";
-    radius_mm?: number; center?: { x: number; y: number; z: number }; tolerance_mm: number }>;
+  native_topology_bindings?: Array<import("./selection").NativeTopologyBinding>;
+  topology_bindings?: Array<import("./selection").TopologyBinding>;
   shape: { solids?: number; bounds_mm?: {min:number[]; max:number[]}; volume?: number; faces?: number; edges?: number } | null;
   sketch: { fully_constrained?: boolean; solver_status?: number; constraint_status?: string; degrees_of_freedom?: number | null } | null;
   sketch_constraints_sha256?:string;
+  sketch_dimensions?: Array<{index: number; name?: string; logical_id?: string; type: import("./sketch").SketchDimensionType; value: number}>;
+  expressions?: Array<{property: string; expression: string}>;
   instance?: { source: string; translation_mm: number[]; rotation_axis: number[]; rotation_deg: number } | null;
 }
 
@@ -56,10 +54,7 @@ export interface DocumentViewIdentity {
   documentId: string; mode: DocumentViewMode; viewedRevisionId: string;
   headRevisionId: string; headStateVersion: number; viewedRevisionNumber?: number; changeSetId?: string | null;
 }
-export interface SelectionContext {
-  revision_id: string; state_version: number; feature_ids: string[];
-  topology_selector?: NonNullable<SemanticFeature["topology_bindings"]>[number];
-}
+export type { SelectionContext } from "./selection";
 export interface DocumentRevisionView extends Pick<CloudDocument, "document_id" | "project_id" | "head_revision_id" |
   "revision_id" | "features" | "roots" | "mesh" | "fcstd" | "state" | "import_source" | "work_order" | "modeling_backend" | "parameter_state_sha256" | "can_export" | "hierarchy_status"> {
   head_state_version: number; revision_number: number; change_set_id: string | null;

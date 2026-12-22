@@ -8,7 +8,7 @@ from typing import Literal
 
 ASSEMBLY_DIMENSIONS = frozenset({
     'envelope_length','envelope_width','envelope_height','side_wall_thickness',
-    'floor_thickness','lid_thickness','tab_length','tab_width','tab_thickness',
+    'floor_thickness','lid_thickness','lid_insert_depth','lid_insert_clearance','tab_length','tab_width','tab_thickness',
     'mounting_hole_diameter','connector_diameter','groove_width','groove_depth',
 })
 ASSEMBLY_COUNTS = frozenset({'tab_count','mounting_hole_count'})
@@ -23,7 +23,7 @@ ASSEMBLY_PREDICATES = frozenset({
 # plausible label that only fails after the tool call has already been made.
 AssemblyMeasurement = Literal[
     'envelope_length', 'envelope_width', 'envelope_height', 'side_wall_thickness',
-    'floor_thickness', 'lid_thickness', 'tab_length', 'tab_width', 'tab_thickness',
+    'floor_thickness', 'lid_thickness', 'lid_insert_depth', 'lid_insert_clearance', 'tab_length', 'tab_width', 'tab_thickness',
     'mounting_hole_diameter', 'connector_diameter', 'groove_width', 'groove_depth',
     'tab_count', 'mounting_hole_count',
     'body_lid_fit', 'tabs_at_corners', 'mounting_holes_on_tabs',
@@ -61,10 +61,8 @@ def assembly_values(cert,tolerance):
     centered=on_tabs and all(all(close(h['origin_mm'][a],
         (tabs[h['tab_index']]['bounds_mm'][a]+tabs[h['tab_index']]['bounds_mm'][a+3])/2) for a in [0,1]) for h in holes)
     short_axis=0 if b[3]-b[0]>b[4]-b[1] else 1
-    side_centered=(not close(b[3]-b[0],b[4]-b[1]) and close(connector['axis'][short_axis],1.)
+    side_centered=(connector is not None and not close(b[3]-b[0],b[4]-b[1]) and close(connector['axis'][short_axis],1.)
         and all(close(connector['origin_mm'][a],(envelope[a]+envelope[a+3])/2) for a in [1-short_axis,2]))
-    go,gi=groove['outer_bounds_mm'],groove['inner_bounds_mm']
-    ring_inside=all(b[a]<go[a]<gi[a]<c[a] and c[a+3]<gi[a+3]<go[a+3]<b[a+3] for a in [0,1])
     values={
         'envelope_length':[max(lengths[:2])],'envelope_width':[min(lengths[:2])],'envelope_height':[lengths[2]],
         'side_wall_thickness':[c[0]-b[0],c[1]-b[1],b[3]-c[3],b[4]-c[4]],
@@ -73,19 +71,29 @@ def assembly_values(cert,tolerance):
         'tab_width':[t['bounds_mm'][4-t['attachment_axis']]-t['bounds_mm'][1-t['attachment_axis']] for t in tabs],
         'tab_thickness':[t['bounds_mm'][5]-t['bounds_mm'][2] for t in tabs],
         'tab_count':[len(tabs)],'mounting_hole_count':[len(holes)],
-        'mounting_hole_diameter':[h['diameter_mm'] for h in holes],'connector_diameter':[connector['diameter_mm']],
-        'groove_width':[gi[0]-go[0],gi[1]-go[1],go[3]-gi[3],go[4]-gi[4]],
-        'groove_depth':[b[5]-groove['floor_z_mm']],
+        'mounting_hole_diameter':[h['diameter_mm'] for h in holes],
         'body_lid_fit':[int(fit)],
         'tabs_at_corners':[int(len(tabs)==4 and set(corners)=={(-1,-1),(-1,1),(1,-1),(1,1)})],
         'mounting_holes_on_tabs':[int(on_tabs)],'mounting_holes_centered':[int(centered)],
         'mounting_holes_isolated':[int(on_tabs and all(h['cavity_clearance_mm']>tolerance for h in holes))],
-        'groove_at_interface':[int(fit and ring_inside and c[2]<groove['floor_z_mm']<b[5])],
-        'connector_through':[connector['through']],'connector_short_side_centered':[int(side_centered)],
+        'groove_at_interface':[0],
+        'connector_through':[connector['through'] if connector else 0],'connector_short_side_centered':[int(side_centered)],
         'envelope_excludes_tabs':[int(fit and bool(tabs) and all(
             (t['bounds_mm'][t['attachment_axis']+3]<=b[t['attachment_axis']]+tolerance if t['attachment_side']==-1
              else t['bounds_mm'][t['attachment_axis']]>=b[t['attachment_axis']+3]-tolerance) for t in tabs))],
     }
+    if connector:
+        values['connector_diameter']=[connector['diameter_mm']]
+    if groove:
+        go,gi=groove['outer_bounds_mm'],groove['inner_bounds_mm']
+        ring_inside=all(b[a]<go[a]<gi[a]<c[a] and c[a+3]<gi[a+3]<go[a+3]<b[a+3] for a in [0,1])
+        values['groove_width']=[gi[0]-go[0],gi[1]-go[1],go[3]-gi[3],go[4]-gi[4]]
+        values['groove_depth']=[b[5]-groove['floor_z_mm']]
+        values['groove_at_interface']=[int(fit and ring_inside and c[2]<groove['floor_z_mm']<b[5])]
+    insert=cert.get('lid_insert_bounds_mm')
+    if insert:
+        values['lid_insert_depth']=[insert[5]-insert[2]]
+        values['lid_insert_clearance']=[insert[0]-c[0],insert[1]-c[1],c[3]-insert[3],c[4]-insert[4]]
     return values
 
 
@@ -123,7 +131,8 @@ def verify_assembly_certificate(check,evidence):
         if (not numbers(bounds,6) or any(b<=a for a,b in zip(bounds[:3],bounds[3:]))
                 or tab.get('attachment_axis') not in [0,1] or tab.get('attachment_side') not in [-1,1]):
             raise ValueError('invalid tab inventory')
-    for h in [*holes,cert.get('connector',{})]:
+    connector=cert['connector']
+    for h in (holes if connector is None else [*holes,connector]):
         if (not numbers([h.get('diameter_mm')]) or h['diameter_mm']<=0 or not numbers(h.get('axis'),3)
                 or abs(math.hypot(*h['axis'])-1)>1e-9 or not numbers(h.get('origin_mm'),3)
                 or not numbers(h.get('interval_mm'),2) or h['interval_mm'][0]>=h['interval_mm'][1]
@@ -140,11 +149,15 @@ def verify_assembly_certificate(check,evidence):
     if any(type(h.get('tab_index')) is not int or not 0<=h['tab_index']<len(tabs)
            or not numbers([h.get('cavity_clearance_mm')]) or h['cavity_clearance_mm']<0 for h in holes):
         raise ValueError('mounting hole ownership or cavity separation is absent')
-    if (not numbers(groove.get('outer_bounds_mm'),6) or not numbers(groove.get('inner_bounds_mm'),6)
+    insert=cert.get('lid_insert_bounds_mm')
+    if insert is not None and (not numbers(insert,6) or any(b<=a for a,b in zip(insert[:3],insert[3:]))
+            or abs(insert[5]-cert['lid_bounds_mm'][2])>tolerance):
+        raise ValueError('invalid lid insert bounds')
+    if groove is not None and (not numbers(groove.get('outer_bounds_mm'),6) or not numbers(groove.get('inner_bounds_mm'),6)
             or not numbers([groove.get('floor_z_mm')])):
         raise ValueError('complete sealing ring bounds are absent')
     values=assembly_values(cert,tolerance)
-    if cert.get('values')!=values or evidence['measured']!=values[check['scope']['assembly_measurement']]:
+    if cert.get('values')!=values or evidence['measured']!=values.get(check['scope']['assembly_measurement']):
         raise ValueError('assembly measurement disagrees with complete independent inventory')
     binding=details.get('measurement_binding')
     if binding is not None and binding.get('proof',{}).get('selection',{}).get('rectangular_assembly')!=cert:

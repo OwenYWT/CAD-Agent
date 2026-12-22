@@ -71,6 +71,7 @@ test('V6 distinguishes service setup, account quota and unknown errors without d
   }
   assert.equal(failurePresentation('ProviderQuotaError').quota, true);
   assert.equal(failurePresentation('ProviderConnectionError').configuration, false);
+  assert.equal(failurePresentation('ProviderStreamInterrupted').title, '模型响应中断，本次未自动重发');
   assert.equal(failurePresentation('RuntimeError', '额度不足').title, '本次任务失败');
 });
 

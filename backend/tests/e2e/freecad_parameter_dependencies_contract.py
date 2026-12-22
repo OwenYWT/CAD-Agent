@@ -10,7 +10,9 @@ import sys
 sys.path.insert(0, '/opt/cad-agent')
 import FreeCAD as App
 import Part
+import Sketcher
 import freecad_entry as runner
+from freecad_parameter_probe import run_probe
 
 root = Path('/sandbox/output')
 fixture = json.loads(Path('/sandbox/input/parameter-dependency.json').read_text())
@@ -30,6 +32,49 @@ def mutation(ops, name):
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def profile_plate(linked):
+    ops = []
+    def add(action, **args):
+        ops.append({'op_id':'p-'+str(len(ops)),'action':action,'args':args})
+    add('sketch.create', name='StockSketch', body='Body')
+    add('sketch.add_profile', sketch='StockSketch', geometry={
+        'kind':'rectangle', 'corner':{'x':-34,'y':-18}, 'width_mm':68, 'height_mm':36})
+    add('feature.pad', name='StockPad', profile='StockSketch', length_mm=6)
+    add('sketch.create', name='CutProfile', body='Body', offset_mm=6)
+    add('sketch.add_profile', sketch='CutProfile', geometry={
+        'kind':'circle', 'center':{'x':0,'y':0}, 'radius_mm':3}, **({'center_of':'StockSketch'} if linked else {}))
+    add('feature.hole', name='CenterHole', profile='CutProfile', diameter_mm=6, through_all=True)
+    saved = execute(mutation(ops, 'linked' if linked else 'fixed'))['files']['fcstd']
+    for start, value in [(68,80),(68,100),(36,44)]:
+        doc = App.openDocument(saved)
+        sketch = doc.StockSketch
+        index = next(i for i,c in enumerate(sketch.Constraints) if c.Type=='Distance' and abs(c.Value-start)<1e-7)
+        sketch.setDatum(index, App.Units.Quantity(f'{value} mm'))
+        doc.recompute()
+        shape = doc.Body.Shape
+        assert shape.isValid() and len(shape.Solids)==1
+        centers = [e.Curve.Center for e in shape.Edges if isinstance(e.Curve,Part.Circle)]
+        drift = max(math.hypot(p.x-shape.BoundBox.Center.x,p.y-shape.BoundBox.Center.y) for p in centers)
+        assert abs(drift-(0 if linked else (value-start)/2)) < 1e-6, drift
+        evidence.append({'case':'profile-center', 'linked':linked,'before':start,'after':value,'drift_mm':drift})
+        App.closeDocument(doc.Name)
+
+
+profile_plate(False)
+profile_plate(True)
+blocked = mutation([{'op_id':'program','action':'api.execute','args':{'source':'pass'}}], 'blocked')
+blocked['operations'][-1]['args']['objects']=['Stock']
+os.environ['FREECAD_ALLOW_PROGRAMS']='0'
+try:
+    execute(blocked)
+except runner.FreeCADRunnerError as exc:
+    assert exc.code == 'freecad_program_disabled', exc
+else:
+    raise AssertionError('unapproved program ran in FreeCAD')
+finally:
+    del os.environ['FREECAD_ALLOW_PROGRAMS']
 
 
 plate = execute(fixture['plate'])
@@ -81,6 +126,71 @@ for order in ((4,5),(5,4)):
     assert digest('/sandbox/input/tube.FCStd') == before
     evidence.append({'case': 'V02', 'order': list(order), 'passed': passed, 'error': error,
         'before_sha256': before, 'input_unchanged': True})
+
+# The two arcs are not tangent-constrained. Reversing just the dimensions
+# otherwise returns to a different, still valid solution of the same sketch.
+doc = App.newDocument('Channel')
+body = doc.addObject('PartDesign::Body', 'ChannelBody')
+section = body.newObject('Sketcher::SketchObject', 'Section')
+vertices = [(15,17.5), (-36,17.5), (-36,-30), (15,-30), (15,-20), (-27,-20),
+            (-30,-17), (-30,9.5), (-27,12.5), (15,12.5)]
+for i, start in enumerate(vertices):
+    if i in (5, 7):
+        center, angle = ((-27,-17), math.pi) if i == 5 else ((-27,9.5), math.pi/2)
+        curve = Part.ArcOfCircle(Part.Circle(App.Vector(*center), App.Vector(0,0,1), 3), angle, angle+math.pi/2)
+    else:
+        curve = Part.LineSegment(App.Vector(*start), App.Vector(*vertices[(i+1)%10]))
+    section.addGeometry(curve, False)
+C = Sketcher.Constraint
+section.addConstraint([C('Coincident', i, 1 if i in (5,7) else 2, (i+1)%10,
+                         2 if i in (4,6) else 1) for i in range(10)]
+                      + [C('Horizontal', i) for i in (0,2,4,8)] + [C('Vertical', i) for i in (1,3,6,9)]
+                      + [C('Radius', i, 3.) for i in (5,7)])
+for i, axis in [(0,0),(0,1),(1,0),(2,1),(3,0),(4,1),(6,0),(8,1)]:
+    section.addConstraint(C(('DistanceX','DistanceY')[axis], i, 1, float(vertices[i][axis])))
+pad = body.newObject('PartDesign::Pad', 'ChannelPad')
+pad.Profile, pad.Length = section, 40
+doc.recompute()
+original = pad.Shape.copy()
+assert original.isValid() and not section.FullyConstrained
+doc.saveAs('/sandbox/input/channel.FCStd')
+App.closeDocument(doc.Name)
+
+
+def channel_edit(tag, delta):
+    return [{'op_id': tag+str(index), 'action': 'sketch.set_constraint', 'args': {
+        'sketch': 'Section', 'constraint_index': index, 'expected_type': 'DistanceY', 'value_mm': value+delta}}
+        for index, value in [(27,12.5),(21,17.5)]]
+
+
+forward = channel_edit('move', 7)
+original_hash = digest('/sandbox/input/channel.FCStd')
+try:
+    execute(mutation(forward[:1], 'crossed'), 'channel.FCStd')
+except runner.FreeCADRunnerError as exc:
+    assert exc.code == 'profile_geometry_invalid'
+else:
+    raise AssertionError('a genuinely crossed profile passed validation')
+edited = execute(mutation(forward, 'opened'), 'channel.FCStd')
+assert digest('/sandbox/input/channel.FCStd') == original_hash
+assert [row['op_id'] for row in edited['operations'][:2]] == ['move27', 'move21']
+assert Part.read(edited['files']['step']).Volume > original.Volume
+base = Path('/sandbox/input/base.FCStd')
+shutil.copyfile(edited['files']['fcstd'], base)
+before = digest(base)
+inverse = channel_edit('restore', 0)
+run_probe({'inputs': {'base': base.name}, 'params': {
+    'schema_version': 'freecad-parameter-probe.v1', 'source_hash': '1'*64, 'fcstd_sha256': before,
+    'objects': ['ChannelPad'], 'cases': [[{'action': op['action'], 'args': op['args']} for op in inverse]]}},
+    base.parent, root, dispatch=runner.DISPATCH, validate=runner._validate_document)
+trial = json.loads((root/'probe.json').read_text())['cases'][0]
+assert abs(trial['measurements'][0]['volume_mm3'] - original.Volume) < 1e-6
+restored = execute(mutation(inverse, 'restored'), base.name)
+shape = Part.read(restored['files']['step'])
+difference = shape.cut(original).Volume + original.cut(shape).Volume
+assert shape.isValid() and abs(difference) < 1e-6 and digest(base) == before
+evidence.append({'case': 'underconstrained-inverse', 'passed': True, 'inverse_difference_mm3': difference,
+                 'invalid_profile_rejected': True, 'probe_and_execution_agree': True})
 
 # Raw operation order remains explicit. Reject an unsafe shaft-first edit
 # before FreeCAD silently replaces custom entrance dimensions. The structured

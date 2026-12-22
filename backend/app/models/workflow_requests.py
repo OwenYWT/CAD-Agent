@@ -69,6 +69,7 @@ class OperationContextV1(BaseModel):
     rebase_evidence_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     selection_context: SelectionContextV1 | None = None
     requirement_basis: RequirementBasisV1 | None = None
+    output_formats_explicit: bool = False
     source_candidate_revision_id: UUID | None = None
     native_import: NativeImportV1 | None = None
     work_order: WorkOrderRequirements | None = None
@@ -76,6 +77,8 @@ class OperationContextV1(BaseModel):
     @model_serializer(mode="wrap")
     def preserve_historical_wire_identity(self, handler):
         payload = handler(self)
+        if not self.output_formats_explicit:
+            payload.pop("output_formats_explicit", None)
         # New optional context must not change hashes of existing durable inputs.
         for key in ('feature_lease_token','client_request_hash','rebased_from_revision_id',
                     'rebased_from_state_version','rebase_evidence_hash','selection_context','requirement_basis','source_candidate_revision_id','native_import','work_order'):

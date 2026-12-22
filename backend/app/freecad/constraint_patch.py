@@ -8,7 +8,7 @@ from app.contracts.acceptance_v2 import decode_acceptance
 from app.contracts.constraint_patch import ConstraintPatch
 from app.freecad.contracts import FreeCADOperation, FreeCADOperationPlan, FreeCADPlanningError
 from app.freecad.constraint_relationships import (
-    TOLERANCE, derive_row, native_args, relation_rows, satisfies, serialize_row, deserialize_row,
+    TOLERANCE, arc_projections, derive_row, measured, native_args, relation_rows, satisfies, serialize_row, deserialize_row,
 )
 from app.freecad.failure_snapshot import digest, validate_snapshot
 
@@ -22,6 +22,57 @@ class PatchRejected(FreeCADPlanningError):
 
 def _logical_id(operation):
     return operation.args.get('logical_id') or operation.op_id
+
+
+def validate_new_sketch_drivers(plan: FreeCADOperationPlan) -> None:
+    """Report contradictory driving coordinates before a new construction is persisted."""
+    issues = []
+    for op in plan.operations:
+        if op.action != 'sketch.create':
+            continue
+        name = op.args['name']
+        steps = [step for step in plan.operations if step.args.get('sketch') == name]
+        if any(step.action not in {'sketch.add_geometry', 'sketch.add_constraint'} for step in steps):
+            continue
+        curves = [step.args['geometry'] for step in steps if step.action == 'sketch.add_geometry']
+        if any(g['kind'] == 'rectangle' for g in curves):
+            continue  # A rectangle expands to several native indices.
+        constraints = [step for step in steps if step.action == 'sketch.add_constraint'
+                       and step.args.get('driving', True) and not step.args.get('center_of')]
+        groups = {}
+        for step in constraints:
+            a = step.args
+            if a['kind'] == 'coincident' and 'geometry_index' in a['second']:
+                points = [(ref['geometry_index'], ref['point_position']) for ref in (a['first'], a['second'])]
+                group = set(points).union(*(groups.get(p, ()) for p in points))
+                for p in group:
+                    groups[p] = group
+        coordinates = {}
+        for step in constraints:
+            a = step.args
+            if a['kind'] not in {'distance_x', 'distance_y'}:
+                continue
+            point = (a['first']['geometry_index'], a['first']['point_position'])
+            key = min(groups.get(point, (point,))), a['kind']
+            value, source = coordinates.setdefault(key, (a['value_mm'], step.op_id))
+            if abs(value - a['value_mm']) > TOLERANCE:
+                issues.append(f"{name}: {source} and {step.op_id} drive the same {a['kind']} to different values")
+        for step in constraints:
+            a = step.args
+            i = a['first']['geometry_index']
+            if a['kind'] not in {'radius', 'diameter'} or i >= len(curves) or curves[i]['kind'] != 'arc':
+                continue
+            ends = [min(groups.get((i, pos), ((i, pos),))) for pos in (1, 2)]
+            if not all((p, k) in coordinates for p in ends for k in ('distance_x', 'distance_y')):
+                continue
+            chord = math.dist(*[[coordinates[p, k][0] for k in ('distance_x', 'distance_y')] for p in ends])
+            diameter = a['value_mm'] * (2 if a['kind'] == 'radius' else 1)
+            if chord >= diameter:
+                issues.append(f"{name}: {step.op_id} drives diameter {diameter:g} with both endpoints fixed "
+                              f"at chord {chord:g}. A longer chord is impossible and equality is singular "
+                              "in Sketcher. Choose independent drivers.")
+    if issues:
+        raise ValueError(' | '.join(issues))
 
 
 def construction_geometry(plan, sketch, base_state):
@@ -179,6 +230,24 @@ def requirement_bindings(plan, sketch, geometry, acceptance):
     return result
 
 
+def _corrects_line_endpoint(args, updated, geometry, context, identity, observed, solver):
+    """Only retarget a diagnosed coordinate, never its axis, value, or driver status."""
+    if (not updated or args['kind'] not in {'distance_x', 'distance_y'}
+            or not args['driving'] or args.get('second') is not None or identity not in observed):
+        return False
+    first = args['first']
+    if first['point_position'] not in (1, 2):
+        return False
+    other = {**first, 'point_position': 3 - first['point_position']}
+    if updated != {**args, 'first': other} or _referenced(context, identity):
+        return False
+    line = next(g for g in geometry if g['index'] == first['geometry_index'])
+    return (line['type'] == 'Part::GeomLineSegment' and bool(line.get('source_operation_id'))
+            and line['source_operation_id'] not in context['snapshot']['checkpoint_operations']
+            and solver['constraint_numbering'] == 'one_based'
+            and observed[identity]['index'] + 1 in solver['conflicting_constraint_numbers'])
+
+
 def compile_patch(before: FreeCADOperationPlan, proposal, context, *, max_changes=32):
     patch = ConstraintPatch.model_validate(proposal)
     sketch = context['sketch']
@@ -208,8 +277,8 @@ def compile_patch(before: FreeCADOperationPlan, proposal, context, *, max_change
                     sketch=sketch, logical_id=identity)
             if old.op_id in context['snapshot'].get('checkpoint_operations', {}):
                 raise PatchRejected('committed checkpoint operation records are immutable', sketch=sketch, logical_id=identity)
-            measured = observed.get(identity)
-            if measured and (measured.get('operation_id') != old.op_id or measured.get('operation_hash') != digest(old.model_dump(mode='json'))):
+            record = observed.get(identity)
+            if record and (record.get('operation_id') != old.op_id or record.get('operation_hash') != digest(old.model_dump(mode='json'))):
                 raise PatchRejected('logical constraint mapping does not match the source operation', sketch=sketch, logical_id=identity)
             protected_by = requirement_protection(old.args, context['acceptance'])
             if protected_by:
@@ -257,15 +326,29 @@ def compile_patch(before: FreeCADOperationPlan, proposal, context, *, max_change
         if rows is not None and all(satisfies(row, geometry) for row in rows) and rule['args'].get('driving', True):
             for index, row in enumerate(rows):
                 equations.append(row); equation_refs.append({'logical_id': rule['logical_id'], 'row': index})
+    projections = None
+
+    def supports(target):
+        nonlocal projections
+        weights = derive_row(target, equations)
+        refs = equation_refs
+        if weights is None:
+            if projections is None:
+                projections = {key: row for key, row in arc_projections(geometry, equations)
+                               if satisfies(row, geometry)}
+            weights = derive_row(target, [*equations, *projections.values()])
+            refs = [*refs, *({'arc': list(key)} for key in projections)]
+        if weights is not None:
+            return [{**ref, 'coefficient': str(weight)} for ref, weight in zip(refs, weights) if weight]
+
     previous = (context.get('prior_contract') or {}).get('sketches', {}).get(sketch, {})
     derivations, corrected = [], []
     for retained in previous.get('derivations', []):
-        weights = derive_row(deserialize_row(retained['target']), equations)
-        if weights is None:
+        proof = supports(deserialize_row(retained['target']))
+        if proof is None:
             raise PatchRejected('patch loses a relationship established by an earlier repair', sketch=sketch,
                                 logical_id=retained['logical_id'])
-        derivations.append({**retained, 'supports': [{**ref, 'coefficient': str(weight)}
-            for ref, weight in zip(equation_refs, weights) if weight]})
+        derivations.append({**retained, 'supports': proof})
     for identity, old in originals.items():
         if old.op_id not in removed and old.op_id not in replacements:
             continue
@@ -274,22 +357,26 @@ def compile_patch(before: FreeCADOperationPlan, proposal, context, *, max_change
         if rows is None:
             raise PatchRejected('unsupported necessary relationship stays protected', sketch=sketch, logical_id=identity)
         if not all(satisfies(row, geometry) for row in rows):
-            # Only an incorrect endpoint/orientation relation in an uncommitted,
-            # source-bound construction can be corrected from that construction.
             replacement = replacements.get(old.op_id)
-            if args.get('value_mm') is not None or replacement is None or replacement.args['kind'] not in {'coincident', 'horizontal', 'vertical'}:
+            updated = _constraint_args(replacement) if replacement else None
+            if _corrects_line_endpoint(args, updated, geometry, context, identity, observed, native['solver']):
+                # The new endpoint fits the same coordinate. The retained equations
+                # must independently locate the original endpoint in the construction.
+                rows = [{**row, 'value': measured(row, geometry)} for row in rows]
+            elif args.get('value_mm') is not None or not updated or updated['kind'] not in {'coincident', 'horizontal', 'vertical'}:
                 raise PatchRejected('conflicting or unverified dimension requires clarification', sketch=sketch, logical_id=identity)
-            corrected.append({'logical_id': identity, 'before': args, 'after': _constraint_args(replacement),
+            else:
+                rows = []
+            corrected.append({'logical_id': identity, 'before': args, 'after': updated,
                               'basis': 'persisted_construction_geometry', 'source_operation_id': old.op_id})
-            continue
         for row in rows:
-            weights = derive_row(row, equations)
-            if weights is None:
+            proof = supports(row)
+            if proof is None:
                 raise PatchRejected('patch loses a required dimension or geometric relationship', sketch=sketch,
                     logical_id=identity, field='constraint', before=args,
                     after=_constraint_args(replacements[old.op_id]) if old.op_id in replacements else None)
             derivations.append({'logical_id': identity, 'target': serialize_row(row),
-                'supports': [{**ref, 'coefficient': str(weight)} for ref, weight in zip(equation_refs, weights) if weight]})
+                'supports': proof})
     # New constraints must add information (or provide a reference measurement),
     # rather than merely changing an ID to defeat the no-progress detector.
     # A deleted/replaced equation must not make its replacement look redundant.

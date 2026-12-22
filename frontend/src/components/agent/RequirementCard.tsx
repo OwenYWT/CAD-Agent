@@ -37,6 +37,13 @@ export default function RequirementCard({ objective, profile, onConfirm, onBack,
   useEffect(() => { heading.current?.focus(); }, []);
   const physical = basis.design_scope !== "geometry";
   const set=(patch:Partial<RequirementBasis>) => setBasis(value => ({...value,...patch}));
+  const limits = {
+    target: [4000, "建模目标"], dimensions: [1500, "关键尺寸"], source_reference: [500, "来源说明"],
+    preserve: [1000, "禁止变化项"], expected_linkage: [1000, "预期联动"], fit_notes: [1000, "开孔与装配依据"],
+  } as const;
+  const tooLong = (Object.keys(limits) as (keyof typeof limits)[]).filter(
+    field => Array.from(basis[field] ?? "").length > limits[field][0]
+  );
   const complete=basis.source_kind!=='none' && !!basis.dimensions.trim() && !!basis.source_reference.trim();
   return <section className="ww-requirement-card ww-intake" aria-label="执行前需求确认" data-task-phase="needs_input">
     <h2 className="type-section-heading" ref={heading} tabIndex={-1}>{complete ? "确认建模条件" : "补充建模条件"}</h2>
@@ -45,9 +52,12 @@ export default function RequirementCard({ objective, profile, onConfirm, onBack,
       <RequirementSummary objective={initialBasis.target} basis={initialBasis} />
       <p>上版依据保留在历史中。这里只填写本次补充或变更的条件。</p>
     </details> : null}
-    <label>关键尺寸<textarea aria-label="关键尺寸依据" value={basis.dimensions} maxLength={1500} rows={2} placeholder={physical ? "明确数值和单位；不要只填写手机型号" : "例如长 100、宽 60、厚 3 mm"} onChange={e=>set({dimensions:e.target.value,...(!physical ? {source_kind:e.target.value.trim() ? 'user_specification' : 'none',source_reference:e.target.value.trim() ? '用户指定的设计尺寸' : ''} : {})})} /></label>
+    <label>关键尺寸<textarea aria-label="关键尺寸依据" value={basis.dimensions} aria-invalid={tooLong.includes("dimensions")} rows={2} placeholder={physical ? "明确数值和单位；不要只填写手机型号" : "例如长 100、宽 60、厚 3 mm"} onChange={e=>set({dimensions:e.target.value,...(!physical ? {source_kind:e.target.value.trim() ? 'user_specification' : 'none',source_reference:e.target.value.trim() ? '用户指定的设计尺寸' : ''} : {})})} /></label>
+    {tooLong.map(field => <p role="alert" key={field}>
+      <span>{limits[field][1]}</span> · {Array.from(basis[field] ?? "").length} / {limits[field][0]} <span>内容已保留，请缩短后发送。</span>
+    </p>)}
     <details className="ww-intake-goal"><summary>核对或修改建模目标</summary>
-      <label>目标<textarea aria-label="建模目标" maxLength={4000} rows={2} value={basis.target} onChange={e=>set({target:e.target.value})} /></label>
+      <label>目标<textarea aria-label="建模目标" aria-invalid={tooLong.includes("target")} rows={2} value={basis.target} onChange={e=>set({target:e.target.value})} /></label>
       <p className="type-caption">本次修改请写明涉及的部件。未修改的要求沿用原版。</p>
     </details>
     <div className="ww-intake-settings">
@@ -58,17 +68,17 @@ export default function RequirementCard({ objective, profile, onConfirm, onBack,
       <label>尺寸依据<select aria-label="尺寸依据" value={basis.source_kind} onChange={e=>set({source_kind:e.target.value as RequirementBasis['source_kind']})}>
         <option value="none">尚无可靠尺寸依据</option><option value="user_measurement">用户实测</option><option value="reference">用户提供的图纸或参考资料</option>
       </select></label>
-      {basis.source_kind!=='none' ? <label>来源说明<input aria-label="尺寸来源说明" value={basis.source_reference} maxLength={500} placeholder="测量对象与方法，或图纸名称、页码、链接" onChange={e=>set({source_reference:e.target.value})} /></label> : null}
+      {basis.source_kind!=='none' ? <label>来源说明<input aria-label="尺寸来源说明" value={basis.source_reference} aria-invalid={tooLong.includes("source_reference")} placeholder="测量对象与方法，或图纸名称、页码、链接" onChange={e=>set({source_reference:e.target.value})} /></label> : null}
     </> : null}
     <details><summary>改型约束</summary>
-      <label>禁止变化项<textarea value={basis.preserve || ''} maxLength={1000} onChange={e=>set({preserve:e.target.value})} /></label>
-      <label>预期联动<textarea value={basis.expected_linkage || ''} maxLength={1000} onChange={e=>set({expected_linkage:e.target.value})} /></label>
+      <label>禁止变化项<textarea value={basis.preserve || ''} aria-invalid={tooLong.includes("preserve")} onChange={e=>set({preserve:e.target.value})} /></label>
+      <label>预期联动<textarea value={basis.expected_linkage || ''} aria-invalid={tooLong.includes("expected_linkage")} onChange={e=>set({expected_linkage:e.target.value})} /></label>
     </details>
-    {physical ? <details><summary>开孔、装配间隙等关键依据</summary><textarea aria-label="开孔与装配依据" value={basis.fit_notes} maxLength={1000} rows={2} placeholder="例如相机开孔位置与尺寸、装配间隙；没有资料时保留未验证" onChange={e=>set({fit_notes:e.target.value})} /></details> : null}
+    {physical ? <details><summary>开孔、装配间隙等关键依据</summary><textarea aria-label="开孔与装配依据" value={basis.fit_notes} aria-invalid={tooLong.includes("fit_notes")} rows={2} placeholder="例如相机开孔位置与尺寸、装配间隙；没有资料时保留未验证" onChange={e=>set({fit_notes:e.target.value})} /></details> : null}
     {physical ? <p className="type-caption text-amber-800">{requirementNotice(basis)}</p> : null}
     <details><summary>查看本次需求依据</summary><RequirementSummary objective={basis.target} basis={basis} profile={profile} /></details>
     <label className="ww-requirement-consent"><input aria-label="确认仅生成概念外形" type="checkbox" checked={basis.concept_acknowledged} onChange={e=>set({concept_acknowledged:e.target.checked})} />{basis.source_kind==='none' ? "同意先生成概念外形，缺失尺寸待确认" : "仅验收概念几何，实物适配及性能另行验证"}</label>
     <div className="mt-3 flex flex-wrap justify-end gap-2"><button className="workspace-button" onClick={onBack} type="button">返回修改</button>
-      <button className="workspace-button workspace-button--primary" disabled={disabled || !basis.target.trim() || !(complete || basis.source_kind==='none' && basis.concept_acknowledged)} onClick={()=>onConfirm(basis)} type="button">{basis.source_kind==='none' || basis.concept_acknowledged ? '按概念外形继续' : '确认并执行'}</button></div>
+      <button className="workspace-button workspace-button--primary" disabled={disabled || tooLong.length > 0 || !basis.target.trim() || !(complete || basis.source_kind==='none' && basis.concept_acknowledged)} onClick={()=>onConfirm(basis)} type="button">{basis.source_kind==='none' || basis.concept_acknowledged ? '按概念外形继续' : '确认并执行'}</button></div>
   </section>;
 }

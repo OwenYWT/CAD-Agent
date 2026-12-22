@@ -14,6 +14,7 @@ from app.execution.canonical import canonical_sha256
 from app.freecad.contracts import FreeCADOperationPlan
 from app.freecad.state_contract import compile_parameter_operation_plan
 from app.freecad.operation_generator import FreeCADOperationGenerator
+from app.freecad.parameter_probe import PROBE_KIND, RECEIPT_KIND, ParameterProbe, ProbeSource
 from app.repositories.agent_candidates import get_generated_source_for_step, record_generated_source
 from app.repositories.runs import append_workflow_event
 from app.workflows.logical_steps import _start_agent_logical_step, _fail_agent_logical_step
@@ -21,7 +22,7 @@ from app.workflows.inputs import _uuid, _agent_v2_request
 from app.workflows.handlers.legacy_modeling import plan
 from app.workflows.execution_support import _await_provider_operation
 from app.workflows.validation_support import _record_freecad_inspections, record_freecad_rejection
-from app.workflows.revision_inputs import _revision_restore_operation_plan
+from app.workflows.revision_inputs import _revision_restore_operation_plan, freecad_revision_artifact
 from app.workflows.errors import planning_error
 from app.workflows.checkpoint_inputs import checkpoint_context, checkpoint_manifest, checkpoint_artifact
 from app.workflows.constraint_evidence import load_failure_snapshot, load_repair_contract, load_profile_contract
@@ -68,6 +69,87 @@ def _provenance_reference(provenance):
         reference['tool_calls'] = calls
     return reference
 
+async def load_probe_source(conn, request, payload):
+    """Match the persisted proposal to the current execution step before any trial."""
+    def invalid(message):
+        return ApplicationError(message, type="freecad_probe_rejected", non_retryable=True)
+
+    tenant, workflow_id = request.tenant_id, request.workflow_run_id
+    key = payload["step"]["step_key"]
+    row = await get_generated_source_for_step(conn, tenant_id=tenant, workflow_id=workflow_id, step_key=key)
+    if (not row or row["id"] != _uuid(payload, "source_id") or row["generator_kind"] != PROBE_KIND
+            or row["candidate_build_id"] != _uuid(payload, "candidate_build_id")
+            or row["source_hash"] != payload["source_hash"]
+            or hashlib.sha256(row["source_code"].encode()).hexdigest() != row["source_hash"]):
+        raise invalid("Trial source does not belong to this step")
+    source = ProbeSource.model_validate_json(row["source_code"])
+    if (source.revision_id != request.expected_base_revision_id
+            or source.checkpoint_id != (_uuid(payload, "checkpoint_manifest_id") if payload.get("checkpoint_manifest_id") else None)):
+        raise invalid("Trial base has changed")
+    return source
+
+
+async def _resolve_probe_feedback(conn, request, payload):
+    """Read an immutable, completed trial for this run, source and modeling base."""
+    receipt = payload.get("probe_feedback")
+    if receipt is None:
+        return None
+    invalid = ApplicationError("Trial result does not match this modeling turn",
+                               type="freecad_probe_rejected", non_retryable=True)
+    if not isinstance(receipt, dict):
+        raise invalid
+    legacy = receipt.get("schema_version") == "freecad-probe-result.v1"
+    if not legacy and receipt.get("schema_version") != RECEIPT_KIND:
+        raise invalid
+    row = (await conn.execute(text("""
+        SELECT g.id AS source_id, s.step_key, a.id AS attempt_id, a.result_payload, a.result_payload_hash
+        FROM agent_generated_sources g
+        JOIN step_runs s ON s.id = g.step_run_id AND s.workflow_run_id = g.workflow_run_id
+        JOIN execution_attempts a ON a.step_run_id = s.id AND a.workflow_run_id = g.workflow_run_id
+        WHERE g.tenant_id = :tenant AND g.workflow_run_id = :workflow AND g.candidate_build_id = :candidate
+          AND g.source_hash = :digest AND a.status = 'succeeded' AND s.status = 'succeeded'
+        LIMIT 2
+    """), {"tenant": request.tenant_id, "workflow": request.workflow_run_id,
+           "candidate": _uuid(payload, "candidate_build_id"), "digest": receipt.get("source_hash")})).mappings().all()
+    if len(row) != 1:
+        raise invalid
+    record = row[0]
+    data = record["result_payload"] or {}
+    observation = data.get("observation")
+    if (not observation or canonical_sha256(data) != record["result_payload_hash"]
+            or data.get("attempt_id") != str(record["attempt_id"])
+            or data.get("status") != "observed" or observation.get("source_hash") != receipt["source_hash"]):
+        raise invalid
+    if legacy:
+        if receipt != observation:
+            raise invalid
+    elif (receipt.get("attempt_id") != str(record["attempt_id"]) or receipt.get("step_key") != record["step_key"]
+          or canonical_sha256(observation) != receipt.get("observation_sha256")):
+        raise invalid
+    source = await load_probe_source(conn, request, {
+        **payload, "source_id": record["source_id"], "source_hash": receipt["source_hash"],
+        "step": {"step_key": record["step_key"]},
+    })
+    if observation.get("base_fcstd_sha256") != source.fcstd_sha256:
+        raise invalid
+    return observation
+
+
+def _can_offer_probe(payload):
+    policy = payload.get("work_budget_policy") or {}
+    used = payload.get("work_accounting") or {}
+    # Trial, follow-up generation, final execution and mandatory geometry validation.
+    required = 4
+    gates = (payload.get("plan") or {}).get("validation_policy") or {}
+    for name, cost in (("visual", 2), ("dfm", 1)):
+        if (gates.get(name) or {}).get("mode", "disabled") != "disabled":
+            required += cost
+    return bool(payload.get("native_feedback_v1") and payload.get("checkpoint_enabled")
+                and not payload.get("probe_feedback")
+                and used.get("checkpoint_turns", 0) < policy.get("max_checkpoint_turns", 8)
+                and used.get("work_units", 0) + required <= policy.get("max_work_units", 128))
+
+
 async def agent_generate_operations(payload: dict[str, Any], *, freecad_operations: FreeCADOperationGenerator) -> dict[str, Any]:
     request = _agent_v2_request(payload)
     plan = AgentPlan.model_validate(payload["plan"])
@@ -98,7 +180,10 @@ async def agent_generate_operations(payload: dict[str, Any], *, freecad_operatio
             step_key=step.step_key,
         )
         if replay is not None:
-            FreeCADOperationPlan.model_validate_json(replay["source_code"])
+            if replay["generator_kind"] == PROBE_KIND and payload.get("native_feedback_v1"):
+                ProbeSource.model_validate_json(replay["source_code"])
+            else:
+                FreeCADOperationPlan.model_validate_json(replay["source_code"])
             return {
                 "source_id": str(replay["id"]),
                 "source_hash": replay["source_hash"],
@@ -116,6 +201,7 @@ async def agent_generate_operations(payload: dict[str, Any], *, freecad_operatio
                 },
                 "replayed": True,
             }
+        probe_feedback = await _resolve_probe_feedback(connection, request, payload) if payload.get("native_feedback_v1") else None
         step_id = await _start_agent_logical_step(
             connection,
             tenant_id=request.tenant_id,
@@ -194,13 +280,27 @@ async def agent_generate_operations(payload: dict[str, Any], *, freecad_operatio
                 ),
                 output_formats=request.output_formats,
                 rejection_sink=rejection_sink,
+                **({"probe_enabled": _can_offer_probe(payload), "probe_feedback": probe_feedback}
+                   if payload.get("native_feedback_v1") else {}),
                 **({"checkpoint_enabled": True, "execution_feedback": feedback}
                    if payload.get("checkpoint_enabled") else {}),
             ))
             source_code = generated.source_code
             generator_kind = generated.generator_kind
             provenance = generated.provenance
-        if feedback:
+            if generator_kind == PROBE_KIND:
+                if not (_can_offer_probe(payload) and isinstance(generated.operation_plan, ParameterProbe)):
+                    raise ValueError("Unexpected parameter trial")
+                checkpoint_id = payload.get("checkpoint_manifest_id")
+                if checkpoint_id:
+                    manifest = await checkpoint_manifest(request, candidate_build_id, checkpoint_id)
+                    artifact = checkpoint_artifact(manifest, "fcstd")
+                else:
+                    artifact = await freecad_revision_artifact(request, "fcstd")
+                source_code = ProbeSource(revision_id=request.expected_base_revision_id,
+                    checkpoint_id=checkpoint_id, fcstd_sha256=artifact["sha256"],
+                    request=generated.operation_plan).model_dump_json()
+        if feedback and generator_kind != PROBE_KIND:
             retained = await load_repair_contract(request, source_id=feedback['source_id'], source_hash=feedback['source_hash'])
             if retained:
                 checkpoint = await checkpoint_manifest(request, candidate_build_id, payload['checkpoint_manifest_id'])
@@ -285,6 +385,8 @@ async def agent_repair_operations(payload: dict[str, Any], *, freecad_operations
     candidate_build_id = _uuid(payload, "candidate_build_id")
     source_id = _uuid(payload, "source_id")
     failure = dict(payload["failure"])
+    if payload.get("native_feedback_v1") and payload.get("repair_observation"):
+        failure["native_observation"] = payload["repair_observation"]
     repair_index = int(payload["repair_index"])
     original_step_key = str(payload["original_step_key"])
     repair_step_key = str(

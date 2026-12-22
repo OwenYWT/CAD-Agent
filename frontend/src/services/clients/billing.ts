@@ -16,7 +16,7 @@ export interface BillingAccount {
     revision: number;
   };
   wallet: { currency: "CNY"; balance_minor: number };
-  usage: { period: string; provider_requests: number; timezone: "UTC" };
+  usage: { period: string; provider_requests: number; pending_receipts?: number; timezone: "UTC" };
   online_payments_enabled: boolean;
 }
 

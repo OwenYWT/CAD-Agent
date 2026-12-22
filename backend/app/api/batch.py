@@ -4,7 +4,7 @@ import time
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from app.api.error_messages import submission_conflict, submission_conflict_response
 from app.domain.revisions import StaleBaseRevision
@@ -20,6 +20,7 @@ from app.models.schemas import (
     DurablePrompt,
     GenerateResponse,
     ManufacturingProfile,
+    validate_output_formats,
 )
 from app.principal_context import current_principal
 from app.services.durable_submission import (
@@ -39,6 +40,7 @@ class BatchItem(DurableRequestIdentity):
     requirement_basis: RequirementBasisV1 | None = None
     manufacturing_profile: ManufacturingProfile | None = None
     output_formats: list[str] = ["step", "stl"]
+    _check_formats = field_validator("output_formats")(validate_output_formats)
 
 
 class BatchRequest(BaseModel):
@@ -57,6 +59,7 @@ class AsyncGenerateRequest(DurableRequestIdentity):
     requirement_basis: RequirementBasisV1 | None = None
     manufacturing_profile: ManufacturingProfile | None = None
     output_formats: list[str] = ["step", "stl"]
+    _check_formats = field_validator("output_formats")(validate_output_formats)
 
 
 class AsyncTaskStatus(BaseModel):
@@ -101,6 +104,7 @@ async def batch_generate(
                 operation="generate",
                 objective=item.prompt,
                 output_formats=item.output_formats,
+                output_formats_explicit="output_formats" in item.model_fields_set,
                 manufacturing_profile=item.manufacturing_profile,
                 modeling_backend=resolution.modeling_backend,
                 operation_context=resolution.operation_context,
@@ -165,6 +169,7 @@ async def generate_async(
             operation="generate",
             objective=req.prompt,
             output_formats=req.output_formats,
+            output_formats_explicit="output_formats" in req.model_fields_set,
             manufacturing_profile=req.manufacturing_profile,
             modeling_backend=resolution.modeling_backend,
             operation_context=resolution.operation_context,

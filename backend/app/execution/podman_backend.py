@@ -165,6 +165,8 @@ _STRUCTURED_ERROR_POLICY: dict[str, tuple[ExecutionErrorCategory, bool]] = {
     "object_not_found": (ExecutionErrorCategory.USER_CODE, False),
     "invalid_export": (ExecutionErrorCategory.USER_CODE, False),
     "object_name_conflict": (ExecutionErrorCategory.USER_CODE, False),
+    "invalid_instance_target": (ExecutionErrorCategory.USER_CODE, False),
+    "invalid_instance_source": (ExecutionErrorCategory.USER_CODE, False),
     "object_type_mismatch": (ExecutionErrorCategory.USER_CODE, False),
     "agent_plan_backend_mismatch": (ExecutionErrorCategory.VALIDATION, False),
     "invalid_edge_selection_mode": (ExecutionErrorCategory.USER_INPUT, False),
@@ -305,7 +307,7 @@ class PodmanExecutionBackend:
                 status=ExecutionStatus.FAILED,
                 error=ExecutionError(
                     category=ExecutionErrorCategory.USER_INPUT,
-                    code="invalid_execution_task",
+                    code="freecad_program_disabled" if isinstance(exc, PermissionError) else "invalid_execution_task",
                     message=_redact(str(exc), redacted_values),
                 ),
                 provenance=self._provenance(spec, snapshot),
@@ -352,7 +354,7 @@ class PodmanExecutionBackend:
                     (ExecutionErrorCategory.INTERNAL, False),
                 )
                 structured = sandbox_result.error_details
-            elif spec.capability == "mcad.freecad":
+            elif spec.capability == "mcad.freecad" and sandbox_result.error_type != "TimeoutError":
                 status = ExecutionStatus.FAILED
                 category = ExecutionErrorCategory.INFRASTRUCTURE
                 code = "sandbox_protocol_error"
@@ -456,6 +458,8 @@ class PodmanExecutionBackend:
     @staticmethod
     def _validated_task(spec: ExecutionSpec) -> dict | None:
         if spec.source.language != "json":
+            if spec.capability == 'mcad.freecad' and not settings.freecad_allow_programs:
+                raise PermissionError('当前执行环境仅允许结构化 FreeCAD 操作')
             return None
         parsed = json.loads(spec.source.code)
         if not isinstance(parsed, dict):
@@ -471,6 +475,10 @@ class PodmanExecutionBackend:
             dict,
         ):
             raise ValueError("MCAD capability task params and inputs must be objects")
+        if capability == 'freecad' and not settings.freecad_allow_programs:
+            plan = parsed['params'].get('plan') or {}
+            if any(op.get('action') == 'api.execute' for op in plan.get('operations', ())):
+                raise PermissionError('当前执行环境仅允许结构化 FreeCAD 操作')
         return parsed
 
     @staticmethod

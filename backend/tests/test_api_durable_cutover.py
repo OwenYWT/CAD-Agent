@@ -113,7 +113,8 @@ async def test_rest_routes_forward_confirmed_basis_to_shared_submission(monkeypa
     monkeypatch.setattr(api, "current_principal", lambda: object())
     monkeypatch.setattr(api, "submit_durable_workflow", submit)
     monkeypatch.setattr(api, "wait_for_compatibility_response", wait)
-    data = {**identity, "prompt": basis.target, "requirement_basis": basis.model_dump()}
+    data = {**identity, "prompt": basis.target, "requirement_basis": basis.model_dump(),
+            "output_formats": ["stl", "step"]}
     if endpoint == "modify":
         monkeypatch.setattr(api, "load_revision_source_inventory", _no_rate_limit)
         monkeypatch.setattr(api, "resolve_rest_modify_submission", lambda **_: SimpleNamespace(
@@ -128,6 +129,7 @@ async def test_rest_routes_forward_confirmed_basis_to_shared_submission(monkeypa
     assert len(calls) == 1
     assert calls[0]["objective"] == basis.target
     assert calls[0]["requirement_basis"] == basis
+    assert calls[0]["output_formats_explicit"] and calls[0]["output_formats"] == ["stl", "step"]
 
 
 @pytest.mark.parametrize("request_type", [GenerateRequest, batch_api.AsyncGenerateRequest])
@@ -205,6 +207,7 @@ async def test_generate_cutover_uses_only_durable_submission(monkeypatch):
         "operation": "generate",
         "objective": "创建支架",
         "output_formats": ["step", "stl"],
+        "output_formats_explicit": False,
         "manufacturing_profile": None,
         "modeling_backend": "auto",
         "operation_context": OperationContextV1(
@@ -484,6 +487,7 @@ async def test_async_generate_returns_persisted_workflow_id(monkeypatch):
     workflow_run_id = uuid4()
 
     async def submit(principal, **kwargs):
+        assert kwargs['output_formats_explicit'] and kwargs['output_formats'] == ['step', 'stl']
         return SimpleNamespace(workflow_run_id=workflow_run_id)
 
     monkeypatch.setattr(batch_api.rate_limiter, "check", _no_rate_limit)
@@ -493,6 +497,7 @@ async def test_async_generate_returns_persisted_workflow_id(monkeypatch):
     response = await batch_api.generate_async(
         batch_api.AsyncGenerateRequest(
             prompt="创建支架",
+            output_formats=["step", "stl"],
             **identity,
         ),
         SimpleNamespace(),

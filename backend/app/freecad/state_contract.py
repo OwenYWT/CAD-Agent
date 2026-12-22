@@ -14,6 +14,7 @@ from app.object_store import get_object
 from app.parameters import CADParameter
 from app.freecad.contracts import FreeCADOperationPlan
 from app.freecad.operation_identity import scope_plan_to_base
+from app.freecad.inspection import constraint_expression_bindings
 
 
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,79}$")
@@ -32,6 +33,32 @@ class ParameterStateError(ValueError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
+
+
+def validate_assembly_action(action, args, objects):
+    """Check against the document as it exists at this point in the transaction."""
+    name = args['object']
+    if action == 'assembly.instance':
+        source = objects.get(args['source'])
+        if (name in objects or not source or source['type_id'] not in {
+                'PartDesign::Body','Part::Feature','PartDesign::Feature'} or
+                ('shape' in source and not (source['shape'] or {}).get('solids'))):
+            raise ParameterStateError('native_edit_invalid', '实例名称已存在或来源不是当前版本的实体部件')
+        objects[name] = {'type_id': 'App::Link'}
+    elif objects.get(name, {}).get('type_id') != 'App::Link':
+        links = [key for key, obj in objects.items() if obj.get('type_id') == 'App::Link']
+        raise ParameterStateError('native_edit_invalid',
+            f"assembly.place 只能修改明确实例的位置。{name} 是 {objects.get(name, {}).get('type_id')}。"
+            f"可选 App::Link 为 {links}。新位置请用 assembly.instance 并导出实例，或直接在目标坐标建模。")
+
+
+def validate_assembly_plan(plan, state):
+    objects = {obj['name']: obj for obj in (state or {}).get('objects', ())}
+    for op in plan.operations:
+        if op.action == 'sketch.create':
+            objects.setdefault(op.args['body'], {'type_id': 'PartDesign::Body'})
+        elif op.action in {'assembly.instance', 'assembly.place'}:
+            validate_assembly_action(op.action, op.args, objects)
 
 
 class FreeCADStateParameterV2(BaseModel):
@@ -209,6 +236,73 @@ def observed_quantities(state):
     return quantities
 
 
+def _parameter_args(identifier, parameter, value):
+    if parameter is None or not parameter.editable:
+        raise ParameterStateError(
+            "parameter_not_editable",
+            f"parameter is not editable: {identifier}",
+        )
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+    ):
+        raise ParameterStateError(
+            "parameter_value_type_invalid",
+            f"parameter value is invalid: {identifier}",
+        )
+    numeric = float(value)
+    if parameter.property_type in {"App::PropertyInteger", "App::PropertyIntegerConstraint"} and (
+        not numeric.is_integer() or not -(2**31) <= numeric < 2**31
+    ):
+        raise ParameterStateError(
+            "parameter_value_type_invalid",
+            f"integer parameter is not representable: {identifier}",
+        )
+    if parameter.minimum is not None and numeric < float(parameter.minimum):
+        raise ParameterStateError(
+            "parameter_value_out_of_range",
+            f"parameter is below its committed minimum: {identifier}",
+        )
+    if parameter.maximum is not None and numeric > float(parameter.maximum):
+        raise ParameterStateError(
+            "parameter_value_out_of_range",
+            f"parameter exceeds its committed maximum: {identifier}",
+        )
+    return {
+        "object": parameter.object_name,
+        "property": parameter.property_name,
+        "value": int(numeric)
+        if parameter.property_type in {"App::PropertyInteger", "App::PropertyIntegerConstraint"}
+        else numeric,
+        "expected_property_type": parameter.property_type,
+        "unit": parameter.unit,
+    }
+
+
+def bind_parameter_writes(plan: FreeCADOperationPlan, state: dict) -> FreeCADOperationPlan:
+    """Apply the same committed driver constraints to AI and explicit edits."""
+    if state.get("schema_version") != "freecad-state.v2" or not any(op.action == "property.set" for op in plan.operations):
+        return plan
+    drivers = {p["id"]: p for p in state["parameters"]}
+    operations = []
+    for op in plan.operations:
+        if op.action == "property.set":
+            args = op.args
+            identifier = f"{args['object']}.{args['property']}"
+            if identifier in drivers:
+                driver = FreeCADStateParameterV2.model_validate(drivers[identifier])
+                if (args.get("unit") not in (None, driver.unit)
+                        or args.get("expected_property_type") not in (None, driver.property_type)):
+                    raise ValueError(f"{identifier} must use {driver.property_type} and unit {driver.unit}")
+                value = args["value"]
+                if isinstance(value, str):
+                    value = float(value.strip().removesuffix(driver.unit or ""))
+                op = op.model_copy(update={"args": _parameter_args(identifier, driver, value)})
+        operations.append(op)
+    return plan.model_copy(update={"operations": tuple(operations)})
+
+
 def compile_parameter_operation_plan(
     state: dict[str, Any],
     modification: dict[str, Any],
@@ -248,58 +342,17 @@ def compile_parameter_operation_plan(
     for update in sorted(raw_updates, key=lambda item: str(item["parameter_id"])):
         identifier = str(update["parameter_id"])
         parameter = by_id.get(identifier)
-        if parameter is None or not parameter.editable:
-            raise ParameterStateError(
-                "parameter_not_editable",
-                f"parameter is not editable: {identifier}",
-            )
-        value = update.get("value")
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not math.isfinite(float(value))
-        ):
-            raise ParameterStateError(
-                "parameter_value_type_invalid",
-                f"parameter value is invalid: {identifier}",
-            )
-        numeric = float(value)
-        if parameter.property_type in {"App::PropertyInteger", "App::PropertyIntegerConstraint"} and (
-            not numeric.is_integer() or not -(2**31) <= numeric < 2**31
-        ):
-            raise ParameterStateError(
-                "parameter_value_type_invalid",
-                f"integer parameter is not representable: {identifier}",
-            )
-        if parameter.minimum is not None and numeric < float(parameter.minimum):
-            raise ParameterStateError(
-                "parameter_value_out_of_range",
-                f"parameter is below its committed minimum: {identifier}",
-            )
-        if parameter.maximum is not None and numeric > float(parameter.maximum):
-            raise ParameterStateError(
-                "parameter_value_out_of_range",
-                f"parameter exceeds its committed maximum: {identifier}",
-            )
         op_hash = hashlib.sha256(identifier.encode("utf-8")).hexdigest()[:16]
         operations.append({
             "op_id": f"set-parameter-{op_hash}",
             "action": "property.set",
-            "args": {
-                "object": parameter.object_name,
-                "property": parameter.property_name,
-                "value": int(numeric)
-                if parameter.property_type in {"App::PropertyInteger", "App::PropertyIntegerConstraint"}
-                else numeric,
-                "expected_property_type": parameter.property_type,
-                "unit": parameter.unit,
-            },
+            "args": _parameter_args(identifier, parameter, update.get("value")),
         })
     objects = {obj['name']:obj for obj in validated.objects}
     # A native Hole can silently reset its custom entrance dimensions when the
     # shaft temporarily reaches the old entrance diameter. Both final values
     # are already type/range/permission checked above. Order this proven pair
-    # so each intermediate shape stays valid; retain per-operation validation.
+    # to avoid the setter side effect before the group's single recompute.
     for object_name, obj in objects.items():
         if obj['type_id'] != 'PartDesign::Hole':
             continue
@@ -318,14 +371,8 @@ def compile_parameter_operation_plan(
             operations[shaft_index], operations[mouth_index] = mouth, shaft
     for index, edit in enumerate(native_edits):
         action, args = edit['action'], edit['args']
-        if action == 'assembly.instance':
-            source = objects.get(args['source'])
-            if args['object'] in objects or source is None or source['type_id'] not in {'PartDesign::Body','Part::Feature','PartDesign::Feature'} or not (source.get('shape') or {}).get('solids'):
-                raise ParameterStateError('native_edit_invalid', '实例名称已存在或来源不是当前版本的实体部件')
-            objects[args['object']] = {'type_id':'App::Link'}
-        elif action == 'assembly.place':
-            if objects.get(args['object'], {}).get('type_id') != 'App::Link':
-                raise ParameterStateError('native_edit_invalid', '只能修改当前版本中明确实例的位置')
+        if action in {'assembly.instance', 'assembly.place'}:
+            validate_assembly_action(action, args, objects)
         elif action == 'sketch.set_constraint':
             sketch = objects.get(args['sketch'], {})
             constraints = sketch.get('inspection', {}).get('constraints', {}).get('items', [])
@@ -334,8 +381,7 @@ def compile_parameter_operation_plan(
                 raise ParameterStateError('sketch_constraint_unavailable', '当前检查点没有此草图约束的完整记录')
             if constraint['type'] != args['expected_type'] or constraint.get('driving') is False:
                 raise ParameterStateError('sketch_constraint_invalid', '约束类型已变化，或此约束仅用于测量')
-            if any(e.get('property') in {f"Constraints[{args['constraint_index']}]", 'Constraints.'+str(constraint.get('name', ''))}
-                   and e.get('expression') for e in sketch.get('expressions', {}).get('items', [])):
+            if constraint_expression_bindings(sketch, constraint):
                 raise ParameterStateError('sketch_constraint_expression_protected', '该尺寸由原生关系驱动，请修改它的来源尺寸')
         elif action == 'sketch.patch_relations':
             from app.freecad.sketch_relations import relation_certificate

@@ -194,7 +194,8 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
   };
   const selectTopology = (id: string, selector: NonNullable<SelectionContext["topology_selector"]>) => {
     const feature = document?.features.find(item => item.id === id);
-    if (!document || selector.revision_id !== document.head_revision_id || !feature?.topology_bindings?.some(binding => JSON.stringify(binding) === JSON.stringify(selector))) return;
+    const bindings = selector.schema_version === "topology-selector.v2" ? feature?.native_topology_bindings : feature?.topology_bindings;
+    if (!document || selector.revision_id !== document.head_revision_id || !bindings?.some(binding => JSON.stringify(binding) === JSON.stringify(selector))) return;
     guardDraft(() => { setSelectedId(id); setSelectedContext({ documentId: document.document_id, revision_id: document.head_revision_id, state_version: document.state_version, feature_ids: [id], topology_selector: selector }); });
   };
   const selectionContext = document && selectedContext?.documentId === document.document_id

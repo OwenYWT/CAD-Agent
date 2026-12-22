@@ -25,6 +25,7 @@ SUPPORTED = {
     ("visual", "render"),
     ("dfm", "validate"),
     ("freecad", "execute"),
+    ("freecad", "parameter_probe"),
     ("freecad", "bom"),
     ("freecad", "scene"),
     ("freecad", "engineering"),
@@ -216,6 +217,7 @@ def _geometry_validate(task: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
         acceptance=params.get("acceptance"),
         measurement_context=params.get('measurement_context'),
         native_path=str(_input(task,'measurement-native')) if 'measurement-native' in task['inputs'] else None,
+        baseline_path=_input(task,'baseline-step') if 'baseline-step' in task['inputs'] else None,
     )
     output = _output(params)
     output.write_text(

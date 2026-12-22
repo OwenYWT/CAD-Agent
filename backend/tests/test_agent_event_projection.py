@@ -23,6 +23,18 @@ def _event(sequence: int, event_type: str, payload: dict):
     }
 
 
+def test_visual_quota_pause_is_visible_and_never_a_verdict():
+    payload = {'operation': 'agent_v2.judge_visual', 'reason': 'provider_balance_wait'}
+    events = project_task_events([_event(1, 'agent.provider.paused', payload),
+                                  _event(2, 'agent.provider.resumed', payload)],
+                                 step_rows=[], attempt_rows=[])
+    wait, resume = [event['projection'] for event in events]
+    assert wait['stage'] == resume['stage'] == 'validation'
+    assert wait['status'] == 'warn' and '额度' in wait['message']
+    assert resume['status'] == 'running' and '视觉验收' in resume['message']
+    assert wait['outcome'] is resume['outcome'] is None
+
+
 def test_projection_preserves_order_and_maps_repair_and_validation():
     step_id = uuid4()
     attempt_id = uuid4()
@@ -354,3 +366,19 @@ def test_change_set_events_project_terminal_review_feedback():
     assert projection["label"] == "任务完成"
     assert projection["status"] == "success"
     assert projection["message"] == "版本已提交"
+
+
+def test_confirmation_displays_frozen_grant_and_keeps_legacy_hash():
+    grant = dict(feature_ids=[str(uuid4())], revision_id=str(uuid4()), state_version=2,
+                 upstream_parameter_id='Parameters.Width', topology_selector=None)
+    plan = _plan()
+    def project():
+        return _confirmation_projection(workflow_status="waiting_confirmation", workflow_run_id=uuid4(),
+            plan_event_payload={"plan": plan, "requires_confirmation":True, "confirmation_reason":"检查上游授权"},
+            workflow_kind="mcad.agent.v2.modify", request_payload={"operation_context":{"selection_context":grant}})
+    historic = project()
+    assert historic['selection_context'] == grant and historic['plan_hash'] == canonical_sha256(plan)
+    plan['selection_context'] = grant
+    current = project()
+    assert current['selection_context'] == grant and current['plan_hash'] == canonical_sha256(plan)
+    assert historic['plan_hash'] != current['plan_hash']

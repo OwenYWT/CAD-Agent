@@ -6,7 +6,7 @@ leases guard ownership. The provider adapter detects stalled model responses.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Collection
+from collections.abc import Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
 import json
 import logging
@@ -18,10 +18,12 @@ from temporalio.exceptions import ApplicationError
 
 from app.db import get_database_engine, tenant_transaction
 from app.execution.canonical import canonical_sha256
+from app.execution.model_fence import assert_model_execution_current
 from app.model_job_context import ModelJobContext, model_job_context
+from app.repositories.runs import append_workflow_event
 from app.services.llm_usage import UsageContext, usage_context
 from app.contracts.model_operations import CAD_OPERATIONS, DURABLE_OPERATIONS, MODEL_OPERATIONS, ModelHandlers
-from app.contracts.provider_budget import provider_budget_context
+from app.contracts.provider_budget import ProviderPaused, provider_budget_context
 from app.services.provider_budgets import PgProviderBudget, admit as admit_provider_budget, freeze_policy, run_provider_settlements
 
 logger = logging.getLogger(__name__)
@@ -96,13 +98,16 @@ async def claim(operations: Collection[str] = DURABLE_OPERATIONS) -> dict | None
     async with dispatcher() as conn:
         row = (await conn.execute(text("""WITH next AS (
             SELECT id FROM model_jobs WHERE operation=ANY(CAST(:operations AS text[]))
-              AND (status='queued' OR (status='running' AND lease_until < now()))
+              AND ((status='queued' AND (lease_until IS NULL OR lease_until <= now()))
+                   OR (status='running' AND lease_until < now()))
             ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1
         ) UPDATE model_jobs j SET status='running',generation=generation+1,
             lease_until=now()+(:lease * interval '1 second')
             FROM next WHERE j.id=next.id RETURNING j.*"""),
             {'lease': LEASE_SECONDS, 'operations': list(operations)})).mappings().one_or_none()
-        return dict(row) if row else None
+    if row and row['generation'] > 1:
+        await PgProviderBudget(row).close_superseded_attempts()
+    return dict(row) if row else None
 
 
 async def renew(job: dict) -> bool:
@@ -128,16 +133,45 @@ async def finish(job: dict, *, status: str, result=None, error=None):
              'error': json.dumps(error, allow_nan=False)})
 
 
-async def execute(job: dict, operations: ModelHandlers):
+async def _pause(job: dict, pause: ProviderPaused):
+    """Delay the same job without occupying a runner, releasing its document or ending the child."""
+    previous = job.get("error") or {}
+    connection = pause.code == "provider_connection_wait"
+    marker = dict(code=pause.code, logical_call_id=pause.logical_call_id, request_digest=pause.request_digest,
+                  balance_rejected=pause.rejected or (previous.get("logical_call_id") == pause.logical_call_id
+                                                      and previous.get("balance_rejected", False)),
+                  connection_retried=connection or previous.get("connection_retried", False))
+    async with tenant_transaction(job['tenant_id'], job['principal_id']) as conn:
+        # Lock the parent first, as in other fenced writes. Respect cancellation
+        # between the final provider attempt and this transition.
+        await assert_model_execution_current(conn, ModelJobContext(job['id'], job['generation']))
+        await conn.execute(text("""UPDATE model_jobs SET status='queued', error=CAST(:marker AS json),
+            lease_until=now()+(:delay * interval '1 second') WHERE id=:id AND generation=:generation"""),
+            {**job, 'marker': json.dumps(marker), 'delay': 15 if connection else 60})
+        if previous != marker or pause.rejected:
+            await append_workflow_event(conn, tenant_id=job['tenant_id'], workflow_id=job['workflow_run_id'],
+                event_type='agent.provider.paused', payload={'operation': job['operation'], 'reason': pause.code})
+
+
+async def execute(job: dict, operations: ModelHandlers, *, balance_restored: Callable[[], Awaitable[bool]] | None = None):
     """Run one fenced job. Cancellation closes the actual provider connection."""
     async def invoke():
-        context = model_job_context.set(ModelJobContext(job['id'], job['generation']))
+        recover = job['operation'] in MODEL_OPERATIONS and (
+            job['operation'] != 'agent_v2.judge_visual' or job['payload'].get('gate_mode') == 'required')
+        context = model_job_context.set(ModelJobContext(job['id'], job['generation'],
+                                                        recover_provider=recover, prior_pause=job.get('error')))
         usage = usage_context.set(UsageContext(job['tenant_id'],job['principal_id'],
             job['workflow_run_id'],job['operation'],job['generation']))
         budget = provider_budget_context.set(PgProviderBudget(job))
         try:
             if canonical_sha256({'operation':job['operation'],'payload':job['payload']}) != job['payload_hash']:
                 raise ValueError('Model job payload integrity mismatch')
+            # While the account is blocked, a poll should not reopen a document,
+            # reconstruct prior tool turns or download the same four renders.
+            marker = job.get('error') or {}
+            if (marker.get('code') == 'provider_balance_wait' and balance_restored is not None
+                    and not await balance_restored()):
+                raise ProviderPaused(marker['code'], marker['logical_call_id'], marker['request_digest'])
             return await operations[job['operation']](job['payload'])
         finally:
             provider_budget_context.reset(budget)
@@ -166,7 +200,12 @@ async def execute(job: dict, operations: ModelHandlers):
             lease.result()  # Preserve a real database failure for recovery.
             await finish(job,status='cancelled')
             return
-        result = await work
+        try:
+            result = await work
+        except ProviderPaused as pause:
+            recovering = True
+            await _pause(job, pause)
+            return
         recovering = True
         await finish(job,status='succeeded',result=result)
     except asyncio.CancelledError:
@@ -193,7 +232,8 @@ async def execute(job: dict, operations: ModelHandlers):
         await asyncio.gather(work,lease,return_exceptions=True)
 
 
-async def run_model_jobs(operations: ModelHandlers, *, concurrency: int = 4):
+async def run_model_jobs(operations: ModelHandlers, *, concurrency: int = 4,
+                         balance_restored: Callable[[], Awaitable[bool]] | None = None):
     running: dict[asyncio.Task, str] = {}
     cad_operations = CAD_OPERATIONS.intersection(operations)
     # A mixed worker keeps one slot available for CAD even when model calls stall.
@@ -214,7 +254,7 @@ async def run_model_jobs(operations: ModelHandlers, *, concurrency: int = 4):
                 job = await claim(eligible)
                 if job is None:
                     break
-                running[asyncio.create_task(execute(job, operations))] = job['operation']
+                running[asyncio.create_task(execute(job, operations, balance_restored=balance_restored))] = job['operation']
             await asyncio.sleep(0.5)
     finally:
         settlements.cancel()

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from functools import partial
 from app.workflows.handlers import planning, decomposition, source_generation, native_generation, visual_validation
-from app.workflows.handlers import cad_execution, geometry_validation, dfm_validation, bom
+from app.workflows.handlers import geometry_validation, dfm_validation, bom
 import asyncio
 
 from temporalio.client import Client
@@ -19,10 +19,9 @@ from app.db import database_readiness
 from app.execution.backend import ExecutionBackend
 from app.execution.composition import get_execution_backend
 from app.freecad.operation_generator import FreeCADOperationGenerator
-from app.freecad.repair_validation import NativeConstraintRepairValidation
 from app.object_store import object_store_readiness
 from app.temporal_client import get_temporal_client
-from app.workflows.activities import McadWorkflowActivities
+from app.workflows.activities import McadWorkflowActivities, execute_native_plan
 from app.workflows.modeling import DurableModelingSourceGenerator
 from app.workflows.agent_v2 import McadAgentWorkflowV2
 from app.validation.durable_visual import DurableVisualValidator
@@ -33,6 +32,7 @@ from app.workers.model_job_worker import ModelJobWorker
 from app.workers.history_replay import agent_history_plugin
 from app.workflows.model_job import ModelJobWorkflow
 from app.contracts.model_operations import DURABLE_OPERATIONS
+from app.workflows.handlers.parameter_probe import agent_probe_freecad
 
 
 def build_workflow_worker(
@@ -78,8 +78,8 @@ def build_agent_v2_workflow_worker(
         'agent_v2.repair_operations': partial(native_generation.agent_repair_operations, freecad_operations=activities.freecad_operations),
         'agent_v2.judge_visual': partial(visual_validation.agent_judge_visual, durable_visual=activities.durable_visual),
         'agent_v2.repair_visual': partial(visual_validation.agent_repair_visual, durable_visual=activities.durable_visual),
-        'agent_v2.execute_freecad': partial(cad_execution.agent_execute_freecad, backend=activities.backend,
-            constraint_validation=NativeConstraintRepairValidation()),
+        'agent_v2.execute_freecad': partial(execute_native_plan, backend=activities.backend),
+        'agent_v2.probe_freecad': partial(agent_probe_freecad, backend=activities.backend),
         'agent_v2.validate_geometry': partial(geometry_validation.agent_validate_geometry, backend=activities.backend),
         'agent_v2.render_visual': partial(visual_validation.agent_render_visual, backend=activities.backend),
         'agent_v2.validate_dfm': partial(dfm_validation.agent_validate_dfm, backend=activities.backend),

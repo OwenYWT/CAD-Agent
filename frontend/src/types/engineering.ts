@@ -91,6 +91,28 @@ export interface FileChange {
   evidence: "reference_only" | "sha256";
 }
 
+export interface NativeReview {
+  comparable: boolean;
+  objects: Array<{
+    name: string;
+    change: "added" | "modified" | "removed";
+    before?: string;
+    after?: string;
+    centerChange?: string;
+    bounds?: { min: number[]; max: number[] };
+    fields: string[];
+    parameters: Array<{ id: string; before: string; after: string }>;
+    omitted: number;
+  }>;
+  checks: Array<{ id: string; condition: string; outcome: "passed" | "failed" | "indeterminate";
+    expected: string; actual: string; measuredLabel: string }>;
+  unverified: string[];
+  omittedObjects: number;
+  incompleteObjects: number;
+  omittedChecks: number;
+  omittedLimits: number;
+}
+
 export interface ChangeSet {
   id: string;
   panelId: string;
@@ -115,6 +137,7 @@ export interface ChangeSet {
   files: FileChange[];
   validation: {
     status: "pass" | "warning" | "fail" | "unknown";
+    nativeReview?: NativeReview;
     summary: string;
     modificationChecks?: Array<{kind:string; quantity:string; before:number|null; after:number|null; expected:number|null; unit:string; status:string}>;
     gates?: Array<{

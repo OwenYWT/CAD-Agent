@@ -10,6 +10,7 @@ from typing import Any, Callable, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator, model_serializer
 
 from app.config import make_llm_client, settings
+from app.contracts.provider_budget import ProviderPaused
 from app.contracts.acceptance import AcceptanceContract, acceptance_outcome, measurement_feedback
 from app.contracts.acceptance_v2 import decode_acceptance
 from app.validation.durable_geometry import DurableGeometryReport
@@ -273,12 +274,22 @@ class DurableVisualValidator:
             system += _COVERAGE_PROMPT + "\nReturn ONLY the JSON instance matching this schema. " \
                 "Use scalar coverage values, keep explanations in issues.\n" + json.dumps(schema)
         messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
-        judgment, raw = await self._read_judgment(messages)
+        try:
+            judgment, raw = await self._read_judgment(messages)
+        except json.JSONDecodeError:
+            if not state:
+                raise
+            # There is no parseable verdict. Use the one format retry with the
+            # original views and checks, without forwarding untrusted output.
+            judgment, _ = await self._read_judgment([*messages, {
+                'role': 'user', 'content': 'The response was not valid JSON. Return a single valid JSON '
+                'object with complete coverage for the same views. Keep any failures or uncertainty.'}])
+            raw = None
         if state:
             try:
                 verify_visual_coverage(state, judgment)
             except ReviewEvidenceError as exc:
-                if str(exc) != 'incomplete_coverage' or judgment.is_match is not True:
+                if raw is None or str(exc) != 'incomplete_coverage' or judgment.is_match is not True:
                     raise
                 # A format retry cannot override an earlier negative or uncertain finding.
                 if any(status != 'passed' for status in (judgment.coverage or {}).values()):
@@ -339,7 +350,7 @@ class DurableVisualValidator:
                 design_brief=design_brief,
                 render_paths=render_paths,
             )
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ProviderPaused):
             raise
         except ReviewEvidenceError as exc:
             return indeterminate_visual_report(

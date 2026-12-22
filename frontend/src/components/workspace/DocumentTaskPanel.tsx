@@ -1,3 +1,4 @@
+import SelectionGrant from "../agent/SelectionGrant";
 import { useEffect, useState } from "react";
 import { confirmDurableTask, getDurableTaskSnapshot } from "../../services/clients/tasks";
 import type { DurableTaskSnapshot } from "../../types";
@@ -99,6 +100,7 @@ export default function DocumentTaskPanel({taskId,documentId,projectId,headVersi
       references={confirmation.part_references} disabled={disabled} onAnswer={text=>void confirm(true,text)}/>
       : confirmation?.plan_hash ? <div className="mt-2 type-caption"><p>{confirmation.reason}</p>
       <p>{confirmation.affected_objects?.map(o => o.label).join("、")}</p>
+      <SelectionGrant selection={confirmation.selection_context} />
       <div className="mt-2 flex flex-wrap gap-2"><button className="workspace-button" type="button" disabled={disabled} onClick={() => void confirm(false)}>拒绝</button>
         <button className="workspace-button" type="button" disabled={disabled} onClick={() => void confirm(true)}>确认并继续</button></div></div> : null}
     {task?.error_message && task.status !== "cancelled" && <details><summary>错误码与调用详情</summary><p>{task.error_message}</p></details>}

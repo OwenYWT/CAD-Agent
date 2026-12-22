@@ -43,11 +43,14 @@ def validate_catalog(catalog, fcstd_sha256=None):
         ids = set()
         for name, owner in catalog['objects'].items():
             origin = owner['origin']
-            if (not isinstance(name, str) or not name or set(origin) != {'plan_sha256', 'op_id'}
-                    or not isinstance(origin['op_id'], str) or not origin['op_id']
-                    or owner['incarnation'] != digest([origin, name]) or not _HASH.fullmatch(origin['plan_sha256'])):
+            snapshot = set(origin) == {'snapshot_sha256'} and _HASH.fullmatch(origin['snapshot_sha256'])
+            typed = (set(origin) == {'plan_sha256', 'op_id'} and _HASH.fullmatch(origin['plan_sha256'])
+                     and isinstance(origin['op_id'], str) and origin['op_id']
+                     and owner['type_id'] in CREATED_FEATURE_TYPES.values())
+            if (not isinstance(name, str) or not name or not (snapshot or typed)
+                    or owner['incarnation'] != digest([origin, name])):
                 raise ValueError('invalid creation identity')
-            if (owner['type_id'] not in CREATED_FEATURE_TYPES.values() or type(owner['native_id']) is not int
+            if (not isinstance(owner['type_id'], str) or not owner['type_id'] or type(owner['native_id']) is not int
                     or owner['native_id'] <= 0 or not isinstance(owner['map_version'], str) or not owner['map_version']):
                 raise ValueError('unsupported owner')
             if owner['coverage']['recorded'] != len(owner['references']):
@@ -93,15 +96,19 @@ def selectors(catalog, object_name, revision_id):
             for ref in owner['references']]
 
 
-def verify_transition(catalog, plan, base=None):
+def verify_transition(catalog, plan, base=None, *, imported=False, measured_objects=()):
     """The receiver checks creation provenance independently of the runner."""
     validate_catalog(catalog)
     if base is not None:
         validate_catalog(base)
     operations = plan['operations']
-    if any(op['action'] == 'api.execute' for op in operations):
-        if catalog['objects'] or catalog['uses']:
-            raise NativeReferenceError('topology_reference_unverified', 'Native programs cannot publish typed creation provenance')
+    if imported or any(op['action'] == 'api.execute' for op in operations):
+        measured = {obj['name']: obj['type_id'] for obj in measured_objects}
+        origin = {'snapshot_sha256': catalog['fcstd_sha256']}
+        if catalog['uses'] or any(owner['origin'] != origin or owner['type_id'] != measured.get(name)
+                                  for name, owner in catalog['objects'].items()):
+            raise NativeReferenceError('topology_reference_unverified',
+                                       'Native programs and imports can only publish new measured snapshot identities')
         return
     prior = (base or {}).get('objects', {})
     created = {op['args']['name']: op for op in operations if op['action'] in CREATED_FEATURE_TYPES}

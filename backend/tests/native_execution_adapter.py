@@ -136,7 +136,10 @@ class CapabilityExecutionAdapter:
                 memory_bytes=1024 * 1024 * 1024,
                 cpu_millis=2000,
                 pids=256,
-                output_bytes=output_bytes,
+                # The runtime applies RLIMIT_FSIZE during container setup, before
+                # the kernel starts. Keep its normal scratch allowance. The much
+                # smaller report limits remain enforced by OutputDeclaration.
+                output_bytes=max(ResourceLimits.model_fields["output_bytes"].default, output_bytes),
             ),
             metadata={"request_id": request_id},
         )

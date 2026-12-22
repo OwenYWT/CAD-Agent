@@ -9,6 +9,33 @@ import tempfile
 from geometry_validation import validate_geometry_files
 
 
+def check_plain_lid():
+    import cadquery as cq
+    from assembly_measurements import verify_assembly_certificate
+    from feature_verification import measure_checks
+
+    body = cq.Solid.makeBox(64,42,24).cut(cq.Solid.makeBox(60,38,24,cq.Vector(2,2,2)))
+    lid = cq.Solid.makeBox(64,42,2,cq.Vector(0,0,24)).fuse(
+        cq.Solid.makeBox(59.4,37.4,3,cq.Vector(2.3,2.3,21)))
+    checks = [{'check_id':key,'kind':'assembly_predicate' if key=='body_lid_fit' else 'assembly_dimension',
+               'scope':{'assembly_measurement':key},
+               'comparison':{'op':'eq','value':value,'unit':'count' if key=='body_lid_fit' else 'mm'}}
+              for key,value in [('side_wall_thickness',2),('floor_thickness',2),('lid_thickness',2),
+                                ('lid_insert_depth',3),('lid_insert_clearance',.3),('body_lid_fit',1),
+                                ('groove_width',1),('connector_diameter',2)]]
+    for offset in (0,.4):
+        shape = cq.Compound.makeCompound([body,lid.translate((offset,0,0))])
+        rows = measure_checks(shape,checks,acceptance_version='engineering-acceptance.v2',
+                              comparison_policy_id='occt-confusion-v1')
+        for check,row in zip(checks,rows):
+            verify_assembly_certificate(check,row)
+        assert [row['outcome'] for row in rows] == (
+            ['passed']*4 + ['failed' if offset else 'passed']*2 + ['indeterminate']*2), rows
+        certificate = rows[0]['details']['rectangular_assembly']
+        assert abs(certificate['coverage']['component_overlap_mm3'] - (11.22 if offset else 0)) < 1e-7
+
+
+check_plain_lid()
 cases=json.loads(Path('/sandbox/input/rectangular-assembly.json').read_text())
 with tempfile.TemporaryDirectory() as directory:
     root=Path(directory)
