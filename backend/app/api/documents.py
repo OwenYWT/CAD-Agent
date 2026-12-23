@@ -9,7 +9,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import text
 from starlette.websockets import WebSocketDisconnect
 
@@ -17,8 +17,7 @@ from app.api.files import FileUploadForm, VerifiedArtifactResponse, read_upload_
 from app.api.auth import get_current_user, get_durable_principal, resolve_ws_principal, verify_ws_token, websocket_auth_token, rate_limiter
 from app.services.document_sharing import create_review_invite, accept_review_invite, workspace_principal, project_members, change_project_member
 from app.services.feature_annotations import save_annotation
-from app.services.feature_leases import FeatureLeaseConflict, acquire_feature_lease, release_feature_lease, assert_operation_lease_access
-from app.services.document_rebase import resolve_parameter_rebase
+from app.services.feature_leases import FeatureLeaseConflict, acquire_feature_lease, release_feature_lease
 from app.services.document_geometry import scene_mesh_artifact
 from app.services.scene_jobs import request_scene
 from app.services.document_branches import list_document_branches, fork_document, compare_branches, merge_document
@@ -26,21 +25,16 @@ from app.services.document_engineering import submit_engineering, engineering_ta
 from app.freecad.engineering_contracts import EngineeringSubmission
 from app.freecad.release_contracts import ReleaseSubmission
 from app.services.document_releases import submit_release, document_releases, release_result
-from app.execution.canonical import canonical_sha256
 from app.domain.identity import user_principal
 from app.db import tenant_transaction
 from app.domain.identity import PrincipalContext
 from app.domain.projects import Permission
-from app.freecad.state_contract import ParameterStateError, compile_parameter_operation_plan, read_verified_state_artifact
+from app.freecad.state_contract import ParameterStateError, read_verified_state_artifact
 from app.freecad.inspection import InspectionRequest, inspect_state
-from app.freecad.selection import SelectionContextV1
 from app.repositories.revisions import StaleBaseRevision
 from app.services.cloud_documents import (DocumentConflict, authorized_document, checkpoint, document_snapshot, document_revision_view,
     document_events, collaboration_snapshot, touch_presence, add_comment)
-from app.services.durable_submission import submit_durable_workflow
-from app.services.operation_resolution import (OperationResolutionError, load_revision_source_inventory,
-    resolve_rest_generate_submission, resolve_rest_modify_submission)
-from app.workflows.temporal import FreeCADStructuredModificationV1
+from app.services.operation_resolution import (OperationResolutionError)
 from app.services.run_state import IdempotencyConflict
 from app.temporal_client import TemporalWorkerUnavailable
 

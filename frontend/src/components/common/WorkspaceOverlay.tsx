@@ -13,34 +13,17 @@ interface OverlayProps {
   footer?: ReactNode;
 }
 
-export function WorkspaceDrawer({ open, title, description, onClose, children, footer, embedded = false }: OverlayProps) {
-  const ref = useRef<HTMLElement>(null);
-  useModalFocus(open && !embedded, ref, onClose);
-  if (!open) return null;
-  if (embedded) return <section aria-label={title} className="ww-embedded-panel">
-    <header className="ww-embedded-panel__header"><h2>{title}</h2>{description ? <p>{description}</p> : null}</header>
-    <div className="ww-embedded-panel__body">{children}</div>
-    {footer ? <footer>{footer}</footer> : null}
-  </section>;
-  return createPortal(
-    <div className="ww-modal-layer fixed inset-0" role="presentation">
-      <button tabIndex={-1} aria-label={`关闭${title}`} className="absolute inset-0 bg-[rgba(23,23,20,0.2)] backdrop-blur-[1px]" onClick={onClose} type="button" />
-      <aside ref={ref} tabIndex={-1} aria-label={title} aria-modal="true" className="absolute inset-y-0 right-0 flex w-full max-w-[440px] flex-col border-l border-[var(--line)] bg-white shadow-2xl" role="dialog">
-        <header className="flex min-h-[64px] items-start gap-3 border-b border-[var(--line)] px-5 py-4">
-          <div className="min-w-0 flex-1">
-            <h2 className="type-section-heading  text-[var(--ink)]">{title}</h2>
-            {description ? <p className="mt-1 type-body  text-[var(--muted)]">{description}</p> : null}
-          </div>
-          <button aria-label="关闭" className="workspace-icon-button" onClick={onClose} type="button"><Icon name="x" size={17} /></button>
-        </header>
-        <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
-        {footer ? <footer className="border-t border-[var(--line)] bg-white px-5 py-3">{footer}</footer> : null}
-      </aside>
-    </div>, document.body
-  );
+export function WorkspaceDrawer(props: OverlayProps) {
+  return <WorkspaceOverlay {...props} variant="drawer" />;
 }
 
-export function WorkspaceDialog({ open, title, description, onClose, children, footer, embedded = false }: OverlayProps) {
+export function WorkspaceDialog(props: OverlayProps) {
+  return <WorkspaceOverlay {...props} variant="dialog" />;
+}
+
+function WorkspaceOverlay({
+  variant, open, title, description, onClose, children, footer, embedded = false,
+}: OverlayProps & { variant: "drawer" | "dialog" }) {
   const ref = useRef<HTMLElement>(null);
   useModalFocus(open && !embedded, ref, onClose);
   if (!open) return null;
@@ -49,11 +32,20 @@ export function WorkspaceDialog({ open, title, description, onClose, children, f
     <div className="ww-embedded-panel__body">{children}</div>
     {footer ? <footer>{footer}</footer> : null}
   </section>;
+
+  const drawer = variant === "drawer";
+  const Panel = drawer ? "aside" : "section";
+  const layer = drawer ? "ww-modal-layer fixed inset-0" : "ww-modal-layer fixed inset-0 flex items-center justify-center p-4 sm:p-8";
+  const backdrop = drawer ? "bg-[rgba(23,23,20,0.2)]" : "bg-[rgba(23,23,20,0.25)]";
+  const panel = drawer
+    ? "absolute inset-y-0 right-0 flex w-full max-w-[440px] flex-col border-l border-[var(--line)] bg-white shadow-2xl"
+    : "relative flex max-h-[88dvh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[var(--line)] bg-white shadow-2xl";
+
   return createPortal(
-    <div className="ww-modal-layer fixed inset-0 flex items-center justify-center p-4 sm:p-8">
-      <button tabIndex={-1} aria-label={`关闭${title}`} className="absolute inset-0 bg-[rgba(23,23,20,0.25)] backdrop-blur-[1px]" onClick={onClose} type="button" />
-      <section ref={ref} tabIndex={-1} aria-label={title} aria-modal="true" className="relative flex max-h-[88dvh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[var(--line)] bg-white shadow-2xl" role="dialog">
-        <header className="flex min-h-[64px] shrink-0 items-start gap-3 border-b border-[var(--line)] px-5 py-4">
+    <div className={layer} role={drawer ? "presentation" : undefined}>
+      <button tabIndex={-1} aria-label={`关闭${title}`} className={`absolute inset-0 backdrop-blur-[1px] ${backdrop}`} onClick={onClose} type="button" />
+      <Panel ref={ref} tabIndex={-1} aria-label={title} aria-modal="true" className={panel} role="dialog">
+        <header className={`flex min-h-[64px] items-start gap-3 border-b border-[var(--line)] px-5 py-4${drawer ? "" : " shrink-0"}`}>
           <div className="min-w-0 flex-1">
             <h2 className="type-section-heading  text-[var(--ink)]">{title}</h2>
             {description ? <p className="mt-1 type-body  text-[var(--muted)]">{description}</p> : null}
@@ -62,7 +54,7 @@ export function WorkspaceDialog({ open, title, description, onClose, children, f
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
         {footer ? <footer className="border-t border-[var(--line)] bg-white px-5 py-3">{footer}</footer> : null}
-      </section>
+      </Panel>
     </div>, document.body
   );
 }

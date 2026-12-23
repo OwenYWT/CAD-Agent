@@ -5,23 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-
-def _timeline(report: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    value = report.get("timeline")
-    if not isinstance(value, list):
-        return []
-    return [item for item in value if isinstance(item, Mapping)]
-
-
-def _evidence_by_id(report: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
-    value = report.get("evidence")
-    if not isinstance(value, list):
-        return {}
-    return {
-        str(item["evidence_id"]): item
-        for item in value
-        if isinstance(item, Mapping) and item.get("evidence_id")
-    }
+from app.evaluation.report_data import evidence_by_id as _evidence_by_id, timeline as _timeline
 
 
 def _repair_events(report: Mapping[str, Any]) -> list[Mapping[str, Any]]:

@@ -76,17 +76,6 @@
       "mcad-runtime"
     ]
   },
-  "direction|backend/app/models/schemas.py|backend/app/config.py": {
-    "owner": "shared contracts",
-    "reason": "Existing reverse dependency; preserve transactions and wire compatibility during staged migration.",
-    "retire_in": "next change to either endpoint; no new consumers",
-    "source_sha": "dc342808390134e54db48fb63393dbc588b6004a",
-    "regression": [
-      "architecture-contract",
-      "backend",
-      "mcad-runtime"
-    ]
-  },
   "direction|backend/app/models/schemas.py|backend/app/execution/contracts.py": {
     "owner": "shared contracts",
     "reason": "Existing reverse dependency; preserve transactions and wire compatibility during staged migration.",
@@ -2551,17 +2540,6 @@
       "mcad-runtime"
     ]
   },
-  "private-module|backend/app/api/documents.py|backend/app/services/document_rebase.py": {
-    "owner": "HTTP transport",
-    "reason": "Retained implementation dependency; consumer-specific extraction remains incremental.",
-    "retire_in": "next change to either endpoint; no new consumers",
-    "source_sha": "dc342808390134e54db48fb63393dbc588b6004a",
-    "regression": [
-      "architecture-contract",
-      "backend",
-      "mcad-runtime"
-    ]
-  },
   "private-module|backend/app/api/documents.py|backend/app/services/feature_annotations.py": {
     "owner": "HTTP transport",
     "reason": "Retained implementation dependency; consumer-specific extraction remains incremental.",
@@ -2585,17 +2563,6 @@
     ]
   },
   "private-module|backend/app/api/documents.py|backend/app/services/operation_resolution.py": {
-    "owner": "HTTP transport",
-    "reason": "Retained implementation dependency; consumer-specific extraction remains incremental.",
-    "retire_in": "next change to either endpoint; no new consumers",
-    "source_sha": "dc342808390134e54db48fb63393dbc588b6004a",
-    "regression": [
-      "architecture-contract",
-      "backend",
-      "mcad-runtime"
-    ]
-  },
-  "private-module|backend/app/api/documents.py|backend/app/workflows/temporal.py": {
     "owner": "HTTP transport",
     "reason": "Retained implementation dependency; consumer-specific extraction remains incremental.",
     "retire_in": "next change to either endpoint; no new consumers",
@@ -4224,17 +4191,6 @@
     ]
   },
   "private-module|frontend/src/components/parameters/ParameterDrawer.tsx|frontend/src/types/index.ts": {
-    "owner": "frontend presentation",
-    "reason": "Retained implementation dependency; consumer-specific extraction remains incremental.",
-    "retire_in": "next change to either endpoint; no new consumers",
-    "source_sha": "dc342808390134e54db48fb63393dbc588b6004a",
-    "regression": [
-      "architecture-contract",
-      "backend",
-      "mcad-runtime"
-    ]
-  },
-  "private-module|frontend/src/components/project/ProjectSidebar.tsx|frontend/src/types/index.ts": {
     "owner": "frontend presentation",
     "reason": "Retained implementation dependency; consumer-specific extraction remains incremental.",
     "retire_in": "next change to either endpoint; no new consumers",

@@ -368,6 +368,7 @@ async def submit_durable_workflow(
     revision_restore: FreeCADRevisionRestoreV1 | None = None,
     expected_state_version: int | None = None,
     clarifications: list[dict[str, Any]] | None = None,
+    review_draft_event_id: UUID | None = None,
     selection_context: SelectionContextV1 | None = None,
     requirement_basis: RequirementBasisV1 | None = None,
     source_kind: str = "user_task",
@@ -478,7 +479,7 @@ async def submit_durable_workflow(
             modeling_backend=modeling_backend,
             operation_context=operation_context,
             structured_modification=structured_modification,
-            clarifications=clarifications,
+            clarifications=clarifications, review_draft_event_id=review_draft_event_id,
             **({"revision_restore": revision_restore} if revision_restore else {}),
             **({"expected_state_version": expected_state_version} if expected_state_version is not None else {}),
         )
@@ -569,7 +570,7 @@ async def submit_durable_workflow(
                     structured_modification=None,
                 )
             )
-            if operation == "generate"
+            if operation == "generate" and review_draft_event_id is None
             else None
         )
         legacy_generate_replay = (
@@ -623,7 +624,7 @@ async def submit_durable_workflow(
                 structured_modification=(
                     None if legacy_generate_replay else structured_modification
                 ),
-                clarifications=clarifications,
+                clarifications=clarifications, review_draft_event_id=review_draft_event_id,
                 **({"revision_restore": revision_restore} if revision_restore else {}),
                 **({"expected_state_version": expected_state_version} if expected_state_version is not None else {}),
             )
@@ -699,7 +700,7 @@ async def submit_durable_workflow(
             modeling_backend=modeling_backend,
             operation_context=operation_context,
             structured_modification=structured_modification,
-            clarifications=clarifications,
+            clarifications=clarifications, review_draft_event_id=review_draft_event_id,
             **({"revision_restore": revision_restore} if revision_restore else {}),
             **({"expected_state_version": expected_state_version} if expected_state_version is not None else {}),
         )

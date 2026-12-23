@@ -13,7 +13,6 @@ from app.repositories.runs import append_workflow_event
 from app.workflows.modeling import DurableModelingSourceGenerator
 from app.workflows.logical_steps import _start_agent_logical_step, _fail_agent_logical_step
 from app.workflows.inputs import _uuid, _agent_v2_request
-from app.workflows.handlers.legacy_modeling import plan
 from app.workflows.errors import planning_error
 
 async def agent_generate_source(payload: dict[str, Any], *, durable_modeling: DurableModelingSourceGenerator) -> dict[str, Any]:
@@ -151,7 +150,7 @@ async def agent_repair_source(payload: dict[str, Any], *, durable_repair: Durabl
         category=str(failure["category"]),
         error_code=str(failure["error_code"]),
         error_message=str(failure["error_message"]),
-        operation_id=failure.get("operation_id"),
+        operation_id=failure.get("measurement_signature") or failure.get("operation_id"),
         runtime_error_type=(
             str(failure["runtime_error_type"])
             if failure.get("runtime_error_type")

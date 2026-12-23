@@ -66,10 +66,6 @@ export const MANUFACTURING_PROFILE_PRESETS: ManufacturingProfilePreset[] = [
   },
 ];
 
-export function getManufacturingProfilePreset(id: string) {
-  return MANUFACTURING_PROFILE_PRESETS.find((preset) => preset.id === id) || MANUFACTURING_PROFILE_PRESETS[0];
-}
-
 // A missing choice leaves process interpretation to the reviewed design.
 export function projectManufacturingProfile(selectedId: string | null) {
   return MANUFACTURING_PROFILE_PRESETS.find(preset => preset.id === selectedId)?.profile ?? null;

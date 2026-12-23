@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
-from app.config import settings, make_llm_client
+from app.config import LazyLLMClient, settings
 
 logger = logging.getLogger(__name__)
 
@@ -27,18 +27,7 @@ class VisionValidationResult:
     suggestions: list[str] = field(default_factory=list)
 
 
-class VisionValidator:
-    def __init__(self):
-        self._client = None
-
-    @property
-    def client(self):
-        if self._client is None:
-            if not settings.has_llm_credentials:
-                raise RuntimeError(settings.llm_credentials_error)
-            self._client = make_llm_client()
-        return self._client
-
+class VisionValidator(LazyLLMClient):
     async def validate(
         self,
         user_description: str,

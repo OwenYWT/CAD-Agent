@@ -8,9 +8,6 @@ from app.dfm.models import RuleViolation
 # Point deductions per violation severity.
 _SEVERITY_WEIGHT = {"critical": 20, "warning": 5, "info": 0}
 
-# Processes we surface compatibility for.
-_PROCESSES = ["CNC", "FDM", "SLA", "injection_mold", "sheet_metal", "die_casting"]
-
 
 def compute_design_score(violations: list[RuleViolation]) -> int:
     """100 minus weighted deductions, floored at 0. Info-level notes don't deduct."""

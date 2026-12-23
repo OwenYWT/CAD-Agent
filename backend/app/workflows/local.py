@@ -233,13 +233,3 @@ class LocalWorkflowManager:
         self._active.clear()
         self._progress_deliveries.clear()
         self._shutting_down = False
-
-
-_manager: LocalWorkflowManager | None = None
-
-
-def get_local_workflow_manager() -> LocalWorkflowManager:
-    global _manager
-    if _manager is None:
-        _manager = LocalWorkflowManager()
-    return _manager

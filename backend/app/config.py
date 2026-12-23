@@ -376,3 +376,18 @@ def make_llm_client():
     from app.llm_composition import create_llm_client
 
     return create_llm_client(settings)
+
+
+class LazyLLMClient:
+    """Keep an injectable client on each consumer, using the configured worker pool."""
+
+    def __init__(self):
+        self._client = None
+
+    @property
+    def client(self):
+        if self._client is None:
+            if not settings.has_llm_credentials:
+                raise RuntimeError(settings.llm_credentials_error)
+            self._client = make_llm_client()
+        return self._client

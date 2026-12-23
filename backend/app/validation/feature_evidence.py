@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import hashlib
+import json
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -9,6 +11,46 @@ from app.geometry_ir.contracts import GeometryPlan
 from app.topology.contracts import BackendObjectRef, TopologyResolution
 from app.validation.durable_geometry import DurableGeometryReport, GeometryBounds
 from app.validation.verification.contracts import VerificationEvidence, VerificationTarget
+
+
+def observation_signature(observations: list) -> tuple[str, ...]:
+    """Compare inventories without depending on kernel face traversal order."""
+    def encode(value):
+        return json.dumps(value, sort_keys=True, separators=(',', ':'))
+
+    def encode_row(item):
+        if isinstance(item, dict) and 'centers' in item and 'sizes' in item:
+            # Surface inventories encode one entry per face in parallel arrays.
+            # Keep each size and radial profile paired with its center, and
+            # preserve the coordinate order within each vector.
+            keys = [key for key in ('centers', 'sizes', 'radial') if key in item]
+            if all(isinstance(item[key], list) for key in keys) and len({len(item[key]) for key in keys}) == 1:
+                faces = zip(*(item[key] for key in keys))
+                item = {**{key: val for key, val in item.items() if key not in keys},
+                        'faces': sorted(encode(face) for face in faces)}
+        return encode(item)
+
+    return tuple(sorted(encode_row(item) for item in observations))
+
+
+def failed_measurement_signature(evidence: Sequence[Mapping[str, Any]]) -> str | None:
+    """Stable identity for both workflow progress and source repair decisions."""
+    observed = []
+    for row in evidence:
+        if row.get('outcome') != 'failed' or not row.get('measured'):
+            continue
+        details = row.get('details') or {}
+        # The two inventory formats carry unordered observations. Only keep
+        # measured values, without traversal indices or proof metadata.
+        inventory = details.get('hole_inventory') or {}
+        passages = [{k:v for k, v in item.items() if k not in ('face_indices', 'through_evidence')}
+                    for item in inventory.get('passages', ()) if isinstance(item, dict)]
+        observed.append((row['check_id'], row['measured'], observation_signature(details.get('observations') or []),
+                         observation_signature(passages)))
+    if not observed:
+        return None
+    data = json.dumps(sorted(observed), sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(data.encode()).hexdigest()
 
 
 class FrozenContract(BaseModel):

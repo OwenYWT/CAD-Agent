@@ -11,6 +11,14 @@ if TYPE_CHECKING:
     from app.freecad.contracts import FreeCADOperationPlan
 
 
+INSPECTION_DESCRIPTION = (
+    "Request fields=['inventory'] alone without objects to find omitted names. "
+    "For named objects inspect parameters, expressions, properties, constraints, geometry, topology and native references. "
+    "Page by offset and limit up to the recorded count. Use only returned edge/face selectors. "
+    "global_placement is a row-major 4x4 matrix from object-local to world. Unavailable measurements remain unknown."
+)
+
+
 class InspectionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     objects: list[str] = Field(default_factory=list, max_length=8)

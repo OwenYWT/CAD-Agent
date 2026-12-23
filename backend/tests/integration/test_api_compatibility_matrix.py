@@ -12,18 +12,17 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-import pytest_asyncio
 import websockets
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import text
 
 from app.config import settings
-from app.db import close_database, get_database_engine, tenant_transaction
+from app.db import tenant_transaction
 from app.domain.identity import api_key_principal
 from app.execution.composition import get_execution_backend
 from app.main import create_app
-from app.object_store import delete_object, reset_object_store_client
+from app.object_store import reset_object_store_client
 from app.principal_context import bind_principal
 from app.repositories.identity import ensure_principal
 from app.repositories.projects import create_project
@@ -47,6 +46,7 @@ RUN_EXTERNAL = (
 RUN_LLM = os.environ.get("CAD_AGENT_TEST_LLM") == "1"
 OWNER_KEY = "task10-api-owner-key"
 pytestmark = [
+    pytest.mark.usefixtures("clean_external_control_plane"),
     pytest.mark.skipif(
         not TEST_DATABASE_URL or not RUN_EXTERNAL,
         reason="real PostgreSQL, MinIO, Temporal, and Podman are required",
@@ -94,53 +94,6 @@ def migrated_database():
     yield
     for key, value in original.items():
         setattr(settings, key, value)
-
-
-@pytest_asyncio.fixture(scope="module", autouse=True, loop_scope="module")
-async def lifecycle(migrated_database):
-    yield
-    await close_database()
-    reset_temporal_client()
-    reset_object_store_client()
-    get_execution_backend.cache_clear()
-
-
-@pytest_asyncio.fixture(autouse=True, loop_scope="module")
-async def clean_control_plane():
-    if not TEST_DATABASE_URL or not RUN_EXTERNAL:
-        yield
-        return
-
-    async def clean() -> None:
-        async with get_database_engine().begin() as connection:
-            object_keys = list(
-                (
-                    await connection.execute(
-                        text(
-                            "SELECT object_key FROM artifacts "
-                            "UNION SELECT staging_object_key "
-                            "FROM artifact_uploads"
-                        )
-                    )
-                ).scalars()
-            )
-        for key in object_keys:
-            await delete_object(key)
-        async with get_database_engine().begin() as connection:
-            await connection.execute(
-                text(
-                    "TRUNCATE artifacts, artifact_uploads, change_sets, "
-                    "project_revisions, project_branches, outbox_messages, "
-                    "task_events, execution_attempts, step_runs, "
-                    "workflow_runs, usage_meter_entries, audit_records, "
-                    "project_memberships, projects, tenant_memberships, "
-                    "principals, tenants CASCADE"
-                )
-            )
-
-    await clean()
-    yield
-    await clean()
 
 
 async def _seed_project():

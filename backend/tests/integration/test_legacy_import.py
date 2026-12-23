@@ -9,14 +9,13 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-import pytest_asyncio
 from alembic import command
 from alembic.config import Config
 from botocore.exceptions import ClientError
 from sqlalchemy import text
 
 from app.config import settings
-from app.db import close_database, get_database_engine
+from app.db import get_database_engine
 from app.db import auth_transaction
 from app.migrations.legacy_import import (
     LegacyImportCollision,
@@ -30,10 +29,13 @@ from app.object_store import head_object
 
 ROOT = Path(__file__).resolve().parents[2]
 TEST_DATABASE_URL = os.environ.get("CAD_AGENT_TEST_DATABASE_URL", "")
-pytestmark = pytest.mark.skipif(
-    not TEST_DATABASE_URL or not settings.object_store_endpoint_url,
-    reason="real PostgreSQL and S3-compatible storage are required",
-)
+pytestmark = [
+    pytest.mark.usefixtures("database_engine_lifecycle"),
+    pytest.mark.skipif(
+        not TEST_DATABASE_URL or not settings.object_store_endpoint_url,
+        reason="real PostgreSQL and S3-compatible storage are required",
+    ),
+]
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -48,12 +50,6 @@ def migrated_database():
     command.upgrade(config, "head")
     yield
     settings.database_url = original
-
-
-@pytest_asyncio.fixture(scope="module", autouse=True, loop_scope="module")
-async def database_engine_lifecycle(migrated_database):
-    yield
-    await close_database()
 
 
 def _create_sources(root: Path) -> tuple[LegacySourcePaths, dict[str, str]]:

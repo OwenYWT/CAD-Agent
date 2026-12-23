@@ -1,5 +1,7 @@
 # 腾讯云部署验证报告
 
+> 2026-12-23 归档核对发现，本文 9 处引用的原件在仓库和本机验收记录中均未找到可核实的副本。下文“缺件”后的路径相对仓库的 `.gstack/qa-reports/`。原始结论和当时的失败项保留，缺少原件的结果暂时无法独立复核。
+
 部署于 2026-09-10 开始，2026-09-11 完成验证。新版入口：**https://www.wordswave.ai**。
 原 **https://wordswave.ai** 保留，原账号、项目和数据继续由旧站提供。
 
@@ -22,7 +24,7 @@
 源码为工作区快照，基于 Git HEAD `5a208af44ef7f164c0495d8c1f8fa15bbd06cbcc`，
 并包含其未提交改动。1154 个源码文件的归档 SHA-256：
 `ac8ecd2803a7cdfadb39d8001ab319c7ce4f4243379bc01cf8a49f82b1f8a296`。
-详细记录见 [源码 manifest](../../.gstack/qa-reports/tencent-20260910/source-manifest.json)。
+详细记录见 源码 manifest（缺件 `tencent-20260910/source-manifest.json`）。
 
 | 镜像 | 实际 OCI 摘要 |
 |---|---|
@@ -63,14 +65,14 @@ FCStd SHA-256：`f2da04232d9907d4fc3c64273d89a16286cf783d8be7a033f736284f81a613f
 
 主要证据：
 
-- [运行时探测](../../.gstack/qa-reports/tencent-20260910/runtime-probe.json)
-- [镜像源码核验](../../.gstack/qa-reports/tencent-20260910/image-source-verification.json)
-- [HTTP 与公网浏览器](../../.gstack/qa-reports/tencent-20260910/cloud-acceptance.json)
-- [独立 FCStd/STEP 测量](../../.gstack/qa-reports/tencent-20260910/independent-geometry.json)
-- [FEA 正反例](../../.gstack/qa-reports/tencent-20260910/cad-expansion-engineering-http.json)
-- [CAM 严格浏览器](../../.gstack/qa-reports/tencent-20260910/cad-expansion-cam-browser.json)
-- [重建后数据与浏览器恢复](../../.gstack/qa-reports/tencent-20260910/after-recreate-verification.json)
-- [重建后新 Worker 的实际执行](../../.gstack/qa-reports/tencent-20260910/after-recreate-worker.json)
+- 运行时探测（缺件 `tencent-20260910/runtime-probe.json`）
+- 镜像源码核验（缺件 `tencent-20260910/image-source-verification.json`）
+- HTTP 与公网浏览器（缺件 `tencent-20260910/cloud-acceptance.json`）
+- 独立 FCStd/STEP 测量（缺件 `tencent-20260910/independent-geometry.json`）
+- FEA 正反例（缺件 `tencent-20260910/cad-expansion-engineering-http.json`）
+- CAM 严格浏览器（缺件 `tencent-20260910/cad-expansion-cam-browser.json`）
+- 重建后数据与浏览器恢复（缺件 `tencent-20260910/after-recreate-verification.json`）
+- 重建后新 Worker 的实际执行（缺件 `tencent-20260910/after-recreate-worker.json`）
 
 ## 遇到的问题及处理
 

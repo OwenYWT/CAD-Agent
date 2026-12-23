@@ -4,33 +4,23 @@ from __future__ import annotations
 import hashlib
 import os
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
-import pytest_asyncio
-from alembic import command
-from alembic.config import Config
 from botocore.exceptions import ClientError, EndpointConnectionError
 from sqlalchemy import text
 
 from app.config import settings
-from app.db import close_database, get_database_engine, tenant_transaction
+from app.db import get_database_engine, tenant_transaction
 from app.domain.identity import user_principal
-from app.domain.runs import WorkflowStatus
 from app.object_store import (
     get_object,
     head_object,
     put_object,
     reset_object_store_client,
 )
-from app.repositories.identity import ensure_principal
-from app.repositories.projects import create_project
-from app.repositories.revisions import (
-    create_candidate_change_set,
-    create_initial_branch,
-)
+from app.repositories.revisions import create_candidate_change_set
 from app.services.artifact_commit import (
     ArtifactVerificationError,
     authorize_artifact_upload,
@@ -40,62 +30,22 @@ from app.services.artifact_commit import (
 from app.services.run_state import (
     IllegalTransition,
     StaleLease,
-    create_attempt,
-    create_step,
-    create_workflow,
     lease_attempt,
     request_workflow_cancellation,
     start_attempt,
-    transition_workflow,
 )
+from tests.postgres.model_scenarios import seed_model_attempt
 
 
-ROOT = Path(__file__).resolve().parents[2]
 TEST_DATABASE_URL = os.environ.get("CAD_AGENT_TEST_DATABASE_URL", "")
 RUN_MINIO = os.environ.get("CAD_AGENT_TEST_OBJECT_STORE") == "1"
-ORIGINAL_DATABASE_URL = settings.database_url
-pytestmark = pytest.mark.skipif(
-    not TEST_DATABASE_URL or not RUN_MINIO,
-    reason="real PostgreSQL and MinIO test configuration is required",
-)
-
-
-@pytest.fixture(scope="module", autouse=True)
-def migrated_database():
-    if not TEST_DATABASE_URL or not RUN_MINIO:
-        yield
-        return
-    settings.database_url = TEST_DATABASE_URL
-    config = Config(str(ROOT / "alembic.ini"))
-    config.set_main_option("sqlalchemy.url", TEST_DATABASE_URL)
-    command.upgrade(config, "head")
-    yield
-
-
-@pytest_asyncio.fixture(scope="module", autouse=True, loop_scope="module")
-async def database_engine_lifecycle(migrated_database):
-    settings.database_url = TEST_DATABASE_URL
-    yield
-    await close_database()
-    settings.database_url = ORIGINAL_DATABASE_URL
-
-
-@pytest_asyncio.fixture(autouse=True, loop_scope="module")
-async def clean_control_plane():
-    if not TEST_DATABASE_URL or not RUN_MINIO:
-        yield
-        return
-    async with get_database_engine().begin() as connection:
-        await connection.execute(
-            text(
-                "TRUNCATE artifacts, artifact_uploads, change_sets, "
-                "project_revisions, project_branches, outbox_messages, "
-                "task_events, execution_attempts, step_runs, workflow_runs, "
-                "usage_meter_entries, audit_records, project_memberships, "
-                "projects, tenant_memberships, principals, tenants CASCADE"
-            )
-        )
-    yield
+pytestmark = [
+    pytest.mark.usefixtures("clean_artifact_control_plane"),
+    pytest.mark.skipif(
+        not TEST_DATABASE_URL or not RUN_MINIO,
+        reason="real PostgreSQL and MinIO test configuration is required",
+    ),
+]
 
 
 async def _seed_active_attempt(*, lease_seconds: int = 60):
@@ -103,60 +53,10 @@ async def _seed_active_attempt(*, lease_seconds: int = 60):
     project_id = uuid4()
     now = datetime.now(timezone.utc)
     async with tenant_transaction(owner.tenant_id, owner.principal_id) as connection:
-        await ensure_principal(connection, owner)
-        await create_project(
-            connection,
-            project_id=project_id,
-            tenant_id=owner.tenant_id,
-            creator_principal_id=owner.principal_id,
-            name="Artifact project",
-            slug=f"artifact-{project_id.hex[:8]}",
-        )
-        workflow = await create_workflow(
-            connection,
-            tenant_id=owner.tenant_id,
-            project_id=project_id,
-            requested_by_principal_id=owner.principal_id,
-            kind="generate",
-            idempotency_key=f"artifact-workflow-{project_id}",
+        workflow, attempt, initial = await seed_model_attempt(
+            connection, owner, project_id, now,
+            prefix="artifact", kind="generate",
             request_payload={"prompt": "生成工装夹具"},
-        )
-        await transition_workflow(
-            connection,
-            workflow.workflow_id,
-            expected=WorkflowStatus.PENDING,
-            target=WorkflowStatus.PLANNING,
-            now=now,
-        )
-        await transition_workflow(
-            connection,
-            workflow.workflow_id,
-            expected=WorkflowStatus.PLANNING,
-            target=WorkflowStatus.RUNNING,
-            now=now,
-        )
-        step = await create_step(
-            connection,
-            tenant_id=owner.tenant_id,
-            workflow_id=workflow.workflow_id,
-            step_key="model",
-            step_index=1,
-            kind="mcad_model",
-        )
-        attempt = await create_attempt(
-            connection,
-            tenant_id=owner.tenant_id,
-            workflow_id=workflow.workflow_id,
-            step_id=step.step_id,
-            idempotency_key=f"artifact-attempt-{project_id}",
-            execution_payload={"runtime": "cadquery"},
-        )
-        initial = await create_initial_branch(
-            connection,
-            tenant_id=owner.tenant_id,
-            project_id=project_id,
-            created_by_principal_id=owner.principal_id,
-            branch_name="main",
             initial_manifest={"state": "empty"},
         )
         candidate = await create_candidate_change_set(

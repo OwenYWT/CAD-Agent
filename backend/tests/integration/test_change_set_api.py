@@ -8,24 +8,20 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-import pytest_asyncio
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import text
 
 from app.config import settings
-from app.db import close_database, get_database_engine, tenant_transaction
-from app.domain.identity import api_key_principal
+from app.db import get_database_engine, tenant_transaction
 from app.execution.composition import get_execution_backend
 from app.main import create_app
-from app.object_store import delete_object, reset_object_store_client
-from app.repositories.identity import ensure_principal
-from app.repositories.projects import create_project
-from app.repositories.revisions import create_initial_branch
+from app.object_store import reset_object_store_client
 from app.services.event_relay import change_set_workflow_id
 from app.temporal_client import get_temporal_client, reset_temporal_client
 from app.workers.workflow_worker import build_workflow_worker
 from app.workflows.temporal import McadExecutionRequest, start_mcad_workflow
+from tests.integration.durable_scenarios import box_execution, seed_project, wait_for_status
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,6 +34,7 @@ RUN_EXTERNAL = (
 OWNER_KEY = "task9-owner-api-key"
 OTHER_KEY = "task9-other-api-key"
 pytestmark = [
+    pytest.mark.usefixtures("clean_external_control_plane"),
     pytest.mark.skipif(
         not TEST_DATABASE_URL or not RUN_EXTERNAL,
         reason="real PostgreSQL, MinIO, Temporal, and Podman are required",
@@ -86,92 +83,6 @@ def migrated_database():
             setattr(settings, key, value)
 
 
-@pytest_asyncio.fixture(scope="module", autouse=True, loop_scope="module")
-async def lifecycle(migrated_database):
-    yield
-    await close_database()
-    reset_temporal_client()
-    reset_object_store_client()
-    get_execution_backend.cache_clear()
-
-
-@pytest_asyncio.fixture(autouse=True, loop_scope="module")
-async def clean_control_plane():
-    if not TEST_DATABASE_URL or not RUN_EXTERNAL:
-        yield
-        return
-
-    async def clean() -> None:
-        async with get_database_engine().begin() as connection:
-            object_keys = list(
-                (
-                    await connection.execute(
-                        text(
-                            "SELECT object_key FROM artifacts "
-                            "UNION SELECT staging_object_key FROM artifact_uploads"
-                        )
-                    )
-                ).scalars()
-            )
-        for key in object_keys:
-            await delete_object(key)
-        async with get_database_engine().begin() as connection:
-            await connection.execute(
-                text(
-                    "TRUNCATE artifacts, artifact_uploads, change_sets, "
-                    "project_revisions, project_branches, outbox_messages, "
-                    "task_events, execution_attempts, step_runs, workflow_runs, "
-                    "usage_meter_entries, audit_records, project_memberships, "
-                    "projects, tenant_memberships, principals, tenants CASCADE"
-                )
-            )
-
-    await clean()
-    yield
-    await clean()
-
-
-async def _seed_project():
-    owner = api_key_principal(OWNER_KEY)
-    project_id = uuid4()
-    async with tenant_transaction(
-        owner.tenant_id,
-        owner.principal_id,
-    ) as connection:
-        await ensure_principal(connection, owner)
-        await create_project(
-            connection,
-            project_id=project_id,
-            tenant_id=owner.tenant_id,
-            creator_principal_id=owner.principal_id,
-            name="Task 9 API project",
-            slug=f"task9-{project_id.hex[:12]}",
-        )
-        initial = await create_initial_branch(
-            connection,
-            tenant_id=owner.tenant_id,
-            project_id=project_id,
-            created_by_principal_id=owner.principal_id,
-            branch_name="main",
-            initial_manifest={"state": "empty"},
-        )
-    return owner, project_id, initial
-
-
-def _box_execution() -> McadExecutionRequest:
-    return McadExecutionRequest(
-        step_key="model",
-        kind="mcad_model",
-        operation="generate",
-        mode="3d",
-        source_code=(
-            "import cadquery as cq\n"
-            "result = cq.Workplane('XY').box(24, 16, 6)\n"
-        ),
-        timeout_seconds=60,
-    )
-
-
 def _slow_execution() -> McadExecutionRequest:
     return McadExecutionRequest(
         step_key="model",
@@ -186,23 +97,6 @@ def _slow_execution() -> McadExecutionRequest:
         ),
         timeout_seconds=60,
     )
-
-
-async def _wait_for_status(owner, workflow_id, expected: set[str], timeout=40):
-    deadline = asyncio.get_running_loop().time() + timeout
-    while asyncio.get_running_loop().time() < deadline:
-        async with tenant_transaction(
-            owner.tenant_id,
-            owner.principal_id,
-        ) as connection:
-            status = await connection.scalar(
-                text("SELECT status FROM workflow_runs WHERE id=:id"),
-                {"id": workflow_id},
-            )
-        if status in expected:
-            return status
-        await asyncio.sleep(0.1)
-    raise AssertionError(f"workflow did not reach {expected}")
 
 
 @pytest.mark.asyncio(loop_scope="module")
@@ -226,7 +120,7 @@ async def test_requirement_preview_is_authenticated_read_only_and_does_not_infer
 
 @pytest.mark.asyncio(loop_scope="module")
 async def test_real_change_set_api_accepts_signals_commits_and_reads_revision():
-    owner, project_id, initial = await _seed_project()
+    owner, project_id, initial = await seed_project(OWNER_KEY, name="Task 9 API project", slug_prefix="task9")
     temporal = await get_temporal_client()
     app = create_app()
     headers = {"Authorization": f"Bearer {OWNER_KEY}"}
@@ -243,9 +137,9 @@ async def test_real_change_set_api_accepts_signals_commits_and_reads_revision():
             kind="generate",
             idempotency_key=f"task9-{project_id}",
             objective="生成 24×16×6 mm 实体",
-            primary=_box_execution(),
+            primary=box_execution(24, 16, 6),
         )
-        assert await _wait_for_status(
+        assert await wait_for_status(
             owner,
             workflow_id,
             {"waiting_confirmation"},
@@ -417,7 +311,7 @@ async def test_real_change_set_api_accepts_signals_commits_and_reads_revision():
 
 @pytest.mark.asyncio(loop_scope="module")
 async def test_real_manual_accept_commit_reject_and_request_change_apis():
-    owner, project_id, initial = await _seed_project()
+    owner, project_id, initial = await seed_project(OWNER_KEY, name="Task 9 API project", slug_prefix="task9")
     temporal = await get_temporal_client()
     app = create_app()
     headers = {"Authorization": f"Bearer {OWNER_KEY}"}
@@ -433,10 +327,10 @@ async def test_real_manual_accept_commit_reject_and_request_change_apis():
             kind="generate",
             idempotency_key=f"manual-review-{project_id}",
             objective="生成后由独立审查接口提交",
-            primary=_box_execution(),
+            primary=box_execution(24, 16, 6),
             commit_after_confirmation=False,
         )
-        assert await _wait_for_status(
+        assert await wait_for_status(
             owner,
             workflow_id,
             {"waiting_confirmation"},
@@ -494,9 +388,9 @@ async def test_real_manual_accept_commit_reject_and_request_change_apis():
                 kind="generate",
                 idempotency_key=f"{action}-{project_id}-{index}",
                 objective=f"验证 {action} 审查动作",
-                primary=_box_execution(),
+                primary=box_execution(24, 16, 6),
             )
-            assert await _wait_for_status(
+            assert await wait_for_status(
                 owner,
                 next_workflow_id,
                 {"waiting_confirmation"},
@@ -523,7 +417,7 @@ async def test_real_manual_accept_commit_reject_and_request_change_apis():
 
 @pytest.mark.asyncio(loop_scope="module")
 async def test_real_task_cancel_api_stops_execution_without_artifacts():
-    owner, project_id, initial = await _seed_project()
+    owner, project_id, initial = await seed_project(OWNER_KEY, name="Task 9 API project", slug_prefix="task9")
     temporal = await get_temporal_client()
     app = create_app()
     headers = {"Authorization": f"Bearer {OWNER_KEY}"}
@@ -541,7 +435,7 @@ async def test_real_task_cancel_api_stops_execution_without_artifacts():
             objective="通过任务 API 取消长时间建模",
             primary=_slow_execution(),
         )
-        assert await _wait_for_status(
+        assert await wait_for_status(
             owner,
             workflow_id,
             {"running"},

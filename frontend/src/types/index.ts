@@ -518,6 +518,17 @@ export interface StructuredExecutionError {
   evidence: Record<string, string | number | boolean | null>;
 }
 
+export interface TaskArtifact {
+  id: string;
+  revision_id: string;
+  artifact_kind: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  download_url: string;
+}
+
 export interface DurableTaskSnapshot {
   diagnostic_kind?: "constraint" | "planning" | "geometry";
   recovery_question?: {question_id:string; question:string; part_references?:DesignBrief["part_references"]};
@@ -543,16 +554,7 @@ export interface DurableTaskSnapshot {
   error?: StructuredExecutionError | null;
   parameters?: CADParameter[];
   parameter_state_sha256?: string | null;
-  artifacts?: {
-    id: string;
-    revision_id: string;
-    artifact_kind: string;
-    filename: string;
-    content_type: string;
-    size_bytes: number;
-    sha256: string;
-    download_url: string;
-  }[];
+  artifacts?: TaskArtifact[];
   change_set?: {
     id: string;
     status: string;

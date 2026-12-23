@@ -37,7 +37,15 @@ test("conversational writes and clarification carry durable workflow identity", 
     SOCKET,
     /type: "resume_run"[\s\S]*\.\.\.identity[\s\S]*idempotency_key:/,
   );
-  assert.match(SOCKET, /code: panel\?\.result\?\.code \|\| ""/);
+  assert.match(SOCKET, /type: "modify_part"[\s\S]*code: viewedResult\.code[\s\S]*assembly_parts: viewedResult\.assembly_parts/);
+});
+
+test("reconnect recovers pending and running tasks without resending panel source", () => {
+  const sidebar = readFileSync(join(ROOT, "frontend/src/components/project/ProjectSidebar.tsx"), "utf8");
+  assert.doesNotMatch(SOCKET + sidebar, /restore_context|restoreContext/);
+  assert.match(SOCKET, /"recover_submission"[\s\S]*idempotency_key:pending\.idempotency_key/);
+  assert.match(SOCKET, /"restore_task"[\s\S]*workflow_run_id: panel\.durable\?\.workflowRunId/);
+  assert.match(sidebar, /loadSession\(project\.sessionId, project\.panels\)[\s\S]*applyDurableSnapshot\(panel\.taskSnapshot, panel\.id\)/);
 });
 
 

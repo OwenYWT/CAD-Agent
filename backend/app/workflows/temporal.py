@@ -135,6 +135,7 @@ def mcad_agent_v2_request_payload(
     revision_restore: FreeCADRevisionRestoreV1 | None = None,
     expected_state_version: int | None = None,
     clarifications: list[dict[str, Any]] | None = None,
+    review_draft_event_id: UUID | None = None,
 ) -> dict[str, Any]:
     """Canonical immutable V2 payload used by WorkflowRun idempotency."""
     payload = {
@@ -147,6 +148,8 @@ def mcad_agent_v2_request_payload(
         "output_formats": list(output_formats),
         "confirmation_timeout_seconds": confirmation_timeout_seconds,
     }
+    if review_draft_event_id is not None:
+        payload["review_draft_event_id"] = str(review_draft_event_id)
     if clarifications:
         payload["clarifications"] = clarifications
     if modeling_backend != "cadquery":
@@ -186,6 +189,7 @@ async def start_mcad_agent_v2_workflow(
     revision_restore: FreeCADRevisionRestoreV1 | None = None,
     expected_state_version: int | None = None,
     clarifications: list[dict[str, Any]] | None = None,
+    review_draft_event_id: UUID | None = None,
     native_import_bytes: bytes | None = None,
 ) -> tuple[UUID, WorkflowHandle | None]:
     """Fail closed on V2 readiness, persist once, then start V2 idempotently."""
@@ -205,6 +209,7 @@ async def start_mcad_agent_v2_workflow(
         operation_context=operation_context,
         structured_modification=structured_modification,
         clarifications=clarifications,
+        review_draft_event_id=review_draft_event_id,
         revision_restore=revision_restore,
         expected_state_version=expected_state_version,
     )
@@ -264,6 +269,7 @@ async def start_mcad_agent_v2_workflow(
             operation_context=operation_context,
             structured_modification=structured_modification,
             clarifications=clarifications,
+            review_draft_event_id=review_draft_event_id,
             revision_restore=revision_restore,
             objective=objective,
             existing_code=existing_code,

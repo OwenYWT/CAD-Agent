@@ -1,5 +1,6 @@
 ﻿from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import perf_counter
@@ -46,6 +47,13 @@ def ensure_timeline_fields(step: StepUpdate) -> StepUpdate:
         part_index=step.part_index,
         total_parts=step.total_parts,
     )
+
+
+async def call_step(on_step, step: StepUpdate):
+    result = on_step(ensure_timeline_fields(step))
+    if asyncio.iscoroutine(result):
+        await result
+
 
 def make_step(
     step: str,

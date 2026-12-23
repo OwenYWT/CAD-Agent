@@ -43,7 +43,6 @@ from app.workflows.handlers import legacy_modeling
 from app.workflows.handlers import engineering
 from app.workflows.handlers import review
 from app.workflows.handlers import lifecycle
-from app.workflows.errors import planning_error
 from app.workflows.logical_steps import _stored_agent_step_result, _start_agent_logical_step, _complete_agent_logical_step
 from app.db import tenant_transaction
 from app.repositories.agent_candidates import get_staging_manifest_for_step

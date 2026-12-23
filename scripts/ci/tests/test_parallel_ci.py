@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from scripts.architecture.check_boundaries import structural_violations
 from scripts.ci.require_regression import ROOT, required_jobs
 from scripts.ci.require_test_report import required_cases, validate_durable_shard
 from scripts.ci.shards import BROWSER, CORE, REPLAY_SEEDS, core_groups, physical_jobs, shard_reports
@@ -41,6 +42,16 @@ def test_durable_receipt_requires_the_full_inventory_and_only_owned_tests(tmp_pa
     ET.ElementTree(suite).write(report)
     with pytest.raises(ValueError, match='outside'):
         validate_durable_shard(report, 'a')
+
+
+def test_file_owners_detect_deleted_files_and_allow_owned_test_scripts(tmp_path):
+    source = "backend/tests/e2e/owned.py"
+    config = {"file_owners": {source: "test"}, "modules": {"test": {}}}
+    assert f"stale-ownership|{source}" in structural_violations(tmp_path, config)
+    path = tmp_path / source
+    path.parent.mkdir(parents=True)
+    path.touch()
+    assert structural_violations(tmp_path, config) == {}
 
 
 def test_each_original_report_has_an_owner_and_each_shard_has_receipts():

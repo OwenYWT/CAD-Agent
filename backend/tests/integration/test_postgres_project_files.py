@@ -8,14 +8,12 @@ from uuid import uuid4
 
 import httpx
 import pytest
-import pytest_asyncio
 from alembic import command
 from alembic.config import Config
 
 from app.main import create_app
 from app.storage import auth
 from app.config import settings
-from app.db import close_database
 from app.domain.identity import user_principal
 from app.object_store import get_object
 from app.principal_context import bind_principal
@@ -31,10 +29,13 @@ from app.storage.file_ownership import (
 
 ROOT = Path(__file__).resolve().parents[2]
 TEST_DATABASE_URL = os.environ.get("CAD_AGENT_TEST_DATABASE_URL", "")
-pytestmark = pytest.mark.skipif(
-    not TEST_DATABASE_URL or not settings.object_store_endpoint_url,
-    reason="real PostgreSQL and S3-compatible storage are required",
-)
+pytestmark = [
+    pytest.mark.usefixtures("database_engine_lifecycle"),
+    pytest.mark.skipif(
+        not TEST_DATABASE_URL or not settings.object_store_endpoint_url,
+        reason="real PostgreSQL and S3-compatible storage are required",
+    ),
+]
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -59,12 +60,6 @@ def migrated_database(tmp_path_factory):
         settings.durable_control_plane_enabled,
         settings.file_storage_dir,
     ) = original
-
-
-@pytest_asyncio.fixture(scope="module", autouse=True, loop_scope="module")
-async def database_engine_lifecycle(migrated_database):
-    yield
-    await close_database()
 
 
 @pytest.mark.asyncio(loop_scope="module")

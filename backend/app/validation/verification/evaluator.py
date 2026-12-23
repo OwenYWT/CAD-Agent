@@ -4,7 +4,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from app.geometry_ir.contracts import Axis
+from app.geometry_ir.contracts import Axis, mapping_view
 from app.geometry_ir.identity import feature_candidates, slug_identifier, unique_identifier
 from app.validation.durable_geometry import DurableGeometryReport
 
@@ -32,17 +32,6 @@ _DIMENSION_TOKEN_MAP: tuple[tuple[str, VerificationType], ...] = (
     ("mass", VerificationType.MASS),
     ("overall", VerificationType.OVERALL_DIMENSION),
 )
-
-
-def _mapping_view(value: Any) -> Mapping[str, Any]:
-    if value is None:
-        return {}
-    if isinstance(value, Mapping):
-        return value
-    model_dump = getattr(value, "model_dump", None)
-    if callable(model_dump):
-        return model_dump(mode="python")
-    raise TypeError(f"unsupported plan-like object: {type(value)!r}")
 
 
 def _slugify(value: str) -> str:
@@ -79,22 +68,22 @@ def _match_feature_id(text: str, candidates: Sequence[tuple[str, str]]) -> str |
 
 def _dimension_sources(plan_data: Mapping[str, Any]) -> list[tuple[str, float | None, str | None, str]]:
     sources: list[tuple[str, float | None, str | None, str]] = []
-    design_brief = _mapping_view(plan_data.get("design_brief"))
+    design_brief = mapping_view(plan_data.get("design_brief"))
     for item in design_brief.get("critical_dimensions") or []:
-        dimension = _mapping_view(item)
+        dimension = mapping_view(item)
         name = str(dimension.get("name") or "dimension")
         value = dimension.get("value")
         sources.append((name, float(value) if value is not None else None, None, "required"))
     for name, value in (plan_data.get("dimensions") or {}).items():
         sources.append((str(name), float(value) if value is not None else None, None, "required"))
-    modification_plan = _mapping_view(plan_data.get("modification_plan"))
+    modification_plan = mapping_view(plan_data.get("modification_plan"))
     for name, value in (modification_plan.get("target_params") or {}).items():
         sources.append((str(name), float(value) if value is not None else None, None, "required"))
     return sources
 
 
 def _advisory_sources(plan_data: Mapping[str, Any]) -> list[tuple[str, VerificationType]]:
-    design_brief = _mapping_view(plan_data.get("design_brief"))
+    design_brief = mapping_view(plan_data.get("design_brief"))
     texts = [
         *(str(item) for item in design_brief.get("acceptance_criteria") or ()),
         *(str(item) for item in design_brief.get("printability_targets") or ()),
@@ -113,8 +102,8 @@ def _advisory_sources(plan_data: Mapping[str, Any]) -> list[tuple[str, Verificat
 
 
 def build_verification_targets(plan_like: Any) -> tuple[VerificationTarget, ...]:
-    plan_data = _mapping_view(plan_like)
-    if _mapping_view(plan_data.get("design_brief")).get("design_state") or plan_data.get("design_state"):
+    plan_data = mapping_view(plan_like)
+    if mapping_view(plan_data.get("design_brief")).get("design_state") or plan_data.get("design_state"):
         # The authoritative probes and observations live in report.acceptance.
         # The legacy projection only supports label-derived scalar targets.
         return ()

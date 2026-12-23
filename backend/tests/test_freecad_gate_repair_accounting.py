@@ -3,8 +3,34 @@ import pytest
 from temporalio.exceptions import ApplicationError
 
 from app.workflows.work_accounting import WorkAccounting, WorkBudgetPolicy
+from app.agent.durable_repair import decide_repair
+from app.validation.feature_evidence import failed_measurement_signature, observation_signature
 from tests.test_acceptance_validation_repairs import GateRun, arguments
 from tests.test_cad_intelligence_layers import _sample_report
+
+
+def test_observation_order_preserves_face_pairing_and_vector_axes():
+    row = dict(centers=[[1, 2], [3, 4]], sizes=[[2, 4], [4, 8]], radial=[{'radius': 1}, {'radius': 2}])
+    expected = observation_signature([row])
+    assert observation_signature([{k:v[::-1] for k, v in row.items()}]) == expected
+    for key in row:
+        assert observation_signature([{**row, key:row[key][::-1]}]) != expected
+    assert observation_signature([{**row, 'centers':[[2, 1], [3, 4]]}]) != expected
+
+
+def test_measured_passages_and_repair_signatures_ignore_evidence_ids_but_preserve_depth():
+    def signature(depth, index):
+        passage = dict(depth=depth, through=False, face_indices=[index], through_evidence={'id': index})
+        return failed_measurement_signature([dict(check_id='opening', outcome='failed', measured=[0],
+            details=dict(hole_inventory={'selected_indices':[index], 'passages':[passage]}))])
+
+    assert signature(4, 1) == signature(4, 2) != signature(5, 1)
+    args = dict(category='validation', error_code='geometry_validation_failed',
+                error_message='Geometry validation failed. opening: failed', runtime_error_type='GeometryError')
+    first = decide_repair(**args, operation_id=signature(4, 1), repair_count=0, seen_signatures=())
+    retry = dict(**args, repair_count=1, seen_signatures=(first.signature,))
+    assert not decide_repair(**retry, operation_id=signature(4, 2)).repairable
+    assert decide_repair(**retry, operation_id=signature(5, 2)).repairable
 
 
 class GeometrySequence(GateRun):
@@ -181,3 +207,38 @@ async def test_geometry_stops_before_repeating_frozen_readings_or_retrying_initi
     names = [name for name, _, _ in flow.calls]
     assert names.count('agent_v2.repair_operations') == (1 if repeat_reading else 2)
     assert names.count('agent_v2.execute_freecad') == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('enabled,changed', [(False, True), (True, True), (True, False)])
+async def test_geometry_progress_uses_actual_observations_when_predicate_stays_false(enabled, changed):
+    class Inventory(GeometrySequence):
+        async def _activity(self, name, payload, **kwargs):
+            result = await super()._activity(name, payload, **kwargs)
+            if name == 'agent_v2.validate_geometry':
+                n = sum(call[0] == name for call in self.calls)
+                count = n + 1 if changed else 2
+                rows = [dict(center=[x, 8], diameter=6, through=True) for x in range(count)]
+                result['report']['acceptance'] = {'contract_sha256':'0'*64, 'evidence':[
+                    dict(check_id='mount', method='analytic_surface_inventory', outcome=result['outcome'],
+                         measured=[int(count == 4)], details={'observations': rows if n == 1 else rows[::-1]})]}
+            if name == 'agent_v2.repair_operations':
+                failure = payload['failure']
+                decision = decide_repair(category=failure['category'], error_code=failure['error_code'],
+                    error_message=failure['error_message'], runtime_error_type=failure['runtime_error_type'],
+                    operation_id=failure.get('measurement_signature'), repair_count=payload['repair_index']-1,
+                    seen_signatures=tuple(payload['seen_signatures']))
+                assert decision.repairable
+                result.update(source_hash=f"source-{payload['repair_index']}", signature=decision.signature)
+            return result
+
+    flow = Inventory(['failed', 'failed', 'passed'])
+    flow._geometry_progress = True
+    flow._review_workspace = enabled
+    gate = flow._geometry_gate(**arguments('geometry', budget=2), expected_dimensions={})
+    if enabled and changed:
+        assert (await gate)['geometry']['outcome'] == 'passed'
+    else:
+        with pytest.raises(ApplicationError) as stopped:
+            await gate
+        assert stopped.value.type == 'agent_acceptance_review_required'

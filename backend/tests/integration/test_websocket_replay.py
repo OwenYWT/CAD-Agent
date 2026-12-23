@@ -12,7 +12,6 @@ from uuid import uuid4
 
 import httpx
 import pytest
-import pytest_asyncio
 import websockets
 from alembic import command
 from alembic.config import Config
@@ -20,16 +19,13 @@ from sqlalchemy import text
 from websockets.exceptions import InvalidHandshake
 
 from app.config import settings
-from app.db import close_database, get_database_engine, tenant_transaction
-from app.domain.identity import api_key_principal
+from app.db import get_database_engine, tenant_transaction
 from app.execution.composition import get_execution_backend
-from app.object_store import delete_object, reset_object_store_client
-from app.repositories.identity import ensure_principal
-from app.repositories.projects import create_project
-from app.repositories.revisions import create_initial_branch
+from app.object_store import reset_object_store_client
 from app.temporal_client import get_temporal_client, reset_temporal_client
 from app.workers.workflow_worker import build_workflow_worker
-from app.workflows.temporal import McadExecutionRequest, start_mcad_workflow
+from app.workflows.temporal import start_mcad_workflow
+from tests.integration.durable_scenarios import box_execution, seed_project, wait_for_status
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,6 +38,7 @@ RUN_EXTERNAL = (
 OWNER_KEY = "task9-ws-owner-api-key"
 OTHER_KEY = "task9-ws-other-api-key"
 pytestmark = [
+    pytest.mark.usefixtures("clean_external_control_plane"),
     pytest.mark.skipif(
         not TEST_DATABASE_URL or not RUN_EXTERNAL,
         reason="real PostgreSQL, MinIO, Temporal, and Podman are required",
@@ -85,51 +82,6 @@ def migrated_database():
     settings.sandbox_runtime = original["sandbox_runtime"]
     settings.sandbox_command = original["sandbox_command"]
     settings.sandbox_image = original["sandbox_image"]
-
-
-@pytest_asyncio.fixture(scope="module", autouse=True, loop_scope="module")
-async def lifecycle(migrated_database):
-    yield
-    await close_database()
-    reset_temporal_client()
-    reset_object_store_client()
-    get_execution_backend.cache_clear()
-
-
-@pytest_asyncio.fixture(autouse=True, loop_scope="module")
-async def clean_control_plane():
-    if not TEST_DATABASE_URL or not RUN_EXTERNAL:
-        yield
-        return
-
-    async def clean() -> None:
-        async with get_database_engine().begin() as connection:
-            object_keys = list(
-                (
-                    await connection.execute(
-                        text(
-                            "SELECT object_key FROM artifacts "
-                            "UNION SELECT staging_object_key FROM artifact_uploads"
-                        )
-                    )
-                ).scalars()
-            )
-        for key in object_keys:
-            await delete_object(key)
-        async with get_database_engine().begin() as connection:
-            await connection.execute(
-                text(
-                    "TRUNCATE artifacts, artifact_uploads, change_sets, "
-                    "project_revisions, project_branches, outbox_messages, "
-                    "task_events, execution_attempts, step_runs, workflow_runs, "
-                    "usage_meter_entries, audit_records, project_memberships, "
-                    "projects, tenant_memberships, principals, tenants CASCADE"
-                )
-            )
-
-    await clean()
-    yield
-    await clean()
 
 
 def _available_port() -> int:
@@ -205,64 +157,6 @@ async def _stop_api(process) -> None:
         await process.wait()
 
 
-async def _seed_project():
-    owner = api_key_principal(OWNER_KEY)
-    project_id = uuid4()
-    async with tenant_transaction(
-        owner.tenant_id,
-        owner.principal_id,
-    ) as connection:
-        await ensure_principal(connection, owner)
-        await create_project(
-            connection,
-            project_id=project_id,
-            tenant_id=owner.tenant_id,
-            creator_principal_id=owner.principal_id,
-            name="Task 9 WebSocket project",
-            slug=f"task9-ws-{project_id.hex[:12]}",
-        )
-        initial = await create_initial_branch(
-            connection,
-            tenant_id=owner.tenant_id,
-            project_id=project_id,
-            created_by_principal_id=owner.principal_id,
-            branch_name="main",
-            initial_manifest={"state": "empty"},
-        )
-    return owner, project_id, initial
-
-
-def _box_execution() -> McadExecutionRequest:
-    return McadExecutionRequest(
-        step_key="model",
-        kind="mcad_model",
-        operation="generate",
-        mode="3d",
-        source_code=(
-            "import cadquery as cq\n"
-            "result = cq.Workplane('XY').box(18, 12, 4)\n"
-        ),
-        timeout_seconds=60,
-    )
-
-
-async def _wait_for_status(owner, workflow_id, expected: set[str], timeout=40):
-    deadline = asyncio.get_running_loop().time() + timeout
-    while asyncio.get_running_loop().time() < deadline:
-        async with tenant_transaction(
-            owner.tenant_id,
-            owner.principal_id,
-        ) as connection:
-            status = await connection.scalar(
-                text("SELECT status FROM workflow_runs WHERE id=:id"),
-                {"id": workflow_id},
-            )
-        if status in expected:
-            return status
-        await asyncio.sleep(0.1)
-    raise AssertionError(f"workflow did not reach {expected}")
-
-
 async def _recv_json(socket):
     return json.loads(await asyncio.wait_for(socket.recv(), timeout=20))
 
@@ -274,7 +168,7 @@ def _auth_protocol(token: str) -> str:
 
 @pytest.mark.asyncio(loop_scope="module")
 async def test_real_websocket_replay_reconnect_slow_consumer_auth_and_retention():
-    owner, project_id, initial = await _seed_project()
+    owner, project_id, initial = await seed_project(OWNER_KEY, name="Task 9 WebSocket project", slug_prefix="task9-ws")
     temporal = await get_temporal_client()
     port = _available_port()
     api = await _start_api(port)
@@ -290,9 +184,9 @@ async def test_real_websocket_replay_reconnect_slow_consumer_auth_and_retention(
                 kind="generate",
                 idempotency_key=f"task9-ws-{project_id}",
                 objective="生成 18×12×4 mm 实体并验证事件回放",
-                primary=_box_execution(),
+                primary=box_execution(18, 12, 4),
             )
-            assert await _wait_for_status(
+            assert await wait_for_status(
                 owner,
                 workflow_id,
                 {"waiting_confirmation"},
@@ -474,7 +368,7 @@ async def test_shared_task_membership_disconnect_and_revocation(monkeypatch):
     from app.services.run_state import create_workflow
     from app.storage import auth
 
-    owner, project, branch = await _seed_project()
+    owner, project, branch = await seed_project(OWNER_KEY, name="Task 9 WebSocket project", slug_prefix="task9-ws")
     user = await auth.create_user(f"13{uuid4().int % 10**9:09d}", "test-password-1234", "invite")
     member = await reconcile_authenticated_user(user)
     token = await auth.create_session_token(user["id"])

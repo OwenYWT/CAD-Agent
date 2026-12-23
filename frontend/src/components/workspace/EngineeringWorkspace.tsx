@@ -80,7 +80,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
     (state) => state.applyDurableChangeSet,
   );
   const addPanel = useSessionStore((state) => state.addPanel);
-  const { connectionState, sendMessage, executeCode, restoreRevision, resumeRun, restoreContext, modifyPart, modifyParameters, cancelGeneration, cancelPending, reconnect, streamNotice, pendingRequest, retryPendingSubmission } = useWebSocket();
+  const { connectionState, sendMessage, executeCode, restoreRevision, resumeRun, modifyPart, modifyParameters, cancelGeneration, cancelPending, reconnect, streamNotice, pendingRequest, retryPendingSubmission } = useWebSocket();
   const [snapshotEvidence, setSnapshotEvidence] = useState<ModelSnapshotDetail | null>(null);
   const [analysisByRequest, setAnalysisByRequest] = useState<Record<string, DesignAnalysis>>({});
   const hydratedPanel = useMemo(() => {
@@ -573,7 +573,6 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
             onNewProject={createProject}
             onSettings={() => setSettingsOpen(true)}
             onUserUpdate={onUserUpdate}
-            restoreContext={restoreContext}
             user={user}
           />
           <div className="ww-app-main">
@@ -706,7 +705,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
         mobilePreviewOpen={modelOpen || view !== "mechanical"}
         onAgentCollapse={() => setAgentCollapsed(false)}
         onInspectorCollapse={closeDrawer}
-        sidebar={<ProjectSidebar collapsed={sidebarCollapsed} mobileOpen={mobileSidebar} onCollapse={() => setSidebarCollapsed((value) => !value)} onLogout={() => guardDraft(onLogout)} onMobileClose={() => setMobileSidebar(false)} onNavigate={navigate} onNewProject={createProject} onSettings={() => setSettingsOpen(true)} onUserUpdate={onUserUpdate} restoreContext={restoreContext} user={user} />}
+        sidebar={<ProjectSidebar collapsed={sidebarCollapsed} mobileOpen={mobileSidebar} onCollapse={() => setSidebarCollapsed((value) => !value)} onLogout={() => guardDraft(onLogout)} onMobileClose={() => setMobileSidebar(false)} onNavigate={navigate} onNewProject={createProject} onSettings={() => setSettingsOpen(true)} onUserUpdate={onUserUpdate} user={user} />}
       >
         {view === "overview" ? <ProjectFlow onOpenStage={openStage} project={model.project} stages={model.stages} task={model.task} /> : null}
         {view === "simulation" ? <section className="ww-design-page ww-analysis" aria-label="结构仿真工作台">

@@ -44,6 +44,7 @@ frontend/dist/
 
 # Test / cache
 .pytest_cache/
+.ruff_cache/
 .coverage
 htmlcov/
 .mypy_cache/
@@ -51,9 +52,7 @@ htmlcov/
 # ChromaDB
 chroma_data/
 
-# .NET build artifacts (plugins)
-[Bb]in/
-[Oo]bj/
+# Retired plugin binaries and local QA archives
 *.dll
 *.pdb
 *.baml

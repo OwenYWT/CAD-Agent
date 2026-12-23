@@ -14,12 +14,11 @@ from app.domain.requirement_basis import (
     blocking_design_question, generation_formats, missing_drawing_reference, drawing_checks, stated_drawing_spans,
 )
 from app.execution.canonical import canonical_sha256
-from app.repositories.runs import append_workflow_event
+from app.repositories.runs import append_workflow_event, event_payload_will_change, frozen_operation_version
 from app.freecad.state_contract import ParameterStateError, compile_parameter_operation_plan
 from app.models.schemas import CADPlan, DesignQuestion, ManufacturingProfile, ModificationPlan
 from app.workflows.logical_steps import _stored_agent_step_result, _start_agent_logical_step, _complete_agent_logical_step, _fail_agent_logical_step
 from app.workflows.inputs import _agent_v2_request
-from app.workflows.handlers.legacy_modeling import plan
 from app.workflows.revision_inputs import _freecad_revision_artifact
 from app.workflows.revision_inputs import _freecad_revision_state
 from app.workflows.errors import planning_error
@@ -113,12 +112,46 @@ def modification_acceptance_options(request, payload, *, sources, base_state):
     return result
 
 
+async def _save_review_draft(request, draft):
+    data = draft.model_dump(mode='json')
+    digest = canonical_sha256(data)
+    key = f'review-draft-{digest}'
+    async with tenant_transaction(request.tenant_id, request.principal_id) as conn:
+        if await _stored_agent_step_result(conn, workflow_id=request.workflow_run_id,
+                                           event_type='agent.requirements.draft', step_key=key):
+            return
+        # Never advertise a redacted projection as a resumable proposal.
+        snapshot = {'step_key': key, 'revision': len(draft.history)}
+        if not event_payload_will_change(data):
+            snapshot.update(draft=data, digest=digest)
+        await append_workflow_event(conn, tenant_id=request.tenant_id, workflow_id=request.workflow_run_id,
+            event_type='agent.requirements.draft', payload=snapshot)
+
+
+async def _read_review_draft(request):
+    async with tenant_transaction(request.tenant_id, request.principal_id) as conn:
+        event = await conn.scalar(text("""
+            SELECT e.payload FROM task_events e JOIN workflow_runs w ON w.id=e.workflow_run_id
+            WHERE e.id=:event AND e.event_type='agent.requirements.draft'
+              AND w.status IN ('failed','timed_out','cancelled')
+              AND w.tenant_id=:tenant AND w.requested_by_principal_id=:principal
+              AND w.project_id=:project AND w.request_payload->>'branch_id'=:branch
+              AND w.request_payload->>'expected_base_revision_id'=:base
+        """), dict(event=request.review_draft_event_id, tenant=request.tenant_id,
+                    principal=request.principal_id, project=request.project_id,
+                    branch=str(request.branch_id), base=str(request.expected_base_revision_id)))
+    if not event or 'draft' not in event or event.get('digest') != canonical_sha256(event['draft']):
+        raise ValueError('Planning draft is unavailable or differs from the saved version')
+    return event['draft']
+
+
 async def agent_requirements(payload: dict[str, Any], *, durable_planner: DurableAgentPlanner) -> dict[str, Any]:
     request = _agent_v2_request(payload)
     tenant_id = request.tenant_id
     principal_id = request.principal_id
     workflow_id = request.workflow_run_id
     clarifications = payload.get('clarifications', [])
+    collaborative = payload.get('review_workspace_v1', False)
     step_key = 'agent-requirements'
     question_key = f'{step_key}-question-{len(clarifications)}'
     event_type = "agent.requirements.completed"
@@ -141,6 +174,9 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
         )
         if replay is not None:
             return replay
+        if collaborative and request.document_queue and request.expected_state_version is None:
+            frozen_version = await frozen_operation_version(connection, workflow_id)
+            request = request.model_copy(update={'expected_state_version': frozen_version})
         step_id = await _start_agent_logical_step(
             connection,
             tenant_id=tenant_id,
@@ -200,9 +236,12 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
                 # plan_requirements serializes this document with the other
                 # inputs. Passing JSON text would escape it a second time.
                 model_context = bounded_agent_context(base_state) if base_state is not None else request.existing_code
+            draft = await _read_review_draft(request) if request.review_draft_event_id else None
             requirements, formats = await plan_requirements(
                 durable_planner.planner, request, clarifications, previous=previous, base_state=base_state,
-                document=model_context, references=references, prior_edits=edits, base_formats=base_formats)
+                document=model_context, references=references, prior_edits=edits, base_formats=base_formats,
+                collaborative=collaborative, resume=draft,
+                save_draft=lambda data: _save_review_draft(request, data))
             if isinstance(requirements, (CADPlan, ModificationPlan)) and requirements.manufacturing_profile:
                 profile = requirements.manufacturing_profile.model_dump(mode='json')
         elif request.operation == "generate" and missing_drawing_reference(request.objective,
@@ -346,7 +385,9 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
             provider = get_last_chat_completion_provenance()
             if provider is None:
                 raise ValueError('原生文档 Agent 规划缺少真实模型调用记录')
-            provenance = {**provider, 'context_sha256': hashlib.sha256(model_context.encode('utf-8')).hexdigest()}
+            encoded = (json.dumps(model_context, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+                       if isinstance(model_context, dict) else model_context)
+            provenance = {**provider, 'context_sha256': hashlib.sha256(encoded.encode('utf-8')).hexdigest()}
             if base_state.get('selection_context'):
                 result['native_context'] = {**provenance, 'selection_context': base_state['selection_context']}
             if base_state.get('engineering_evidence'):

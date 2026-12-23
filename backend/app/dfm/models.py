@@ -37,6 +37,22 @@ class DFMRule(BaseModel):
     enabled: bool = True
 
 
+def rule_from_row(row) -> DFMRule:
+    return DFMRule(
+        id=row["id"],
+        process=row["process"],
+        category=row["category"],
+        check_type=row["check_type"],
+        threshold_min=row["threshold_min"],
+        threshold_max=row["threshold_max"],
+        unit=row["unit"],
+        severity=row["severity"],
+        description=row["description"],
+        suggestion_template=row["suggestion_template"],
+        enabled=bool(row["enabled"]),
+    )
+
+
 class DFMRuleSet(BaseModel):
     id: str
     name: str

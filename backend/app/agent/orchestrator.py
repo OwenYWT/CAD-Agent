@@ -12,7 +12,7 @@ from app.agent.failure_taxonomy import FixPath, classify
 from app.agent.planner import Planner
 from app.domain.requirement_basis import blocking_design_question
 from app.agent.assembly_manifest import code_hash, enrich_assembly_parts
-from app.agent.run_steps import ensure_timeline_fields, make_step
+from app.agent.run_steps import call_step
 from app.agent.recovery_actions import build_recovery_actions
 from app.agent.state_machine import ExecutionStateMachine
 from app.config import settings
@@ -57,7 +57,7 @@ class Orchestrator:
         self.geometry_validator = GeometryValidator()
         self.vision_validator = VisionValidator()
         from app.agent.code_cache import CodeCache
-        self.code_cache = CodeCache()
+        self.code_cache: CodeCache | None = CodeCache()
         self.run_store = run_store
 
     async def _start_run_step(self, run_id: str | None, step_type: str, input_data: dict | None = None):
@@ -197,7 +197,7 @@ class Orchestrator:
         if cached_code:
             logger.info("Code cache hit — skipping LLM plan+codegen")
             if on_step:
-                await _call_step(on_step, StepUpdate(step="executing", message="\u547d\u4e2d\u7f13\u5b58\uff0c\u6b63\u5728\u6267\u884c\u5df2\u6709\u6a21\u578b\u4ee3\u7801..."))
+                await call_step(on_step, StepUpdate(step="executing", message="\u547d\u4e2d\u7f13\u5b58\uff0c\u6b63\u5728\u6267\u884c\u5df2\u6709\u6a21\u578b\u4ee3\u7801..."))
             is_2d_cached = "ezdxf" in cached_code or "result.dxf" in cached_code
             execute_kwargs = {"run_id": run_id} if run_id else {}
             cached_result = await self._execute_with_retry(
@@ -211,7 +211,7 @@ class Orchestrator:
 
         # Step 1: Planning
         if on_step:
-            await _call_step(on_step, StepUpdate(step="planning", message="\u6b63\u5728\u7406\u89e3\u4f60\u7684\u9700\u6c42... (LLM \u89c4\u5212\u4e2d)"))
+            await call_step(on_step, StepUpdate(step="planning", message="\u6b63\u5728\u7406\u89e3\u4f60\u7684\u9700\u6c42... (LLM \u89c4\u5212\u4e2d)"))
 
         plan = await self.planner.plan_new([{"role": "user", "content": planner_prompt}])
         plan.manufacturing_profile = profile
@@ -221,7 +221,7 @@ class Orchestrator:
 
         if requires_design_confirmation(design_brief):
             if on_step:
-                await _call_step(on_step, StepUpdate(
+                await call_step(on_step, StepUpdate(
                     step="planning",
                     message="检测到必须确认的关键需求，先暂停生成 CAD 模型。",
                     status="warn",
@@ -245,7 +245,7 @@ class Orchestrator:
 
         # Step 2: Retrieve examples
         if on_step:
-            await _call_step(on_step, StepUpdate(step="retrieving_examples", message="\u6b63\u5728\u67e5\u627e\u76f8\u4f3c\u53ef\u6253\u5370\u6848\u4f8b..."))
+            await call_step(on_step, StepUpdate(step="retrieving_examples", message="\u6b63\u5728\u67e5\u627e\u76f8\u4f3c\u53ef\u6253\u5370\u6848\u4f8b..."))
 
         examples = await self.retriever.find_similar(
             plan.description,
@@ -261,14 +261,14 @@ class Orchestrator:
 
         if is_2d:
             if on_step:
-                await _call_step(on_step, StepUpdate(step="generating_code", message="\u6b63\u5728\u751f\u6210 ezdxf 2D \u4ee3\u7801..."))
+                await call_step(on_step, StepUpdate(step="generating_code", message="\u6b63\u5728\u751f\u6210 ezdxf 2D \u4ee3\u7801..."))
             code = await self.code_gen.generate_2d(
                 plan, examples, [{"role": "user", "content": prompt}]
             )
             output_formats = ["dxf"]
         elif is_assembly:
             if on_step:
-                await _call_step(on_step, StepUpdate(step="planning", message="\u6b63\u5728\u62c6\u89e3\u88c5\u914d\u4f53\u96f6\u4ef6\u6e05\u5355..."))
+                await call_step(on_step, StepUpdate(step="planning", message="\u6b63\u5728\u62c6\u89e3\u88c5\u914d\u4f53\u96f6\u4ef6\u6e05\u5355..."))
 
             from app.agent.assembly_planner import AssemblyPlanner
             assy_planner = AssemblyPlanner()
@@ -277,7 +277,7 @@ class Orchestrator:
             logger.info(f"Assembly plan: {total_parts} parts — {[p.name for p in assy_plan.parts]}")
 
             if on_step:
-                await _call_step(on_step, StepUpdate(
+                await call_step(on_step, StepUpdate(
                     step="generating_code",
                     message=f"\u88c5\u914d\u4f53\u5171 {total_parts} \u4e2a\u96f6\u4ef6\uff0c\u6b63\u5728\u751f\u6210...",
                 ))
@@ -287,7 +287,7 @@ class Orchestrator:
 
             async def _generate_part(idx, apart):
                 if on_step:
-                    await _call_step(on_step, StepUpdate(
+                    await call_step(on_step, StepUpdate(
                         step="assembly_part",
                         message=f"\u6b63\u5728\u751f\u6210\u96f6\u4ef6 {idx+1}/{total_parts}: {apart.name}",
                         part_name=apart.name,
@@ -309,7 +309,7 @@ class Orchestrator:
                 part_result = await self.executor.execute(part_code)
                 if part_result.success:
                     if on_step:
-                        await _call_step(on_step, StepUpdate(
+                        await call_step(on_step, StepUpdate(
                             step="assembly_part",
                             message=f"\u96f6\u4ef6 {apart.name} \u9a8c\u8bc1\u901a\u8fc7",
                             part_name=apart.name,
@@ -347,7 +347,7 @@ class Orchestrator:
                         })
                         continue
                     if on_step:
-                        await _call_step(on_step, StepUpdate(
+                        await call_step(on_step, StepUpdate(
                             step="fixing_error",
                             message=f"\u96f6\u4ef6 {apart.name} \u6267\u884c\u5931\u8d25\uff0c\u6b63\u5728\u4fee\u590d...",
                             part_name=apart.name,
@@ -387,14 +387,14 @@ class Orchestrator:
             part_codes = enrich_assembly_parts(part_codes)
 
             if failed_parts and on_step:
-                await _call_step(on_step, StepUpdate(
+                await call_step(on_step, StepUpdate(
                     step="fixing_error",
                     message=f"\u8b66\u544a: \u4ee5\u4e0b\u96f6\u4ef6\u751f\u6210\u5931\u8d25: {', '.join(failed_parts)}",
                 ))
 
             # Combine all parts into assembly
             if on_step:
-                await _call_step(on_step, StepUpdate(
+                await call_step(on_step, StepUpdate(
                     step="generating_code",
                     message="\u6b63\u5728\u7ec4\u5408\u88c5\u914d\u4f53...",
                 ))
@@ -403,14 +403,14 @@ class Orchestrator:
             # Multi-step decomposition for complex parts
             from app.agent.multi_step import PlanDecomposer, MultiStepExecutor
             if on_step:
-                await _call_step(on_step, StepUpdate(step="generating_code", message="\u6b63\u5728\u5206\u6790\u96f6\u4ef6\u590d\u6742\u5ea6..."))
+                await call_step(on_step, StepUpdate(step="generating_code", message="\u6b63\u5728\u5206\u6790\u96f6\u4ef6\u590d\u6742\u5ea6..."))
             decomposer = PlanDecomposer()
             build_plan = await decomposer.decompose(plan)
             logger.info(f"BuildPlan: complexity={build_plan.complexity}, steps={len(build_plan.steps)}")
 
             if build_plan.complexity != "simple" and len(build_plan.steps) > 1:
                 if on_step:
-                    await _call_step(on_step, StepUpdate(
+                    await call_step(on_step, StepUpdate(
                         step="generating_code",
                         message=f"\u590d\u6742\u96f6\u4ef6\uff0c\u5206 {len(build_plan.steps)} \u6b65\u6784\u5efa...",
                     ))
@@ -423,7 +423,7 @@ class Orchestrator:
                 if result.success and self._should_auto_dfm(prompt):
                     try:
                         if on_step:
-                            await _call_step(on_step, StepUpdate(
+                            await call_step(on_step, StepUpdate(
                                 step="dfm_analysis", message="\u6b63\u5728\u8fdb\u884c DFM \u53ef\u5236\u9020\u6027\u5206\u6790..."
                             ))
                         process_hint, material_hint = self._detect_process_material(prompt)
@@ -439,7 +439,7 @@ class Orchestrator:
                             self._enrich_inspect_with_dfm(result, dfm_data)
                             score = dfm_data.get("design_score", 0)
                             if on_step:
-                                await _call_step(on_step, StepUpdate(
+                                await call_step(on_step, StepUpdate(
                                     step="dfm_complete",
                                     message=f"DFM \u5206\u6790\u5b8c\u6210 (\u8bc4\u5206: {score}/100)",
                                 ))
@@ -451,7 +451,7 @@ class Orchestrator:
 
             # Simple part — single-step generation
             if on_step:
-                await _call_step(on_step, StepUpdate(step="generating_code", message="\u6b63\u5728\u751f\u6210 CadQuery \u4ee3\u7801..."))
+                await call_step(on_step, StepUpdate(step="generating_code", message="\u6b63\u5728\u751f\u6210 CadQuery \u4ee3\u7801..."))
             parts_info = self._lookup_standard_parts(plan)
             code = await self.code_gen.generate(
                 plan, examples, [{"role": "user", "content": prompt}],
@@ -504,7 +504,7 @@ class Orchestrator:
         if result.success and not is_2d and self._should_auto_dfm(prompt):
             try:
                 if on_step:
-                    await _call_step(on_step, StepUpdate(
+                    await call_step(on_step, StepUpdate(
                         step="dfm_analysis", message="\u6b63\u5728\u8fdb\u884c DFM \u53ef\u5236\u9020\u6027\u5206\u6790..."
                     ))
 
@@ -521,7 +521,7 @@ class Orchestrator:
                     self._enrich_inspect_with_dfm(result, dfm_data)
                     score = dfm_data.get("design_score", 0)
                     if on_step:
-                        await _call_step(on_step, StepUpdate(
+                        await call_step(on_step, StepUpdate(
                             step="dfm_complete",
                             message=f"DFM \u5206\u6790\u5b8c\u6210 (\u8bc4\u5206: {score}/100)",
                         ))
@@ -543,7 +543,7 @@ class Orchestrator:
             if alt_hint:
                 logger.info(f"Strategy fallback: {plan.modeling_hint} → {alt_hint}")
                 if on_step:
-                    await _call_step(on_step, StepUpdate(
+                    await call_step(on_step, StepUpdate(
                         step="generating_code",
                         message=f"\u6362\u7528 {alt_hint} \u7b56\u7565\u91cd\u65b0\u751f\u6210...",
                     ))
@@ -581,7 +581,7 @@ class Orchestrator:
         set_request_id(request_id)
 
         if on_step:
-            await _call_step(on_step, StepUpdate(step="planning", message="\u6b63\u5728\u5206\u6790\u4fee\u6539\u9700\u6c42..."))
+            await call_step(on_step, StepUpdate(step="planning", message="\u6b63\u5728\u5206\u6790\u4fee\u6539\u9700\u6c42..."))
 
         plan = await self.planner.plan_modification(
             [{"role": "user", "content": prompt}], code
@@ -590,7 +590,7 @@ class Orchestrator:
         examples = await self.retriever.find_similar(prompt, top_k=3)
 
         if on_step:
-            await _call_step(on_step, StepUpdate(step="generating_code", message="\u6b63\u5728\u4fee\u6539\u4ee3\u7801..."))
+            await call_step(on_step, StepUpdate(step="generating_code", message="\u6b63\u5728\u4fee\u6539\u4ee3\u7801..."))
 
         new_code = await self.code_gen.modify(
             plan, code, examples, [{"role": "user", "content": prompt}]
@@ -758,7 +758,7 @@ class Orchestrator:
         if on_step and not response.needs_confirmation:
             step = "complete" if response.success else "failed"
             msg = "\u751f\u6210\u5b8c\u6210" if response.success else f"\u751f\u6210\u5931\u8d25: {response.error}"
-            await _call_step(on_step, StepUpdate(step=step, message=msg))
+            await call_step(on_step, StepUpdate(step=step, message=msg))
 
         return GenerationResult(
             success=response.success,
@@ -864,7 +864,7 @@ class Orchestrator:
         target_part = context.assembly_parts[target_idx]
 
         if on_step:
-            await _call_step(on_step, StepUpdate(
+            await call_step(on_step, StepUpdate(
                 step="generating_code",
                 message=f"\u6b63\u5728\u4fee\u6539\u96f6\u4ef6: {part_name}...",
                 part_name=part_name,
@@ -901,7 +901,7 @@ class Orchestrator:
                     },
                 )
             if on_step:
-                await _call_step(on_step, StepUpdate(
+                await call_step(on_step, StepUpdate(
                     step="fixing_error",
                     message=f"\u96f6\u4ef6 {part_name} \u4fee\u6539\u540e\u6267\u884c\u5931\u8d25\uff0c\u5c1d\u8bd5\u4fee\u590d...",
                     part_name=part_name,
@@ -937,7 +937,7 @@ class Orchestrator:
 
         # Rebuild the assembly
         if on_step:
-            await _call_step(on_step, StepUpdate(
+            await call_step(on_step, StepUpdate(
                 step="generating_code", message="\u6b63\u5728\u91cd\u65b0\u7ec4\u5408\u88c5\u914d\u4f53..."
             ))
 
@@ -961,7 +961,7 @@ class Orchestrator:
         if on_step:
             step = "complete" if result.success else "failed"
             msg = f"Part {part_name} modification complete" if result.success else "Assembly rebuild failed"
-            await _call_step(on_step, StepUpdate(step=step, message=msg))
+            await call_step(on_step, StepUpdate(step=step, message=msg))
 
         return GenerationResult(
             success=result.success,
@@ -1181,11 +1181,3 @@ class Orchestrator:
         except Exception as e:
             logger.warning(f"Auto-DFM failed: {e}")
             return None
-
-
-async def _call_step(on_step, step: StepUpdate):
-    import asyncio
-
-    result = on_step(ensure_timeline_fields(step))
-    if asyncio.iscoroutine(result):
-        await result

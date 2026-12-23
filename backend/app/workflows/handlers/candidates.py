@@ -8,7 +8,6 @@ from app.repositories.agent_candidates import create_agent_candidate_build, tran
 from app.domain.revisions import CandidateBuildStatus
 from app.services.artifact_commit import seal_agent_candidate
 from app.workflows.inputs import _uuid, _agent_v2_request
-from app.workflows.handlers.legacy_modeling import plan
 
 async def agent_allocate_candidate(payload: dict[str, Any]) -> dict[str, Any]:
     request = _agent_v2_request(payload)

@@ -9,6 +9,7 @@ from app.domain.design_state import confirmed_design_answers
 from app.domain.projects import Permission
 from app.services.event_relay import get_task_snapshot, workflow_project_id
 from app.services.durable_submission import submit_durable_workflow
+from app.repositories.runs import frozen_operation_version
 from app.models.workflow_requests import (OperationContextV1)
 
 
@@ -52,12 +53,21 @@ async def retry_task(principal, workflow_run_id: UUID, idempotency_key: str, *,
             ORDER BY sequence
         """), {'tenant': principal.tenant_id, 'workflow': workflow_run_id})
         args = retry_input(snapshot, events)
+        # Only a terminal, unfinished planning step can donate a draft. Never
+        # carry it past a new answer, an approved plan or a change of principal.
+        if not snapshot.get('recovery_question'):
+            draft_id = await conn.scalar(text("""
+                SELECT CASE WHEN e.event_type='agent.requirements.draft' AND e.payload ? 'draft' THEN e.id END
+                FROM task_events e JOIN workflow_runs w ON w.id=e.workflow_run_id
+                WHERE w.id=:workflow AND w.requested_by_principal_id=:principal
+                  AND e.event_type IN ('agent.requirements.draft','agent.requirements.completed',
+                                       'agent.requirements.question')
+                ORDER BY e.sequence DESC LIMIT 1
+            """), {'workflow': workflow_run_id, 'principal': principal.principal_id})
+            if draft_id:
+                args['review_draft_event_id'] = draft_id
         if args['expected_state_version'] is None:
-            args['expected_state_version'] = await conn.scalar(text("""
-                SELECT COALESCE((SELECT (payload->>'expected_state_version')::bigint
-                    FROM workflow_dispatches WHERE workflow_id=:workflow),
-                    (SELECT base_state_version FROM cad_operations WHERE id=:workflow))
-            """), {'workflow': workflow_run_id})
+            args['expected_state_version'] = await frozen_operation_version(conn, workflow_run_id)
     pending = snapshot.get('recovery_question')
     if question_id != (pending or {}).get('question_id'):
         from app.services.run_state import IdempotencyConflict

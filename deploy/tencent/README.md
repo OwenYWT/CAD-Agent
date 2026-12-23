@@ -3,22 +3,13 @@
 目标服务器：`129.226.74.100`，新入口：`https://www.wordswave.ai`。
 原 `https://wordswave.ai` 及其 `cad-agent` 容器、数据库和文件存储保留。
 
-线上旧版的 Alembic 分支是 `0013_guest_project_lifecycle`，本地新版为
-`0027_document_scene_tasks`，两者在 `0010_agent_candidate_seal_links` 后分叉。
-本配置使用独立的 `cad-native` Compose 项目、网络、PostgreSQL、MinIO 和 Temporal，
-没有修改旧库迁移标记，也没有把旧版游客数据强行导入新版。
-新旧站账号和项目分别存储；新版 bootstrap 管理员沿用现有部署的管理员密码。
-
 ## 文件与启动
 
-本次服务器发布目录：`/www/releases/cad-20260915-continuation-a8cd956`。
-Compose 文件及私密配置位于该目录的 `deploy/tencent/`。
-部署应用对应 main 合并提交 `8fdbec1c566653babe9c5d6aba28dde2b1222514`，
-与构建源码 `a8cd9569e35d67354b56dcb8259244503aca7f00` 的 Git tree 完全一致。
-实际来源与固定镜像摘要记录在 `deploy/tencent/release.json`；备份位置见下文回退说明。
-`source-manifest.json` 记录源文件和前端产物的 SHA-256。
+当前部署按 `cad-native` 项目管理。发布目录采用 `/www/releases/<版本>/source/deploy/tencent/`，备份保存在 `/www/backups/<版本>/`。核对实际版本时，从目标目录检查 Compose 服务、镜像摘要、数据库迁移和 `/ready`。历次上线与验收范围见[腾讯云发布记录](../../docs/README.md#腾讯云发布记录)。
 
-以下旧发布路径是历史记录；当前发布及验收结果见 [2026-09-30 报告](../../docs/qa/acceptance-fixes-20260930/README.md)。
+发布时生成的源码清单随该批次归档，镜像核验脚本通过 `--manifest` 指定清单。仓库中可查阅 [9 月 23 日源码清单](../../docs/qa/deployments/2026-09-23-acceptance-fixes/source-manifest.json)。CI 通过 `scripts/ci/image_manifest.py` 在运行器的 `$RUNNER_TEMP/cad-ci-images/` 生成 `images.json`，记录该次构建的镜像和源码身份。
+
+> 2026-09-15 历史部署使用 `/www/releases/cad-20260915-continuation-a8cd956/deploy/tencent/`，当时记录的 `release.json` 和 `source-manifest.json` 属于该发布批次，当前源码树未附这两份发布文件。部署对应合并提交 `8fdbec1c566653babe9c5d6aba28dde2b1222514`，Git tree 与构建源码 `a8cd9569e35d67354b56dcb8259244503aca7f00` 一致。早期旧库 `0013_guest_project_lifecycle` 与当时的新库 `0027_document_scene_tasks` 从 `0010_agent_candidate_seal_links` 分叉。新旧站的网络、数据库、存储和账号分离，未改旧库迁移标记或强行导入旧版游客数据。当时新版管理员沿用既有部署的管理员密码。
 
 运行需要三个仅由部署方持有、权限为 `0600` 的文件：
 
@@ -33,15 +24,15 @@ Compose 文件及私密配置位于该目录的 `deploy/tencent/`。
   BYPASSRLS、`cad_agent_runtime` 或 `cad_agent_auth`。升级时必须保留此文件，
   不能用 `backend.env` 替代；验收应核对 `current_user`、`session_user` 和越权拒绝。
 
-服务器上执行：
+在服务器上将 `RELEASE_VERSION` 设为待发布的版本目录名。完成下文的在途任务和备份检查后，在该版本的配置目录运行下列命令。
 
 ```bash
-cd /www/releases/cad-20260915-continuation-a8cd956/deploy/tencent
-docker compose config -q
-docker compose run --rm --no-deps backend python -c \
+cd "/www/releases/${RELEASE_VERSION:?}/source/deploy/tencent" || exit 1
+docker compose -p cad-native config -q
+docker compose -p cad-native run --rm --no-deps backend python -c \
   'from app.config import settings; settings.assert_auth_config_safe(); settings.assert_sandbox_config_safe(); settings.assert_durable_control_plane_config_safe()'
-docker compose up -d --no-build
-docker compose ps
+docker compose -p cad-native up -d --no-build
+docker compose -p cad-native ps
 curl --fail https://www.wordswave.ai/ready
 ```
 
@@ -107,10 +98,14 @@ python3 deploy/tencent/check-inflight.py --source-container <当前后端容器>
 
 统一 `bash scripts/ci/run.sh deploy` 必须执行 `scripts/ci/release_image_contract.py`，在独立测试 Compose 中保留同一数据库、Temporal、对象存储和卷切换应用镜像。默认从固定提交 `df8fdbb84f34164d9ad18e9101f881de4f0fa17a` 自动构建旧版，只有运行时构建输入完全一致时复用已验证依赖层，并清空再复制全部应用源码；依赖变化时使用该提交的原 Dockerfile 构建。也可明确提供一整组 `CAD_CI_BASELINE_BACKEND_IMAGE`、`CAD_CI_BASELINE_FRONTEND_IMAGE` 和 `CAD_CI_BASELINE_SANDBOX_IMAGE` 检查其他版本对。报告记录实际镜像 ID、同一在途任务、执行中拒绝切换、新候选审查提交、原生体积、历史不变和不兼容回退拒绝。Required regression gate 要求镜像演练报告，缺失或失败不能通过。
 
+## 2026 年 9 月历史部署与备份
+
+下列路径和容量信息来自当时的交接记录。回退前需核对目标版本和备份的实际位置及完整性。
+
 原发布保留在 `/www/releases/0209a4b-20260822-2345`，原站持续提供服务。
 2026-09-10 的旧库与配置备份仍保留。2026-09-13 切换前的联合备份位于
 `/www/backups/cad-20260913-task-state-7d1dd5e`，仅 root 可读；包含 PostgreSQL、Temporal、MinIO 和 cad_data。
-本次应用更新前的 PostgreSQL 与旧配置备份位于 `/www/backups/cad-20260915-continuation-a8cd956`。
+2026-09-15 应用更新前的 PostgreSQL 与旧配置备份位于 `/www/backups/cad-20260915-continuation-a8cd956`。
 上一版 native 配置目录 `/www/releases/cad-20260913-task-state-7d1dd5e/deploy/tencent` 及更早发布仍保留。
 停止新版只需在新版目录执行 `docker compose stop`；不要删除卷、覆盖旧配置或执行
 `down -v`。恢复新版使用同一配置和固定镜像摘要。
@@ -120,8 +115,7 @@ python3 deploy/tencent/check-inflight.py --source-container <当前后端容器>
 本次沿用版本固定的 Temporal auto-setup 单机发行方式；扩容为正式集群时应采用
 独立维护 schema 的 Temporal server 或托管服务。
 
-部署验证不等于完整产品方案验收。硬件实机适配和外部企业系统集成仍以
-`docs/qa/acceptance-remediation-2026-09-10.md` 中列出的真实完成状态为准。
+当时的硬件适配和外部系统集成范围见 [9 月 10 日复验记录](../../docs/qa/acceptance-remediation-2026-09-10.md)，部分原始证据已缺失。
 
 本次上线、两个持久测试账户的角色、真实测试与限制见
 [2026-09-13 部署报告](../../docs/qa/tencent-deployment-2026-09-13.md)。账号密码仅保存在私密交接文件中。

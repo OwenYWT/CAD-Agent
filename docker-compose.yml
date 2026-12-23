@@ -6,6 +6,31 @@
 #
 # The workflow worker owns the container engine for sibling sandbox execution.
 
+x-backend: &backend
+  build:
+    context: .
+    dockerfile: backend/Dockerfile
+  env_file: ./backend/.env
+
+x-backend-environment: &backend-environment
+  APP_ENVIRONMENT: ${APP_ENVIRONMENT:-development}
+  # Production must override this with registry/path@sha256:<digest>.
+  SANDBOX_IMAGE: ${SANDBOX_IMAGE:-cad-agent-sandbox:dev}
+  DURABLE_CONTROL_PLANE_ENABLED: ${DURABLE_CONTROL_PLANE_ENABLED:-true}
+  DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL with a URL-encoded password}
+  OBJECT_STORE_ENDPOINT_URL: ${OBJECT_STORE_ENDPOINT_URL:-http://minio:9000}
+  OBJECT_STORE_ACCESS_KEY: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER}
+  OBJECT_STORE_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD}
+  OBJECT_STORE_BUCKET: ${OBJECT_STORE_BUCKET:-cad-agent-artifacts}
+  TEMPORAL_TARGET: ${TEMPORAL_TARGET:-temporal:7233}
+  TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
+  TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-cad-agent-mcad}
+  TEMPORAL_AGENT_V2_TASK_QUEUE: ${TEMPORAL_AGENT_V2_TASK_QUEUE:-cad-agent-mcad-v2}
+  FILE_STORAGE_DIR: /app/data/files
+  HISTORY_DB_PATH: /app/data/history.db
+  # Sibling kernel containers must see the same absolute input/output paths.
+  TMPDIR: ${SANDBOX_WORK_DIR:-/tmp/cad-agent-work}
+
 services:
   postgres:
     image: postgres:16.14-alpine3.24
@@ -97,29 +122,10 @@ services:
     restart: "no"
 
   backend:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
-    env_file: ./backend/.env
+    <<: *backend
     environment:
+      <<: *backend-environment
       FORWARDED_ALLOW_IPS: "172.30.251.2"
-      APP_ENVIRONMENT: ${APP_ENVIRONMENT:-development}
-      # Production must override this with registry/path@sha256:<digest>.
-      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-cad-agent-sandbox:dev}
-      DURABLE_CONTROL_PLANE_ENABLED: ${DURABLE_CONTROL_PLANE_ENABLED:-true}
-      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL with a URL-encoded password}
-      OBJECT_STORE_ENDPOINT_URL: ${OBJECT_STORE_ENDPOINT_URL:-http://minio:9000}
-      OBJECT_STORE_ACCESS_KEY: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER}
-      OBJECT_STORE_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD}
-      OBJECT_STORE_BUCKET: ${OBJECT_STORE_BUCKET:-cad-agent-artifacts}
-      TEMPORAL_TARGET: ${TEMPORAL_TARGET:-temporal:7233}
-      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
-      TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-cad-agent-mcad}
-      TEMPORAL_AGENT_V2_TASK_QUEUE: ${TEMPORAL_AGENT_V2_TASK_QUEUE:-cad-agent-mcad-v2}
-      FILE_STORAGE_DIR: /app/data/files
-      HISTORY_DB_PATH: /app/data/history.db
-      # Sibling kernel containers must see the same absolute input/output paths.
-      TMPDIR: ${SANDBOX_WORK_DIR:-/tmp/cad-agent-work}
     networks: [default, ingress]
     depends_on:
       postgres:
@@ -143,26 +149,8 @@ services:
       retries: 3
 
   workflow-worker:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
-    env_file: ./backend/.env
-    environment:
-      APP_ENVIRONMENT: ${APP_ENVIRONMENT:-development}
-      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-cad-agent-sandbox:dev}
-      DURABLE_CONTROL_PLANE_ENABLED: ${DURABLE_CONTROL_PLANE_ENABLED:-true}
-      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL with a URL-encoded password}
-      OBJECT_STORE_ENDPOINT_URL: ${OBJECT_STORE_ENDPOINT_URL:-http://minio:9000}
-      OBJECT_STORE_ACCESS_KEY: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER}
-      OBJECT_STORE_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD}
-      OBJECT_STORE_BUCKET: ${OBJECT_STORE_BUCKET:-cad-agent-artifacts}
-      TEMPORAL_TARGET: ${TEMPORAL_TARGET:-temporal:7233}
-      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
-      TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-cad-agent-mcad}
-      TEMPORAL_AGENT_V2_TASK_QUEUE: ${TEMPORAL_AGENT_V2_TASK_QUEUE:-cad-agent-mcad-v2}
-      FILE_STORAGE_DIR: /app/data/files
-      HISTORY_DB_PATH: /app/data/history.db
-      TMPDIR: ${SANDBOX_WORK_DIR:-/tmp/cad-agent-work}
+    <<: *backend
+    environment: *backend-environment
     command: ["python", "-m", "app.workers.workflow_worker"]
     depends_on:
       minio-init:

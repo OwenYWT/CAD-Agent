@@ -3,17 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import os
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import text
 
-from app.config import settings
-from app.db import close_database, get_database_engine, tenant_transaction
+from app.db import get_database_engine, tenant_transaction
 from app.domain.identity import user_principal
 from app.repositories.identity import ensure_principal
 from app.repositories.projects import create_project
@@ -21,33 +17,14 @@ from app.repositories.runs import append_workflow_event
 from app.services.run_state import create_workflow
 
 
-ROOT = Path(__file__).resolve().parents[2]
 TEST_DATABASE_URL = os.environ.get("CAD_AGENT_TEST_DATABASE_URL", "")
-ORIGINAL_DATABASE_URL = settings.database_url
-pytestmark = pytest.mark.skipif(
-    not TEST_DATABASE_URL,
-    reason="CAD_AGENT_TEST_DATABASE_URL is required for real PostgreSQL tests",
-)
-
-
-@pytest.fixture(scope="module", autouse=True)
-def migrated_database():
-    if not TEST_DATABASE_URL:
-        yield
-        return
-    settings.database_url = TEST_DATABASE_URL
-    config = Config(str(ROOT / "alembic.ini"))
-    config.set_main_option("sqlalchemy.url", TEST_DATABASE_URL)
-    command.upgrade(config, "head")
-    yield
-
-
-@pytest_asyncio.fixture(scope="module", autouse=True, loop_scope="module")
-async def database_engine_lifecycle(migrated_database):
-    settings.database_url = TEST_DATABASE_URL
-    yield
-    await close_database()
-    settings.database_url = ORIGINAL_DATABASE_URL
+pytestmark = [
+    pytest.mark.usefixtures("database_engine_lifecycle"),
+    pytest.mark.skipif(
+        not TEST_DATABASE_URL,
+        reason="CAD_AGENT_TEST_DATABASE_URL is required for real PostgreSQL tests",
+    ),
+]
 
 
 @pytest_asyncio.fixture(autouse=True, loop_scope="module")

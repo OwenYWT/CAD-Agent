@@ -3,14 +3,14 @@ import logging
 import shutil
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
 
-from app.config import settings, make_llm_client
+from app.config import LazyLLMClient, settings
 from app.agent.failure_taxonomy import FixPath, classify
-from app.agent.run_steps import ensure_timeline_fields
+from app.agent.run_steps import call_step
 from app.llm import find_provider_exception
 from app.models.schemas import CADPlan, GenerateResponse, ParamConfig, StepUpdate
 
@@ -96,19 +96,7 @@ DECOMPOSE_PROMPT = """你是 CAD 构建规划专家。将零件描述分解为�
 }"""
 
 
-class PlanDecomposer:
-    def __init__(self):
-        self._client = None
-
-    @property
-    def client(self):
-        if self._client is None:
-            from app.config import settings
-            if not settings.has_llm_credentials:
-                raise RuntimeError(settings.llm_credentials_error)
-            self._client = make_llm_client()
-        return self._client
-
+class PlanDecomposer(LazyLLMClient):
     async def decompose(
         self,
         plan: CADPlan,
@@ -191,7 +179,7 @@ class MultiStepExecutor:
 
         for i, step in enumerate(build_plan.steps):
             if on_step:
-                await _call_step(
+                await call_step(
                     on_step,
                     StepUpdate(
                         step="multi_step",
@@ -213,7 +201,7 @@ class MultiStepExecutor:
                     )
                 else:
                     if on_step:
-                        await _call_step(on_step, StepUpdate(
+                        await call_step(on_step, StepUpdate(
                             step="fixing_error",
                             message=f"步骤 {i + 1} 修复中 (尝试 {attempt}/{self.MAX_STEP_RETRIES})",
                         ))
@@ -289,7 +277,7 @@ class MultiStepExecutor:
         final_code = accumulated_code + "\nshow_object(result)"
 
         if on_step:
-            await _call_step(on_step, StepUpdate(step="executing", message="正在执行最终代码..."))
+            await call_step(on_step, StepUpdate(step="executing", message="正在执行最终代码..."))
 
         final_result = await self.executor.execute(final_code)
         execution_attempts += 1
@@ -321,7 +309,7 @@ class MultiStepExecutor:
 
                         if on_step:
                             vol_str = f"{geo_result.volume:.0f}" if geo_result.volume else "?"
-                            await _call_step(on_step, StepUpdate(
+                            await call_step(on_step, StepUpdate(
                                 step="executing",
                                 message=f"几何校验完成 (体积: {vol_str}mm³)",
                             ))
@@ -341,7 +329,7 @@ class MultiStepExecutor:
                         for vision_round in range(2):
                             if on_step:
                                 round_msg = f"正在进行视觉校验 ({vision_round + 1}/2)..." if vision_round > 0 else "正在进行视觉校验..."
-                                await _call_step(on_step, StepUpdate(
+                                await call_step(on_step, StepUpdate(
                                     step="executing", message=round_msg
                                 ))
 
@@ -362,7 +350,7 @@ class MultiStepExecutor:
                             # only an EXPLICIT mismatch (is_match is False) drives a fix round.
                             if vision_result.is_match is not False:
                                 if on_step and vision_round > 0 and vision_result.is_match:
-                                    await _call_step(on_step, StepUpdate(
+                                    await call_step(on_step, StepUpdate(
                                         step="executing", message="视觉校验通过"
                                     ))
                                 break
@@ -370,7 +358,7 @@ class MultiStepExecutor:
                             logger.info(f"Vision round {vision_round + 1} issues: {vision_result.issues}")
                             if on_step:
                                 issues_str = "; ".join(vision_result.issues[:2])
-                                await _call_step(on_step, StepUpdate(
+                                await call_step(on_step, StepUpdate(
                                     step="fixing_error",
                                     message=f"视觉校验不通过 ({vision_round + 1}/2)，正在修复: {issues_str}",
                                 ))
@@ -406,7 +394,7 @@ class MultiStepExecutor:
                                 logger.warning(f"Vision fix round {vision_round + 1} failed: {retry_result.error_message}")
                                 shutil.rmtree(retry_result.work_dir, ignore_errors=True)
                                 if on_step:
-                                    await _call_step(on_step, StepUpdate(
+                                    await call_step(on_step, StepUpdate(
                                         step="executing", message=f"视觉修复第 {vision_round + 1} 轮未成功"
                                     ))
                                 break
@@ -464,11 +452,3 @@ class MultiStepExecutor:
     def _extract_params(self, code: str) -> dict[str, ParamConfig]:
         from app.sandbox.output_files import extract_params
         return extract_params(code)
-
-
-async def _call_step(on_step, step: StepUpdate):
-    import asyncio
-
-    result = on_step(ensure_timeline_fields(step))
-    if asyncio.iscoroutine(result):
-        await result

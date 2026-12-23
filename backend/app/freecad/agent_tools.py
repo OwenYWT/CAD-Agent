@@ -22,7 +22,7 @@ from app.freecad.contracts import (
     DocumentExportArgs, FreeCADAPIArgs, FreeCADOperation, FreeCADOperationPlan,
     ObjectName, OperationId, capability_schemas,
 )
-from app.freecad.inspection import InspectionRequest, inspect_state
+from app.freecad.inspection import INSPECTION_DESCRIPTION, InspectionRequest, inspect_state
 from app.freecad.parameter_probe import PROBE_TOOL, ParameterProbe
 from app.freecad.selection import selected_action_restriction
 from app.contracts.constraint_patch import ConstraintPatch
@@ -339,10 +339,7 @@ AGENT_TOOLS = {
         "For document.addObject type IDs such as App::VarSet use category=object_type, module=App, symbol=VarSet. "
         "Registration and discovery do not verify functionality.", discover_capabilities, False),
     "freecad_describe_operation": AgentTool(OperationQuery, _DESCRIBE, _describe_operation, False),
-    "freecad_inspect": AgentTool(InspectionRequest, "Request fields=['inventory'] alone without objects to find omitted names. "
-        "For named objects inspect parameters, expressions, properties, constraints, geometry, topology and native references. "
-        "Page by offset and limit up to the recorded count. Use only returned edge/face selectors. "
-        "global_placement is a row-major 4x4 matrix from object-local to world. Unavailable measurements remain unknown.", _inspect),
+    "freecad_inspect": AgentTool(InspectionRequest, INSPECTION_DESCRIPTION, _inspect),
 }
 
 

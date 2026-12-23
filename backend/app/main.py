@@ -163,7 +163,6 @@ async def lifespan(app: FastAPI):
     from app.storage.auth import ensure_admin_user, ensure_default_invite_code
     await ensure_admin_user()
     await ensure_default_invite_code()
-    app.state.reconciled_local_workflow_runs = 0
     cleanup_task = asyncio.create_task(_periodic_cleanup())
     yield
     # Shutdown
