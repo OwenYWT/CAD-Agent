@@ -19,7 +19,6 @@ from app.repositories.agent_candidates import get_generated_source_for_step, rec
 from app.repositories.runs import append_workflow_event
 from app.workflows.logical_steps import _start_agent_logical_step, _fail_agent_logical_step
 from app.workflows.inputs import _uuid, _agent_v2_request
-from app.workflows.handlers.legacy_modeling import plan
 from app.workflows.execution_support import _await_provider_operation
 from app.workflows.validation_support import _record_freecad_inspections, record_freecad_rejection
 from app.workflows.revision_inputs import _revision_restore_operation_plan, freecad_revision_artifact
@@ -395,8 +394,9 @@ async def agent_repair_operations(payload: dict[str, Any], *, freecad_operations
     )
     # The same check can still fail after a real improvement in position or
     # depth. Track the measured failure, excluding artifact hashes and run IDs.
-    failure_scope = failure.get('operation_id')
-    if failure["error_code"] == "geometry_validation_failed":
+    failure_scope = failure.get('measurement_signature') or failure.get('operation_id')
+    if failure["error_code"] == "geometry_validation_failed" and 'measurement_signature' not in failure:
+        # Retain signatures from histories recorded before the shared progress check.
         measured = [(r['check_id'], r.get('measured'), r.get('details', {}).get('observations'))
                     for r in (failure.get('measurement_evidence') or {}).get('evidence', ())
                     if r.get('outcome') == 'failed']

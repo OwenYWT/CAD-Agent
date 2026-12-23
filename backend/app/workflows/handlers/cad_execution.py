@@ -24,7 +24,6 @@ from app.object_store import download_object, put_file
 from app.repositories.agent_candidates import accept_staging_manifest, get_staging_manifest_for_step
 from app.services.run_state import StaleLease, complete_attempt, transition_step
 from app.workflows.inputs import _uuid, _agent_v2_request
-from app.workflows.handlers.legacy_modeling import plan
 from app.workflows.execution_support import _MODELING_MEDIA_TYPES
 from app.workflows.execution_support import _modeling_outputs
 from app.workflows.execution_support import _prepare_agent_execution_attempt

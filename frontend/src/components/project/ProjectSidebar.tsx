@@ -3,7 +3,6 @@ import type { AuthUser } from "../../auth";
 import { deleteHistoryProject } from "../../services/clients/documents";
 import { listHistoryProjects, restoreHistoryProject } from "../../services/clients/history";
 import { useSessionStore } from "../../stores/sessionStore";
-import type { AssemblyPartInfo } from "../../types";
 import type { HistoryProject } from "../../types/engineering";
 import { Icon } from "../ui/Icon";
 import { AccountPanel } from "../AccountPanel";
@@ -18,7 +17,6 @@ interface ProjectSidebarProps {
   onCollapse: () => void;
   onMobileClose: () => void;
   onNavigate: (view: string) => void;
-  restoreContext: (panelId: string, code: string, assemblyParts?: AssemblyPartInfo[]) => void;
   user?: AuthUser;
   onLogout?: () => void;
   onUserUpdate?: (user: AuthUser) => void;
@@ -28,7 +26,7 @@ interface ProjectSidebarProps {
 
 const PAGE_SIZE = 12;
 
-export default function ProjectSidebar({ collapsed, mobileOpen, onCollapse, onMobileClose, onNavigate, restoreContext, user, onLogout, onUserUpdate, onNewProject, onSettings }: ProjectSidebarProps) {
+export default function ProjectSidebar({ collapsed, mobileOpen, onCollapse, onMobileClose, onNavigate, user, onLogout, onUserUpdate, onNewProject, onSettings }: ProjectSidebarProps) {
   const { locale, translate } = useI18n();
   const [history, setHistory] = useState<HistoryProject[]>([]);
   const [status, setStatus] = useState<"idle" | "loading" | "error">("loading");
@@ -78,7 +76,6 @@ export default function ProjectSidebar({ collapsed, mobileOpen, onCollapse, onMo
       loadSession(project.sessionId, project.panels);
       project.panels.forEach((panel) => {
         if (panel.taskSnapshot) applyDurableSnapshot(panel.taskSnapshot, panel.id);
-        if (panel.currentCode) restoreContext(panel.id, panel.currentCode);
       });
       onNavigate("mechanical");
       onMobileClose();

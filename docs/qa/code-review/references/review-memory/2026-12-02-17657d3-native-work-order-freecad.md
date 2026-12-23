@@ -7,4 +7,4 @@
 - `components/VersionHistoryPanel.tsx` 的异步历史读取在用户关闭面板后仍须完成已发起的恢复动作。`EngineeringWorkspace.tsx` 在写入前检查当前用户、会话、面板和运行状态。浏览器已验证从历史恢复后旧修订保持可读。
 - 本地 `browser`、`lifecycle`、持久工作流 223 项、原生运行时 16 项、独立几何基准 39 项均通过。证据类型涵盖契约、真实服务、真实内核与实际浏览器。真实客户工时、生产交付和付费自然语言模型均未取证。
 
-完整变更路径、命令、运行边界和结果见[本轮审阅报告](../../../../../docs/qa/code-review/2026-12-02-17657d3-native-work-order-freecad.md)。
+完整变更路径、命令、运行边界和结果见本轮审阅报告（本机归档 `2026-12-02-17657d3-native-work-order-freecad.md`）。

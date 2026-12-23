@@ -519,6 +519,9 @@ def _event_projection(
             status, message = "warn", f"{label}已暂停，模型服务额度恢复后将自动继续，可取消任务"
         else:
             status, message = "queued", f"{label}暂未连上模型服务，稍后将自动重试"
+    elif event_type == "agent.requirements.draft":
+        stage, label, status = "planning", "需求与方案", "running"
+        message = "已保存设计与验收草案，正在独立复核" if "draft" in payload else "正在独立复核"
     elif event_type == "agent.requirements.completed":
         stage, label, status, message = "planning", "需求与方案", "success", "工程需求已解析"
     elif event_type == "agent.requirements.question":

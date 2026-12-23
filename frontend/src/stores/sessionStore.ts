@@ -199,7 +199,6 @@ interface SessionState {
   setAgentStep: (step: AgentStepEvent, panelId?: string) => void;
   addArtifactUpdate: (artifact: ArtifactUpdateEvent, panelId?: string) => void;
   setResult: (result: GenerationResult, panelId?: string) => void;
-  restorePanelResult: (panelId: string, result: GenerationResult, code: string) => void;
   setError: (error: string, panelId?: string) => void;
   applyDurableSnapshot: (snapshot: DurableTaskSnapshot, panelId?: string, reconnect?:boolean) => void;
   applyDurableChangeSet: (
@@ -214,13 +213,6 @@ interface SessionState {
   ) => void;
   resetDurableEventCursor: (sequence: number, panelId?: string) => void;
   reset: () => void;
-
-  // Hydrate a panel from history
-  hydratePanel: (
-    panelId: string,
-    messages: ChatMessage[],
-    code?: string | null,
-  ) => void;
 
   // Load full session from backend
   loadSession: (
@@ -639,45 +631,6 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
         }),
       };
     }),
-
-  restorePanelResult: (panelId, result, code) =>
-    set((state) => ({
-      panels: updatePanel(state.panels, panelId, (panel) => {
-        const restoredResult = { ...result, code };
-        const restoredHeadRevision = durableResultHeadRevision(
-          restoredResult,
-          panel.durable?.currentRevisionId || null,
-        );
-        const restoreMessage: ChatMessage = {
-          role: "assistant",
-          content: `\u5df2\u6062\u590d\u7248\u672c ${result.version ?? ""}`.trim(),
-          result: restoredResult,
-        };
-        return {
-          result: restoredResult,
-          isGenerating: false,
-          currentStep: null,
-          multiStepProgress: null,
-          stepHistory: [],
-          generationStartTime: null,
-          lastError: null,
-          activeRun: null,
-          artifactUpdates: [],
-          messages: [...panel.messages, restoreMessage],
-          durable: {
-            ...(panel.durable || emptyDurableContext()),
-            projectId: result.project_id || panel.durable?.projectId || null,
-            branchId: result.branch_id || panel.durable?.branchId || null,
-            baseRevisionId: restoredHeadRevision || panel.durable?.baseRevisionId || null,
-            currentRevisionId: restoredHeadRevision,
-            workflowRunId: result.workflow_run_id || panel.durable?.workflowRunId || null,
-            changeSetId: result.change_set_id || panel.durable?.changeSetId || null,
-            taskStatus: result.task_status || panel.durable?.taskStatus || null,
-            preparedResult: restoredResult,
-          },
-        };
-      }),
-    })),
 
   setError: (error, panelId) =>
     set((state) => {
@@ -1100,18 +1053,6 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
   reset: () => {
     set(freshSession(get().ownerId));
   },
-
-  hydratePanel: (panelId, messages, code) =>
-    set((state) => ({
-      panels: updatePanel(state.panels, panelId, () => ({
-        messages,
-        result: restoreGenerationResult(messages, code),
-        lastError: restoreLastError(messages),
-        activeRun: null,
-        artifactUpdates: [],
-        baselineVersion: 1,
-      })),
-    })),
 
   loadSession: (sessionId, panels) => {
     const panelStates = panels.map((p) => {

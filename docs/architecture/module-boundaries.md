@@ -33,7 +33,7 @@ flowchart LR
 
 ## 模块及数据责任
 
-以 `modules.json` 定义公共接口、主要写表和禁止依赖；既有 24 域功能清单继续由仓库共享审查映射维护。这里不建立第二套功能账本。
+`modules.json` 定义公共接口、主要写表和禁止依赖。[功能与测试映射](../qa/code-review/references/feature-test-map.json) 维护 22 个功能域，保留原有编号。
 
 - 身份：认证、登录节流和角色判断复用同一服务，CAD 与监控保留各自 HTTP 入口。
 - 文档：`document_operations` 处理授权和受理；`workflow_admission` 显式组合任务记录、文档队列与重放事件。调用方在同一个事务内持久化分发意图。
@@ -42,7 +42,9 @@ flowchart LR
 - Provider：依赖用量接口；生产装配仍使用真实数据库采集，不存在空 Sink。采集的特殊取消后写入只有显式允许的用量模块可以绕过 Job 栅栏。
 - 前端：Clients 不依赖 UI/Store。参数编辑明确接收所属面板的持久任务上下文。WebSocket 连接维护与消息业务分发分开，保留现有事件归属和 Store。
 - 监控：认证数据库连接与查询连接可分别配置；查询角色不可访问凭据/请求正文或修改数据。`MONITOR_DATABASE_URL` 未配置时维持旧部署兼容，通过只读角色限制查询。
-- 客户计费（M12）：`customer_billing` 管理版本化套餐、租户订阅与余额流水；provider 预留事务在发出新请求前检查客户额度。金额和费用日志分账，默认套餐保留旧限制。数据库版本为 `0033_tenant_billing_foundation`，支付接入和发布保护边界见 [租户隔离与套餐基础](customer-billing.md)。
+- 客户计费（M12）：`customer_billing` 管理版本化套餐、租户订阅与余额流水；provider 预留事务在发出新请求前检查客户额度。金额和费用日志分账，默认套餐保留旧限制。计费迁移为 `0033_tenant_billing_foundation`，支付接入和发布保护边界见 [租户隔离与套餐基础](customer-billing.md)。
+
+2026-12-23 核对时，仓库迁移已到 `0034_archive_cad_integrations`，将退役插件数据移至归档模式。部署环境的实际版本需要查询对应数据库。
 
 ## 兼容入口
 
@@ -52,7 +54,7 @@ flowchart LR
 
 ## 验证与限制
 
-`check_boundaries.py` 检测 Python 顶层/局部/相对导入及 TypeScript 导入、重导出和动态导入；禁止新增越界和未经允许的栅栏绕过。当前违规基线为空。
+`check_boundaries.py` 检测 Python 顶层、局部及相对导入和 TypeScript 导入、重导出及动态导入，同时检查源码归属及登记文件是否存在。禁止新增越界和未经允许的栅栏绕过。2026-12-23 清理后，[历史豁免](legacy-imports.json) 保留 511 项。已解除的依赖必须同步移除豁免。
 
 它不是完整 SQL/动态调用图证明。跨域授权、事务原子性、代次资格与草稿身份继续依赖真实数据库、Temporal、原生内核及浏览器测试；不得用静态检查替代。
 

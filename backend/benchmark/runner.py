@@ -7,7 +7,6 @@ Usage:
 import asyncio
 import json
 import logging
-import sys
 import time
 from collections import defaultdict
 
@@ -20,10 +19,8 @@ logger = logging.getLogger(__name__)
 class BenchmarkRunner:
     async def run(self, cases: list[dict] | None = None) -> dict:
         from app.agent.orchestrator import Orchestrator
-        from app.validation.geometry_validator import GeometryValidator
 
         cases = cases or BENCHMARK_CASES
-        geo_validator = GeometryValidator()
 
         results = []
         by_difficulty: dict[str, dict] = defaultdict(lambda: {"total": 0, "success": 0})

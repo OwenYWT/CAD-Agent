@@ -57,6 +57,65 @@ async def test_review_reuses_catalog_but_inspection_and_design_stay_independent(
 
 
 @pytest.mark.asyncio
+async def test_native_planning_hashes_the_structured_document_passed_to_inspection(monkeypatch):
+    import hashlib
+    from unittest.mock import AsyncMock
+    from tests.test_native_selection import example, freeze_selection
+
+    @asynccontextmanager
+    async def transaction(*args, **kwargs):
+        yield None
+
+    async def store(*args, **kwargs):
+        return kwargs.get('result')
+
+    state, projection, selection = example()
+    base = selection.revision_id
+    objective = '板宽50mm'
+    state.update(revision_id=str(base), engineering_evidence=[{'source':'reference'}],
+                 selection_context=freeze_selection(projection, selection, revision_id=base,
+                                                    state_version=2, objective=objective))
+    context = dict(rule='explicit_rest_operation', source_channel='rest', requested_operation='modify',
+                   resolved_operation='modify', requested_modeling_backend='auto', submission_modeling_backend='freecad',
+                   base_revision_id=base, base_source_kind='fcstd_artifact', base_source_id=uuid4(),
+                   base_source_sha256='a'*64, selection_context=selection)
+    task = request(objective, operation='modify', modeling_backend='freecad', operation_context=context)
+    task = task.model_copy(update={'expected_base_revision_id':base, 'document_queue':True})
+    monkeypatch.setattr(planning, 'tenant_transaction', transaction)
+    monkeypatch.setattr(planning, '_freecad_revision_state', AsyncMock(return_value=state))
+    monkeypatch.setattr(planning, '_start_agent_logical_step', AsyncMock(return_value=uuid4()))
+    saved = AsyncMock()
+    monkeypatch.setattr(planning, '_save_review_draft', saved)
+    monkeypatch.setattr(planning, 'frozen_operation_version', AsyncMock(return_value=2))
+    for name in ('_stored_agent_step_result', '_complete_agent_logical_step', '_fail_agent_logical_step'):
+        monkeypatch.setattr(planning, name, store)
+    monkeypatch.setattr('app.services.revision_validation.revision_design_history', AsyncMock(return_value=(None, (), ())))
+    monkeypatch.setattr('app.services.revision_validation.revision_geometry_baseline', AsyncMock(return_value={}))
+    monkeypatch.setattr('app.llm.get_last_chat_completion_provenance', lambda: {'provider':'fixture'})
+    planner = provider(*proposals())
+    result = await planning.agent_requirements(dict(**task.temporal_payload(), review_workspace_v1=True,
+        design_state_v1=True, engineering_acceptance_v1=True, acceptance_bindings_v2=True),
+        durable_planner=DurableAgentPlanner(planner=planner))
+    doc = json.loads(planner._client.requests[0]['messages'][1]['content'])['document']
+    assert doc['selection_context'] == state['selection_context']
+    encoded = json.dumps(doc, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+    assert result['engineering_context']['references'] == ['reference']
+    assert result['native_context']['context_sha256'] == result['engineering_context']['context_sha256'] == hashlib.sha256(encoded).hexdigest()
+    # A caller may omit the version on initial submission. Retry always has
+    # the queued operation's original version, never a fresh read of Head.
+    saved_request, draft = saved.await_args.args
+    assert saved_request.expected_state_version == 2
+    monkeypatch.setattr(planning, '_read_review_draft', AsyncMock(return_value=draft.model_dump(mode='json')))
+    retry = task.model_copy(update={'workflow_run_id':uuid4(), 'expected_state_version':2,
+                                    'review_draft_event_id':uuid4()})
+    p = provider(proposals()[-1])
+    await planning.agent_requirements(dict(**retry.temporal_payload(), review_workspace_v1=True,
+        design_state_v1=True, engineering_acceptance_v1=True, acceptance_bindings_v2=True),
+        durable_planner=DurableAgentPlanner(planner=p))
+    assert len(p._client.requests) == 1
+
+
+@pytest.mark.asyncio
 async def test_durable_intake_preserves_context_without_legacy_reinterpretation(monkeypatch):
     @asynccontextmanager
     async def tx(*args, **kwargs):
@@ -180,7 +239,7 @@ async def test_review_independently_checks_gap_purpose_before_coverage_agreement
     revision = json.loads(p._client.requests[4]['messages'][1]['content'])
     assert 'proposed_dimensions_for_location' not in initial and 'previous_inspection' not in initial
     assert 'design' not in revision
-    assert revision['proposed_dimensions_for_location']['contact_edge_y'] == 5
+    assert revision['proposed_construction']['dimensions']['contact_edge_y'] == 5
     assert revision['previous_inspection']['obligations'][0]['gap_purpose'] == 'local_distance'
     assert [c.kind for c in plan.design_brief.acceptance.checks] == ['planar_gap', 'interference_volume']
 
@@ -198,6 +257,7 @@ async def test_independent_review_receives_executable_scope_semantics_for_active
     message = json.loads(p._client.requests[-1]['messages'][-1]['content'])
     assert set(message['measurement_scope_definitions']) == {'outer_chamfer_mm'}
     assert 'symmetric difference' in message['measurement_scope_definitions']['outer_chamfer_mm']
+    assert message['kernel_checks'][0]['scope'] == {'outer_chamfer_mm': 1}
 
 
 @pytest.mark.asyncio
@@ -318,15 +378,149 @@ async def test_repeated_construction_conflicts_do_not_enable_attribution_correct
 @pytest.mark.parametrize('decision', ['reconsider_design', 'reconsider_attribution', 'reconsider_inspection'])
 @pytest.mark.asyncio
 async def test_unresolved_attribution_stops_without_further_replanning(decision):
+    """Published workflows retain the original agreement protocol."""
     inspect, design, _ = proposals()
     p = provider(inspect, design,
                  ('review_design', dict(decision='reconsider_attribution', explanation='修改来源')),
                  ('correct_attribution', dict(active=design[1]['active'])),
                  ('review_design', dict(decision=decision, explanation='复核不通过')))
     with pytest.raises(RequirementBindingError) as caught:
-        await plan_requirements(p, request(), [])
+        await plan_requirements(p, request(), [], collaborative=False)
     assert caught.value.code == 'design_review_conflict'
     assert caught.value.details == {'decision': decision} and len(p._client.requests) == 5
+
+
+@pytest.mark.asyncio
+async def test_attribution_is_followed_by_independent_inspection_when_needed():
+    inspect, design, agree = proposals()
+    objection = dict(decision='reconsider_inspection', explanation='核对坐标系')
+    issue = dict(requirement_ids=['width'], obligation_ids=['measure'], problem='基准轴待核对',
+                 evidence_needed='核验 Y 向尺寸')
+    p = provider(inspect, design,
+                 ('review_design', dict(decision='reconsider_attribution', explanation='修改来源')),
+                 ('correct_attribution', dict(active=design[1]['active'])),
+                 ('review_design', dict(**objection, issues=[dict(issue, requirement_ids=['stale'])])),
+                 ('review_design', dict(**objection, issues=[issue])), inspect, agree)
+    plan, _ = await plan_requirements(p, request(), [])
+    context = json.loads(p._client.requests[6]['messages'][1]['content'])
+    assert context['review_history'][-1]['issues'] == [issue]
+    assert plan.design_brief.design_state.active[0].id == 'width'
+
+
+@pytest.mark.asyncio
+async def test_redacted_draft_does_not_advertise_a_corrupted_checkpoint(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    @asynccontextmanager
+    async def transaction(*args, **kwargs):
+        yield None
+
+    event = AsyncMock()
+    monkeypatch.setattr(planning, 'tenant_transaction', transaction)
+    monkeypatch.setattr(planning, 'append_workflow_event', event)
+    monkeypatch.setattr(planning, '_stored_agent_step_result', AsyncMock(return_value=None))
+    inspect, design, agree = proposals()
+    design[1]['dimensions']['token'] = 25
+    task = request()
+    await plan_requirements(provider(inspect, design, agree), task, [],
+                            save_draft=lambda draft: planning._save_review_draft(task, draft))
+    assert set(event.await_args.kwargs['payload']) == {'step_key', 'revision'}
+
+
+@pytest.mark.asyncio
+async def test_distinct_submission_errors_can_be_corrected_within_the_same_budget():
+    inspect, design, agree = proposals()
+    bad_source, *_ = proposals()
+    bad_source[1]['obligations'][0]['quote'] = '板宽49mm'
+    bad_tolerance, *_ = proposals()
+    bad_tolerance[1]['obligations'][0]['measurements'][0]['comparison']['tolerance_plus'] = 0.4
+    p = provider(bad_source, bad_tolerance, inspect, design, agree)
+    plan, _ = await plan_requirements(p, request(), [])
+    correction = json.loads(p._client.requests[2]['messages'][-1]['content'])
+    assert 'requirement_tolerance_unbound' in correction['validation_error']
+    assert len(p._client.requests) == 5
+    check, = plan.design_brief.acceptance.checks
+    assert check.comparison.value == 50 and not check.comparison.tolerance_plus
+
+    text = '板宽50mm，允许上偏差0.4mm'
+    inspect, design, agree = proposals(text=text)
+    probe = inspect[1]['obligations'][0]['measurements'][0]
+    probe['comparison'].update(tolerance_plus=0.4, tolerance_source_refs=['t1'])
+    probe['tolerance_quotes'] = {'t1': '允许上偏差0.4mm'}
+    p = provider(inspect, design, agree)
+    plan, _ = await plan_requirements(p, request(text), [])
+    audit = json.loads(p._client.requests[-1]['messages'][1]['content'])
+    assert audit['inspection']['obligations'][0]['tolerance_quotes'] == [probe['tolerance_quotes']]
+    assert audit['kernel_checks'][0]['comparison']['tolerance_plus'] == 0.4
+    assert plan.design_brief.acceptance.checks[0].comparison.tolerance_source_refs == ('t1',)
+
+    for legacy, calls in ((True, 2), (False, 3)):
+        p = provider(bad_source, bad_tolerance, bad_source)
+        with pytest.raises(ValueError):
+            await plan_requirements(p, request(), [], collaborative=not legacy)
+        assert len(p._client.requests) == calls
+
+
+@pytest.mark.asyncio
+async def test_budgeted_draft_retry_reuses_only_matching_inputs_and_requires_fresh_review(monkeypatch):
+    from app.config import settings
+    from app.contracts.provider_budget import ProviderBudgetError
+
+    saved = []
+
+    async def save(draft):
+        saved.append(json.loads(draft.model_dump_json()))
+
+    monkeypatch.setattr(settings, 'agent_max_normal_tool_calls', 3)
+    inspect, design, agree = proposals()
+    task = request()
+    objection = ('review_design', dict(decision='reconsider_inspection', explanation='核对基准'))
+    p = provider(inspect, design, objection)
+    with pytest.raises(ProviderBudgetError) as stopped:
+        await plan_requirements(p, task, [], save_draft=save)
+    assert stopped.value.code == 'planning_budget_exhausted'
+    assert len(p._client.requests) == 3
+    assert [row['next_action'] for row in saved] == ['review', 'revise']
+    initial, draft = saved
+    retry = task.model_copy(update={'workflow_run_id': uuid4()})
+    for change in ({'objective':'改为宽60'}, {'expected_base_revision_id':uuid4()},
+                   {'expected_state_version': 6}):
+        with pytest.raises(ValueError, match='does not match'):
+            await plan_requirements(provider(), retry.model_copy(update=change), [], resume=draft)
+    with pytest.raises(ValueError, match='differ from their review'):
+        await plan_requirements(provider(), retry, [], resume={
+            **draft, 'design':dict(draft['design'], dimensions={'width':60})})
+    p = provider(inspect, agree)
+    saved.clear()
+    plan, _ = await plan_requirements(p, retry, [], resume=draft, save_draft=save)
+    assert saved[0] == draft
+    assert len(p._client.requests) == 2
+    assert json.loads(p._client.requests[0]['messages'][1]['content'])['previous_inspection']
+    assert plan.design_brief.design_state.coverage == {'width': ('measure',)}
+
+    # An interruption after submitting a new pair only needs the independent audit.
+    p = provider(agree)
+    await plan_requirements(p, retry, [], resume=initial)
+    assert len(p._client.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_reviewers_can_page_verified_inventory_without_execution_authority():
+    inspect, design, agree = proposals()
+    state = dict(objects=[dict(name='Box', type_id='Part::Box'), dict(name='Plate', type_id='Part::Box')])
+    query = ('freecad_inspect', dict(fields=['inventory'], offset=1, limit=1))
+    p = provider(query, inspect, design, query, agree)
+    await plan_requirements(p, request(operation='modify', modeling_backend='freecad'), [],
+                            base_state=state, document={})
+    for i in (1, 4):
+        reply = p._client.requests[i]['messages'][-1]
+        assert reply['role'] == 'tool'
+        assert json.loads(reply['content'])['inventory']['items'][0]['name'] == 'Plate'
+    for turn in p._client.requests:
+        assert {t['function']['name'] for t in turn['tools'] if t['function']['name'].startswith('freecad')} == {'freecad_inspect'}
+    p = provider(*proposals())
+    await plan_requirements(p, request(), [])
+    assert not any(t['function']['name'] == 'freecad_inspect' for turn in p._client.requests for t in turn['tools'])
 
 
 @pytest.mark.asyncio
@@ -462,7 +656,10 @@ async def test_dxf_continuation_uses_source_artifact_and_real_circle_measurement
     turns[1][1].update(part_type='profile_2d')
     turns[1][1]['active'][0].update(condition=text, values_mm={'diameter': 8})
     req = request(text, operation='modify', modeling_backend='cadquery', existing_code='pass')
-    mod, formats = await plan_requirements(provider(*turns), req, [], base_formats={'dxf'})
+    p = provider(*turns)
+    mod, formats = await plan_requirements(p, req, [], base_formats={'dxf'})
+    review = json.loads(p._client.requests[-1]['messages'][1]['content'])
+    assert review['kernel_checks'] == [] and review['inspection']['drawing_dimensions'] == dims
     assert formats == ('dxf',)
     assert DurableAgentPlanner().compose_modification(text, mod, expected_base_revision_id=req.expected_base_revision_id,
                                                        output_formats=formats).model_kind == 'profile_2d'
@@ -777,3 +974,47 @@ async def test_regional_box_does_not_turn_whole_volume_into_a_local_probe():
     plan, _ = await plan_requirements(p, request(), [])
     assert 'volume cannot clip material' in p._client.requests[1]['messages'][-1]['content']
     assert [c.kind for c in plan.design_brief.acceptance.checks] == ['overall_dimension']
+
+
+@pytest.mark.asyncio
+async def test_independent_objections_can_refine_the_same_measurement_without_changing_design():
+    text = '设计一个带 M4 安装孔的防水传感器外壳，适合 FDM 打印'
+    ref = dict(source_id='t1', quote='带 M4 安装孔', condition='底座 M4 安装孔')
+    active = dict(**ref, id='mount', part_id='base', feature_id='ears')
+    design = ('submit_design', dict(description='传感器外壳', part_type='assembly', active=[active],
+              features=['还有四个盖板孔及四个底座盲孔'], dimensions={'pitch': 63, 'clearance': 4.5},
+              assumptions=['选用两个间隙通孔']))
+    def inspect(*measurements):
+        return 'submit_inspection', dict(obligations=[dict(**ref, id='openings',
+            evidence='geometry' if measurements else 'unverified', measurements=measurements)])
+
+    def objection(message):
+        return 'review_design', dict(decision='reconsider_inspection', explanation=message)
+
+    weak = dict(kind='hole_count', comparison=dict(op='ge', lower=1, unit='count'))
+    bound = dict(kind='feature_pattern', comparison=dict(op='eq', value=1, unit='count'),
+                 pattern=dict(feature='bore', count=2, diameter=4.5, through=True, centers=[[0,31.5],[0,-31.5]]))
+    p = provider(inspect(), design, objection('核查安装孔'), inspect(weak),
+                 objection('其他孔也会计入，需定位安装耳'), inspect(bound),
+                 ('review_design', dict(decision='agree', explanation='已按来源复核', coverage={'mount':['openings']})))
+    plan, _ = await plan_requirements(p, request(text), [])
+    turns = [json.loads(s['messages'][1]['content']) for s in p._client.requests]
+    assert 'proposed_construction' not in turns[0] and 'inspection' not in turns[1]
+    assert all(turn['measurement_reference'] == turns[0]['measurement_reference'] for turn in turns)
+    assert turns[2]['measurement_definitions'] == Measurement.model_fields['kind'].description
+    # A label cannot locate geometry. Inspect exactly what the kernel will run,
+    # including the empty selector in the intermediate proposal.
+    assert 'kernel_checks' not in turns[0] and 'kernel_checks' not in turns[1]
+    assert turns[2]['kernel_checks'][0]['binding_ref'] == 'kernel'
+    assert turns[4]['kernel_checks'] == [dict(weak, check_id='openings-0', binding_ref='openings', scope={})]
+    assert 'measurements' not in turns[4]['inspection']['obligations'][0]
+    assert turns[6]['kernel_checks'][0]['pattern'] == bound['pattern']
+    assert turns[6]['kernel_checks'][0]['check_id'] == plan.design_brief.acceptance.checks[0].check_id
+    for revision in (turns[3], turns[5]):
+        assert revision['proposed_construction']['features'] == design[1]['features']
+        assert revision['proposed_construction']['assumptions'] == design[1]['assumptions']
+    assert turns[5]['previous_inspection']['obligations'][0]['measurements'][0]['kind'] == 'hole_count'
+    assert turns[5]['independent_objection'] == '其他孔也会计入，需定位安装耳'
+    assert len(turns[5]['review_history']) == 2
+    assert plan.design_brief.acceptance.checks[0].pattern.count == 2
+    assert plan.design_brief.design_state.active[0].values_mm == {}

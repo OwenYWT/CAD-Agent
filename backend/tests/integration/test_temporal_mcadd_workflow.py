@@ -6143,6 +6143,11 @@ async def test_reviewed_design_state_survives_native_delivery_and_reload():
 
 
 @pytest.mark.asyncio(loop_scope='module')
+async def test_retry_reopens_only_the_pending_draft_then_requires_independent_review():
+    await _reviewed_native_delivery(correct_attribution=False, retry_draft=True)
+
+
+@pytest.mark.asyncio(loop_scope='module')
 async def test_corrected_attribution_survives_native_delivery_and_reload():
     await _reviewed_native_delivery(correct_attribution=True)
 
@@ -6259,7 +6264,7 @@ async def test_required_visual_resume_reuses_native_manifest_and_geometry(monkey
 
 
 async def _reviewed_native_delivery(*, correct_attribution, operations=None, modes=None, expect_probe=False,
-                                    visual=None, visual_failure=None):
+                                    visual=None, visual_failure=None, retry_draft=False):
     """New protocol, including the real measurement, evidence, seal and reload boundaries."""
     from app.agent.planner import Planner
     from app.services.revision_validation import revision_design_history, revision_geometry_baseline
@@ -6298,6 +6303,10 @@ async def _reviewed_native_delivery(*, correct_attribution, operations=None, mod
             [call('review_design', dict(decision='reconsider_attribution', explanation='用户没有指定进刀方向'))],
             [call('correct_attribution', dict(active=active, moved_assumptions=['从上表面进刀']))],
         ]
+    if retry_draft:
+        objection = [call('review_design', dict(decision='reconsider_inspection', explanation='复核定位条件'))]
+        recheck = [call('submit_inspection', dict(obligations=obligations))]
+        revisions = [objection, recheck, objection, recheck]
     planner = Planner()
     planner._client = ProviderTurns(
         [call('submit_inspection', dict(obligations=obligations))],
@@ -6313,6 +6322,22 @@ async def _reviewed_native_delivery(*, correct_attribution, operations=None, mod
             principal_id=owner.principal_id, branch_id=initial.branch_id, expected_base_revision_id=initial.revision_id,
             operation='generate', modeling_backend='auto', objective=objective, clarifications=turns,
             kind='mcad.agent.v2.generate', idempotency_key='reviewed-' + str(project_id), require_worker_ready=False)
+        if retry_draft:
+            from app.services.task_retry import retry_task
+            with pytest.raises(WorkflowFailureError):
+                await asyncio.wait_for(handle.result(), timeout=60)
+            async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+                events = (await conn.execute(text("""SELECT id, event_type FROM task_events
+                    WHERE workflow_run_id=:id AND event_type IN ('agent.requirements.completed',
+                      'agent.requirements.draft','agent.source.generated') ORDER BY sequence"""), {'id':run_id})).all()
+            assert [row.event_type for row in events] == ['agent.requirements.draft'] * 2
+            assert len(planner._client.requests) == 5
+            submission = await retry_task(owner, run_id, 'retry-' + str(project_id))
+            run_id, handle = submission.workflow_run_id, submission.handle
+            async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+                draft_id = await conn.scalar(text("""SELECT request_payload->>'review_draft_event_id'
+                    FROM workflow_runs WHERE id=:id"""), {'id':run_id})
+            assert draft_id == str(events[-1].id)
         result = await asyncio.wait_for(handle.result(), timeout=300)
     assert result['status'] == 'succeeded' and len(planner._client.requests) == 3 + len(revisions)
     if visual:

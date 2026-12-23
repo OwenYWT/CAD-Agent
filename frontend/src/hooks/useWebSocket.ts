@@ -18,7 +18,6 @@ import {
   useSessionStore,
 } from "../stores/sessionStore";
 import type {
-  AssemblyPartInfo,
   CapabilitySelection,
   DurableWSMessage,
   GenerationResult,
@@ -64,27 +63,6 @@ function hasPendingChangeSet(panel: PanelState | undefined): boolean {
       ? panel?.durable?.changeSetStatus : null,
     panel?.durable?.workflowRunId,
   );
-}
-
-function requestPanelReplay(ws: WebSocket) {
-  const state = useSessionStore.getState();
-  const panelIds = new Set<string>();
-  if (state.activePanelId) {
-    panelIds.add(state.activePanelId);
-  }
-  for (const panel of state.panels) {
-    panelIds.add(panel.id);
-  }
-
-  for (const panelId of panelIds) {
-    const panel = state.panels.find((item) => item.id === panelId);
-    ws.send(JSON.stringify({
-      type: "restore_context",
-      panel_id: panelId,
-      code: panel?.result?.code || "",
-      assembly_parts: panel?.result?.assembly_parts || [],
-    }));
-  }
 }
 
 export function useWebSocket() {
@@ -143,7 +121,6 @@ export function useWebSocket() {
         if (disposed || wsRef.current !== ws) return;
         setConnectionState("connected");
         const state = useSessionStore.getState();
-        requestPanelReplay(ws);
         for (const panel of state.panels) {
           const pending = pendingSubmission(state.ownerId, sessionId, panel.id);
           if (pending) ws.send(JSON.stringify({type:"recover_submission",panel_id:panel.id,idempotency_key:pending.idempotency_key}));
@@ -672,12 +649,6 @@ export function useWebSocket() {
     });
   }, [sendSubmission, setError]);
 
-  const restoreContext = useCallback((panelId: string, code = "", assemblyParts: AssemblyPartInfo[] = []) => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: "restore_context", panel_id: panelId, code, assembly_parts: assemblyParts }));
-    }
-  }, []);
-
   return {
     connectionState, reconnect,
     cancelPending: !!cancel && cancel.id === durableWorkflowRunId && !cancel.error && cancellable,
@@ -692,6 +663,5 @@ export function useWebSocket() {
     cancelGeneration,
     modifyPart,
     modifyParameters,
-    restoreContext,
   };
 }

@@ -9,6 +9,10 @@ import aiosqlite
 
 from app.agent.assembly_manifest import changed_part_ids, enrich_assembly_parts
 from app.config import settings
+from app.storage.snapshots import (
+    restored_snapshot_result as _restored_snapshot_result,
+    snapshot_status as _snapshot_status,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -162,13 +166,6 @@ def _json_load(value, default=None):
     return json.loads(value)
 
 
-def _snapshot_status(result: dict) -> str:
-    if not result.get("success"):
-        return "fail"
-    verdict = (result.get("inspect_report") or {}).get("verdict")
-    return verdict if verdict in {"pass", "warn", "fail"} else "unknown"
-
-
 def _snapshot_from_row(row) -> dict:
     result = _json_load(row["result"], {})
     inspect_report = _json_load(row["inspect_report"], None)
@@ -194,32 +191,6 @@ def _snapshot_from_row(row) -> dict:
         "inspect_verdict": (inspect_report or {}).get("verdict"),
         "assembly_parts": enrich_assembly_parts(assembly_parts) if assembly_parts else [],
     }
-
-
-def _restored_snapshot_result(snapshot: dict) -> dict:
-    restored_result = dict(snapshot["result"] or {})
-    restored_result["snapshot_id"] = snapshot["id"]
-    restored_result["version"] = snapshot["version"]
-    restored_result["panel_id"] = snapshot["panel_id"]
-    if not restored_result.get("files"):
-        restored_result["files"] = snapshot.get("files") or {}
-    for field in (
-        "params",
-        "parameters",
-        "validation",
-        "inspect_report",
-        "repair_history",
-        "assembly_parts",
-        "available_exports",
-        "inspect_verdict",
-    ):
-        if not restored_result.get(field):
-            value = snapshot.get(field)
-            if value is not None:
-                restored_result[field] = value
-    if not restored_result.get("status") and snapshot.get("status") is not None:
-        restored_result["status"] = snapshot["status"]
-    return restored_result
 
 
 # ---- Sessions ----

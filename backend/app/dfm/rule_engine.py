@@ -21,71 +21,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# Map process category to knowledge graph process IDs
-_PROCESS_KG_MAP = {
-    "CNC": ["proc_cnc_3axis", "proc_cnc_5axis"],
-    "FDM": ["proc_fdm"],
-    "SLA": ["proc_sla"],
-    "injection_mold": ["proc_injection"],
-    "sheet_metal": ["proc_sheet"],
-}
-
-# Map rule categories to knowledge graph constraint keys
-_CATEGORY_KG_KEY = {
-    "wall_thickness": "min_wall",
-    "size": "max_size",
-    "hole": "min_hole_diameter",
-    "draft_angle": "min_draft_angle",
-    "fillet": "min_internal_radius",
-}
-
-
 class DFMRuleEngine:
-    def __init__(self):
-        pass
-
-    async def _enrich_from_knowledge_graph(
-        self,
-        rules: list[DFMRule],
-        material: str | None = None,
-    ) -> list[DFMRule]:
-        """Optionally override rule thresholds from knowledge graph constraints."""
-        try:
-            from app.dfm.knowledge_graph import get_process_constraints
-        except ImportError:
-            return rules
-
-        enriched = []
-        for rule in rules:
-            kg_ids = _PROCESS_KG_MAP.get(rule.process, [])
-            kg_key = _CATEGORY_KG_KEY.get(rule.category)
-
-            if not kg_ids or not kg_key:
-                enriched.append(rule)
-                continue
-
-            # Query KG for the first matching process
-            for pid in kg_ids:
-                try:
-                    constraints = await get_process_constraints(pid, material_id=material)
-                except Exception:
-                    continue
-
-                val = constraints.get(kg_key)
-                if val is not None:
-                    # Override threshold from KG
-                    rule_copy = rule.model_copy()
-                    if kg_key.startswith("min"):
-                        rule_copy.threshold_min = float(val)
-                    elif kg_key.startswith("max"):
-                        rule_copy.threshold_max = float(val)
-                    enriched.append(rule_copy)
-                    break
-            else:
-                enriched.append(rule)
-
-        return enriched
-
     async def evaluate(
         self,
         geometry: DFMGeometryResult,

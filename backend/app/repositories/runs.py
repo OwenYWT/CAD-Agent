@@ -37,6 +37,11 @@ def _redact_event_payload(value: Any) -> Any:
     return value
 
 
+def event_payload_will_change(payload: dict) -> bool:
+    """A redacted projection cannot be used as an exact planning checkpoint."""
+    return _redact_event_payload(payload) != payload
+
+
 async def append_workflow_event(
     connection: AsyncConnection,
     *,
@@ -125,3 +130,12 @@ async def append_workflow_event(
         outbox_id=outbox_id,
         sequence=int(sequence),
     )
+
+
+async def frozen_operation_version(connection: AsyncConnection, workflow_id: UUID) -> int | None:
+    """An omitted client version is already frozen when the operation joins the queue."""
+    return await connection.scalar(text("""
+        SELECT COALESCE((SELECT (payload->>'expected_state_version')::bigint
+                         FROM workflow_dispatches WHERE workflow_id=:workflow),
+                        (SELECT base_state_version FROM cad_operations WHERE id=:workflow))
+    """), {'workflow': workflow_id})

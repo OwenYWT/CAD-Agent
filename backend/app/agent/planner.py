@@ -12,7 +12,7 @@ from app.agent.solid_design import SolidDesign, compile_design, design_prompt
 from app.agent.prompts import (
     PLANNER_SYSTEM_PROMPT, PLANNER_REQUIREMENTS_RULES, PLANNER_PRESENTATION_RULES,
 )
-from app.config import settings, make_llm_client
+from app.config import LazyLLMClient, settings
 from app.llm import find_provider_exception
 from app.models.schemas import CADPlan, DesignQuestion, ModificationPlan
 from app.parts_library import reference_parts
@@ -418,22 +418,41 @@ def _validate_v2(acceptance, records):
         validate_requirement_checks((c for c in acceptance.checks if c.binding_ref in records), records)
 
 
-class Planner:
-    def __init__(self):
-        self._client = None
-
-    async def _requirements_reply(self, messages, model, tool_name, enabled, version, references, *, drawing=False, tool_schema=None):
+class Planner(LazyLLMClient):
+    async def _requirements_reply(self, messages, model, tool_name, enabled, version, references, *,
+                                  drawing=False, tool_schema=None, session=None):
         options = (_planning_tools(tool_schema, tool_name, version) if tool_schema is not None
                    else _planning_format(model, tool_name, enabled, version, drawing=drawing))
         dialog = list(messages)
         queries = set()
+        can_inspect = session and session.baseline is not None and _allows_additional_inputs(tool_name, version)
+        if can_inspect:
+            # Only this built-in read capability is available during planning.
+            from app.freecad.inspection import INSPECTION_DESCRIPTION, InspectionRequest, inspect_state
+            options['tools'].append({'type': 'function', 'function': {
+                'name': 'freecad_inspect', 'description': INSPECTION_DESCRIPTION,
+                'parameters': InspectionRequest.model_json_schema()}})
         while True:
+            if session:
+                session.reserve()
             response = await self.client.chat.completions.create(model=settings.llm_model, stream=True,
                 temperature=0.1, messages=dialog, **options)
             choice = response.choices[0]
             calls = getattr(choice.message, 'tool_calls', None) or []
             if not (enabled and _allows_additional_inputs(tool_name, version) and len(calls) == 1
-                    and getattr(choice, 'finish_reason', None) != 'length' and calls[0].function.name == 'lookup_standard_part'):
+                    and getattr(choice, 'finish_reason', None) != 'length'):
+                return choice
+            function = calls[0].function
+            if can_inspect and function.name == 'freecad_inspect':
+                args = InspectionRequest.model_validate_json(function.arguments)
+                key = (function.name, args.model_dump_json())
+                if key in queries:
+                    raise ValueError('Use the previous inspection or request another page or field')
+                queries.add(key)
+                facts = inspect_state(session.baseline, args)
+                dialog.extend(_tool_reply(choice.message, json.dumps(facts, ensure_ascii=False)))
+                continue
+            if function.name != 'lookup_standard_part':
                 return choice
             arguments = json.loads(calls[0].function.arguments)
             if not isinstance(arguments, dict) or set(arguments) != {'designation'}:
@@ -449,10 +468,10 @@ class Planner:
             references.update((record['designation'], record) for record in matches)
             dialog.extend(_tool_reply(choice.message, json.dumps(matches, ensure_ascii=False)))
 
-    async def design_submission(self, dialog, name, model, references):
+    async def design_submission(self, dialog, name, model, references, *, session=None):
         version = 'engineering-acceptance.v2'
         choice = await self._requirements_reply(dialog, model, name, True, version, references,
-                                                 tool_schema=model.model_json_schema())
+                                                 tool_schema=model.model_json_schema(), session=session)
         if getattr(choice, 'finish_reason', None) == 'length':
             raise ValueError('Truncated design response')
         return _planning_content(choice.message, name, True, version)
@@ -499,14 +518,6 @@ class Planner:
             params[canonical_key] = value
         normalized["target_params"] = params
         return ModificationPlan(**normalized)
-
-    @property
-    def client(self):
-        if self._client is None:
-            if not settings.has_llm_credentials:
-                raise RuntimeError(settings.llm_credentials_error)
-            self._client = make_llm_client()
-        return self._client
 
     @staticmethod
     def _parse_plan_payload(data: dict) -> CADPlan:

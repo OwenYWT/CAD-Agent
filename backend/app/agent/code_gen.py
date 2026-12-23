@@ -7,25 +7,13 @@ import time
 
 from app.agent.failure_taxonomy import classify, fix_hint_for, render_prompt_table
 from app.agent.prompts import CODEGEN_SYSTEM_PROMPT, MODIFICATION_PROMPT, ERROR_FIX_PROMPT, EZDXF_CODEGEN_PROMPT, ASSEMBLY_CODEGEN_PROMPT
-from app.config import settings, make_llm_client
+from app.config import LazyLLMClient, settings
 from app.models.schemas import CADPlan, ModificationPlan, ManufacturingProfile
 
 logger = logging.getLogger(__name__)
 
 
-class CodeGenerator:
-    def __init__(self):
-        self._client = None
-
-    @property
-    def client(self):
-        if self._client is None:
-            if not settings.has_llm_credentials:
-                raise RuntimeError(settings.llm_credentials_error)
-            self._client = make_llm_client()
-        return self._client
-
-
+class CodeGenerator(LazyLLMClient):
     @staticmethod
     def _request_context(plan: CADPlan | ModificationPlan, conversation: list[dict]) -> str:
         brief = plan.design_brief if isinstance(plan, CADPlan) else plan
@@ -590,40 +578,6 @@ class CodeGenerator:
                 return text[start:].strip()
             return text[start:end_idx].strip()
         return text.strip()
-
-    def _close_truncated_code(self, code: str) -> str:
-        """Attempt to close truncated code by balancing brackets and adding show_object."""
-        # Count unclosed brackets
-        opens = {"(": ")", "[": "]", "{": "}"}
-        closes = {v: k for k, v in opens.items()}
-        stack: list[str] = []
-        in_string = False
-        string_char = ""
-
-        for ch in code:
-            if in_string:
-                if ch == string_char:
-                    in_string = False
-                continue
-            if ch in ('"', "'"):
-                in_string = True
-                string_char = ch
-            elif ch in opens:
-                stack.append(opens[ch])
-            elif ch in closes:
-                if stack and stack[-1] == ch:
-                    stack.pop()
-
-        # Close unclosed brackets
-        closing = "".join(reversed(stack))
-        if closing:
-            code = code.rstrip() + closing + "\n"
-
-        # Ensure show_object(result) exists
-        if "show_object" not in code:
-            code += "\nshow_object(result)\n"
-
-        return code
 
     def _format_examples(self, examples: list[dict]) -> str:
         if not examples:

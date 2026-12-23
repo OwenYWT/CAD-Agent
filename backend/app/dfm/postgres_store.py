@@ -7,28 +7,12 @@ from pathlib import Path
 from sqlalchemy import text
 
 from app.db import tenant_transaction
-from app.dfm.models import DFMRule, DFMRuleSet, RuleSetConflict
+from app.dfm.models import DFMRule, DFMRuleSet, RuleSetConflict, rule_from_row
 from app.principal_context import current_principal
 from app.repositories.identity import ensure_principal
 
 
 ROOT = Path(__file__).parent
-
-
-def _rule(row) -> DFMRule:
-    return DFMRule(
-        id=row["id"],
-        process=row["process"],
-        category=row["category"],
-        check_type=row["check_type"],
-        threshold_min=row["threshold_min"],
-        threshold_max=row["threshold_max"],
-        unit=row["unit"],
-        severity=row["severity"],
-        description=row["description"],
-        suggestion_template=row["suggestion_template"],
-        enabled=bool(row["enabled"]),
-    )
 
 
 async def _seed_rules(connection, tenant_id) -> None:
@@ -133,7 +117,7 @@ async def list_rule_sets() -> list[DFMRuleSet]:
         ).mappings().all()
     by_set: dict[str, list[DFMRule]] = {}
     for row in rows:
-        by_set.setdefault(row["rule_set_id"], []).append(_rule(row))
+        by_set.setdefault(row["rule_set_id"], []).append(rule_from_row(row))
     return [
         DFMRuleSet(
             id=row["id"],
@@ -161,7 +145,7 @@ async def _query_rules(where: str, params: dict) -> list[DFMRule]:
                 {"tenant": context.tenant_id, **params},
             )
         ).mappings().all()
-    return [_rule(row) for row in rows]
+    return [rule_from_row(row) for row in rows]
 
 
 async def get_rules_for_set(rule_set_id: str) -> list[DFMRule]:
@@ -188,7 +172,7 @@ async def configured_rules(connection, *, tenant_id, process: str | None) -> lis
           AND (CAST(:process AS text) IS NULL OR process=:process)
         ORDER BY id
     """), {"tenant": tenant_id, "process": rule_process(process)})).mappings().all()
-    return [_rule(row) for row in rows]
+    return [rule_from_row(row) for row in rows]
 
 
 async def update_rule(rule_id: str, updates: dict) -> DFMRule | None:
@@ -229,7 +213,7 @@ async def update_rule(rule_id: str, updates: dict) -> DFMRule | None:
                 },
             )
         ).mappings().one_or_none()
-    return _rule(row) if row else None
+    return rule_from_row(row) if row else None
 
 
 async def clone_rule_set(

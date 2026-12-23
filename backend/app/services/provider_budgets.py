@@ -206,6 +206,10 @@ class PgProviderBudget:
                     # cannot be replaced with a fresh, potentially different design.
                     raise _error('provider_budget_identity_conflict', 'Provider inputs changed during recovery')
             month = await conn.scalar(text("SELECT to_char(now() AT TIME ZONE 'UTC','YYYY-MM')"))
+            # Count physical attempts, including transport retries and earlier
+            # clarification turns. Leave room for generation and final review.
+            planning = (self.job['operation'] == 'agent_v2.requirements'
+                        and (self.job.get('payload') or {}).get('review_workspace_v1'))
             scopes = [(f"task:{self.job['workflow_run_id']}", policy['request_limit'], cost['task_limit'] if cost else None),
                       (f'month:{month}', policy['month_request_limit'], cost['month_limit'] if cost else None)]
             accounts = []
@@ -224,6 +228,8 @@ class PgProviderBudget:
                     raise _error('provider_budget_policy_conflict', 'Existing account authorization cannot be changed by a new task')
                 if row['frozen'] or row['requests_used'] >= limit or (money and row['settled'] + row['held'] + amount > Decimal(money)):
                     raise _error('provider_budget_exhausted', f'Provider budget exhausted ({scope})')
+                if planning and scope.startswith('task:') and limit - row['requests_used'] <= 2:
+                    raise _error('planning_budget_exhausted', '已到任务规划预算上限，保留后续建模和复核的请求额度。')
                 accounts.append(account)
             from app.services.customer_billing import BillingError, check_provider_request
             try:

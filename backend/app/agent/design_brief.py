@@ -8,32 +8,6 @@ _DEFAULT_ACCEPTANCE_CRITERIA = [
     "独立检查几何有效性",
 ]
 
-_ARTIFACT_TYPE_LABELS = {
-    "box": "盒体",
-    "bracket": "支架",
-    "cylinder": "圆柱件",
-    "plate": "板件",
-    "flange": "法兰",
-    "enclosure": "外壳",
-    "clip": "夹具",
-    "gear": "齿轮",
-    "fixture": "工装夹具",
-    "stand": "支撑架",
-    "assembly": "装配体",
-    "profile_2d": "二维轮廓",
-    "revolution": "回转体",
-    "swept": "扫掠件",
-    "organic": "曲面过渡件",
-    "custom": "自定义零件",
-}
-
-_POSTURE_LABELS = {
-    "printable": "面向 3D 打印",
-    "cnc": "面向 CNC 加工",
-    "sheet metal": "面向钣金加工",
-    "injection molding": "面向注塑成型",
-}
-
 _GENERIC_QUESTION = "请补充该模型的关键尺寸、用途或安装方式。"
 
 

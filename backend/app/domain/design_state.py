@@ -40,6 +40,22 @@ class DesignChoices(Record):
         'Explain discretionary choices, defaults and their rationale here.'))
 
 
+class ReviewIssue(Record):
+    """References belong to the drafts being audited, never to the next approved revision."""
+    requirement_ids: tuple[Key, ...] = ()
+    obligation_ids: tuple[Key, ...] = ()
+    problem: Text
+    evidence_needed: Text
+
+
+class ReviewRound(Record):
+    revision: int = Field(ge=1)
+    decision: Literal['reconsider_inspection', 'reconsider_design', 'reconsider_attribution']
+    explanation: Text
+    issues: tuple[ReviewIssue, ...] = ()
+    proposal_digest: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+
 class EvidenceTarget(Record):
     evidence: Literal['geometry', 'solid_count', 'visible', 'drawing', 'file', 'unverified']
     condition: Text

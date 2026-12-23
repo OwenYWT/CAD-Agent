@@ -99,11 +99,6 @@ export function clearAuthSession() {
   });
 }
 
-export function authHeaders(): HeadersInit {
-  const token = getAuthToken();
-  return token ? { Authorization: `Bearer ${token}` } : {};
-}
-
 export async function authFetch(input: RequestInfo | URL, init: RequestInit = {}) {
   const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
   const workspace = new URLSearchParams(window.location.search).get("workspace");

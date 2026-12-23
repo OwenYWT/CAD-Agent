@@ -28,6 +28,7 @@ from app.validation.gate_policy import gate_blocks, geometry_preview_allowed
 from app.validation.feature_evidence import (
     build_feature_evidence,
     build_feature_repair_context,
+    failed_measurement_signature,
     summarize_feature_evidence,
 )
 from app.validation.verification.evaluator import (
@@ -134,6 +135,7 @@ class McadAgentWorkflowV2:
         self._native_repair_budget = None
         self._profile_constraint_handoff_v1 = False
         self._geometry_progress = False
+        self._review_workspace = False
         self._measurement_repair_policy = False
         self._repair_accounting_v2 = False
         self._work_accounting = None
@@ -880,18 +882,23 @@ class McadAgentWorkflowV2:
                     "repair_count": repair_count,
                     "seen_signatures": seen_signatures,
                 }
+            measurement_signature = None
             if self._geometry_progress and geometry["outcome"] == "failed" and not (selection_errors or measurement_errors):
                 # This loop has one base and one frozen contract. Ignore transient
                 # manifest IDs, diagnostic prose and unrelated successful probes.
                 evidence = (geometry["report"].get("acceptance") or {}).get("evidence", ())
                 readings = tuple(sorted((row["check_id"], tuple(row["measured"])) for row in evidence
                                         if row["outcome"] == "failed" and row.get("measured")))
-                if readings and readings in failed_readings:
+                # A false predicate can have different underlying measurements.
+                if self._review_workspace:
+                    measurement_signature = failed_measurement_signature(evidence)
+                progress = measurement_signature or readings
+                if readings and progress in failed_readings:
                     raise ApplicationError("修复后失败项及读数未变，已停止修改模型。请复核验收对象和测量范围。",
                         {"evidence_id": geometry["evidence_id"], "readings": readings,
                          "staging_manifest_id": executed["staging_manifest_id"]},
                         type="agent_acceptance_review_required", non_retryable=True)
-                failed_readings.add(readings)
+                failed_readings.add(progress)
                 attempted_sources.add(generated["source_hash"])
             geometry_used = self._stage_used(step['step_key'], 'geometry', repair_count)
             if selection_errors or measurement_errors or geometry["outcome"] != "failed" or geometry_used >= geometry_budget:
@@ -987,6 +994,8 @@ class McadAgentWorkflowV2:
                     expected_dimensions_mm=expected_dimensions,
                 ),
             }
+            if measurement_signature:
+                failure["measurement_signature"] = measurement_signature
             if plan["design_brief"].get("design_state"):
                 failure["active_context"] = self._design_repair_context(plan)
             if generated.get('retained_cut_fields'):
@@ -1501,10 +1510,12 @@ class McadAgentWorkflowV2:
             self._measurement_repair_policy = workflow.patched('agent-v2-measurement-repair-policy-v1')
             design_state_v1 = workflow.patched('agent-v2-design-state-v1')
             native_feedback_v1 = design_state_v1 and workflow.patched('agent-v2-native-feedback-v1')
+            self._review_workspace = design_state_v1 and workflow.patched('agent-v2-review-workspace-v1')
             self._phase = "requirements"
             requirements_input = (
                 {**request, "engineering_acceptance_v1": True,
                  **({'design_state_v1': True} if design_state_v1 else {}),
+                 **({'review_workspace_v1': True} if self._review_workspace else {}),
                  **({'acceptance_bindings_v2': True} if acceptance_bindings_v2 else {}),
                  **({'all_3d_acceptance_v1': True} if all_3d_acceptance_v1 else {})}
                 if self._engineering_acceptance_v1 else request)
@@ -1535,6 +1546,9 @@ class McadAgentWorkflowV2:
                     return terminal
                 answers = [*answers, {'question':requirements['question'], 'answer':self._confirmation['note'].strip(),
                                       **({'part_references':requirements['part_references']} if requirements.get('part_references') else {})}]
+                if self._review_workspace:
+                    # A new answer supersedes the retry's input snapshot.
+                    requirements_input.pop('review_draft_event_id', None)
                 self._confirmation = None
                 self._question_id = None
 

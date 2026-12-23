@@ -27,6 +27,10 @@ from app.parameters import extract_parameters
 from app.principal_context import current_principal
 from app.repositories.identity import ensure_principal
 from app.domain.projects import Permission, role_allows
+from app.storage.snapshots import (
+    restored_snapshot_result as _restored_snapshot_result,
+    snapshot_status as _snapshot_status,
+)
 
 
 def _context(user_id: str | None = None) -> PrincipalContext:
@@ -927,13 +931,6 @@ def _manifest(
     }
 
 
-def _snapshot_status(result: dict) -> str:
-    if not result.get("success"):
-        return "fail"
-    verdict = (result.get("inspect_report") or {}).get("verdict")
-    return verdict if verdict in {"pass", "warn", "fail"} else "unknown"
-
-
 def _snapshot_from_revision(
     row: Any,
     *,
@@ -1453,32 +1450,6 @@ async def snapshot_belongs_to_user(
 
     bind_principal(context)
     return await get_model_snapshot(snapshot_id) is not None
-
-
-def _restored_snapshot_result(snapshot: dict) -> dict:
-    restored_result = dict(snapshot["result"] or {})
-    restored_result["snapshot_id"] = snapshot["id"]
-    restored_result["version"] = snapshot["version"]
-    restored_result["panel_id"] = snapshot["panel_id"]
-    if not restored_result.get("files"):
-        restored_result["files"] = snapshot.get("files") or {}
-    for field in (
-        "params",
-        "parameters",
-        "validation",
-        "inspect_report",
-        "repair_history",
-        "assembly_parts",
-        "available_exports",
-        "inspect_verdict",
-    ):
-        if not restored_result.get(field):
-            value = snapshot.get(field)
-            if value is not None:
-                restored_result[field] = value
-    if not restored_result.get("status") and snapshot.get("status") is not None:
-        restored_result["status"] = snapshot["status"]
-    return restored_result
 
 
 async def restore_model_snapshot(

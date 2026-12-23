@@ -369,6 +369,22 @@ PLANAR_GAP_SCOPE = (
 )
 
 
+# Planning clients use this with the published schema. Keep the schema of
+# recorded requests unchanged, including its original field descriptions.
+MEASUREMENT_SCOPE_REFERENCE = (
+    'A probe consumes only the fields documented for that operation. '
+    'bounding_box uses scope.component_region both to select one complete solid by positive volume '
+    'and as the six expected world bounds. It compares the absolute residuals to zero mm. '
+    'A small locator inside material will compare the solid against that small box. '
+    'region_min_mm and region_max_mm do not supply an alternative target for this operation. '
+    'assembly_dimension, assembly_count and assembly_predicate all require successful reconstruction '
+    'of the entire rectangular assembly. The kernel expects two solids, one unique unobstructed '
+    'four-sided rectangular cavity with a plain floor, a rectangular lid and fully accounted material. '
+    'External tabs must be rectangular. Additional material or unclassified cuts invalidate the '
+    'whole reconstruction, including local readings. Other independent probes remain available.'
+)
+
+
 class AcceptanceCheckV2(AcceptanceModel):
     check_id: str = Field(pattern=r'^[a-z0-9][a-z0-9_-]*$')
     kind: MeasurementKind = Field(description=(

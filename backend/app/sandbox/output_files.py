@@ -26,10 +26,6 @@ def find_file_in_output(work_dir: Path, ext: str) -> Path | None:
     return None
 
 
-def find_stl_in_output(work_dir: Path) -> Path | None:
-    return find_file_in_output(work_dir, ".stl")
-
-
 def copy_output_files(
     work_dir: Path, request_id: str, output_formats: list[str]
 ) -> dict[str, str]:

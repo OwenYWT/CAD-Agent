@@ -1,6 +1,5 @@
-import type { GenerationResult, ParamConfig } from "../types";
+import type { GenerationResult, TaskArtifact } from "../types";
 
-export type AsyncStatus = "idle" | "loading" | "success" | "error";
 export type StageStatus = "not_started" | "in_progress" | "awaiting_confirmation" | "completed" | "issue";
 export type EngineeringDomain = "overview" | "mechanical" | "electronics" | "simulation" | "firmware";
 
@@ -176,15 +175,7 @@ export interface HistoryProject {
   updatedAt: string;
 }
 
-export interface DurableArtifact {
-  id: string;
-  revision_id: string;
-  artifact_kind: string;
-  filename: string;
-  content_type: string;
-  size_bytes: number;
-  sha256: string;
-  download_url: string;
+export interface DurableArtifact extends TaskArtifact {
   created_at: string;
 }
 
@@ -259,5 +250,3 @@ export interface EngineeringProjectModel {
   exports: ExportJob[];
   result: GenerationResult | null;
 }
-
-export type RawParameterMap = Record<string, ParamConfig>;

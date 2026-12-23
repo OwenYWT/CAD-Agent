@@ -9,7 +9,6 @@ from app.contracts.acceptance_v2 import VersionedAcceptance
 
 from app.execution.contracts import ExecutionError
 from app.parameters import CADParameter, extract_parameters
-from app.config import settings
 from app.domain.design_state import DesignChoices, DesignState
 from app.domain.selection import SelectionContextV1
 from app.domain.requirement_basis import RequirementBasisV1
@@ -284,11 +283,10 @@ class DesignBrief(BaseModel):
         return result
 
 
-class GenerationResult(BaseModel):
+class _GenerationFields(BaseModel):
     success: bool
     needs_confirmation: bool = False
     manufacturing_profile: ManufacturingProfile | None = None
-    request_id: str | None = None
     snapshot_id: str | None = None
     version: int | None = None
     project_id: UUID | None = None
@@ -319,6 +317,10 @@ class GenerationResult(BaseModel):
             parsed = extract_parameters(self.code)
             self.parameters = parsed or None
         return self
+
+
+class GenerationResult(_GenerationFields):
+    request_id: str | None = None
 
 
 class CADPlan(BaseModel):
@@ -659,43 +661,10 @@ class ChangeSetActionResponse(BaseModel):
     replayed: bool
 
 
-class GenerateResponse(BaseModel):
+class GenerateResponse(_GenerationFields):
     request_id: str
-    success: bool
-    needs_confirmation: bool = False
-    manufacturing_profile: ManufacturingProfile | None = None
-    snapshot_id: str | None = None
-    version: int | None = None
-    project_id: UUID | None = None
-    branch_id: UUID | None = None
-    expected_base_revision_id: UUID | None = None
-    revision_id: UUID | None = None
-    workflow_run_id: UUID | None = None
-    change_set_id: UUID | None = None
-    task_status: str | None = None
-    files: dict[str, str] = {}
-    code: str | None = None
-    params: dict[str, ParamConfig] | None = None
-    parameters: list[CADParameter] | None = None
     parameter_state_sha256: str | None = None
-    execution_time_ms: int = 0
-    attempts: int = 0
-    repair_history: list[RepairStep] = Field(default_factory=list)
-    recovery_actions: list[RecoveryAction] = Field(default_factory=list)
-    error: dict | None = None
-    validation: ValidationResult | None = None
-    assembly_parts: list[AssemblyPartInfo] | None = None
-    inspect_report: InspectReport | None = None
-    plan: "CADPlan | None" = None  # the understood requirement brief (A2)
-    design_brief: DesignBrief | None = None
     dfm_analysis: dict | None = None  # deprecated alias; kept for the analyze-endpoint contract
-
-    @model_validator(mode="after")
-    def populate_parameters(self):
-        if self.parameters is None and self.code:
-            parsed = extract_parameters(self.code)
-            self.parameters = parsed or None
-        return self
 
 
 # === Design Analysis / DFM ===

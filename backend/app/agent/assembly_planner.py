@@ -4,7 +4,7 @@ import time
 
 from pydantic import BaseModel
 
-from app.config import settings, make_llm_client
+from app.config import LazyLLMClient, settings
 from app.llm import find_provider_exception
 from app.models.schemas import CADPlan
 
@@ -46,18 +46,7 @@ ASSEMBLY_DECOMPOSE_PROMPT = """\u4f60\u662f CAD \u88c5\u914d\u4f53\u8bbe\u8ba1\u
 }"""
 
 
-class AssemblyPlanner:
-    def __init__(self):
-        self._client = None
-
-    @property
-    def client(self):
-        if self._client is None:
-            if not settings.has_llm_credentials:
-                raise RuntimeError(settings.llm_credentials_error)
-            self._client = make_llm_client()
-        return self._client
-
+class AssemblyPlanner(LazyLLMClient):
     async def plan_assembly(
         self,
         plan: CADPlan,

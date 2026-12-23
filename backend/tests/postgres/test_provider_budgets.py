@@ -47,6 +47,32 @@ def receipt(**values):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('workspace', [True, False])
+async def test_planning_reserves_downstream_attempts_across_retries(request_job, workspace):
+    p = request_job['payload']
+    if workspace:
+        p['review_workspace_v1'] = True
+    policy = freeze_policy(mode='requests', request_limit=4, month_request_limit=20)
+    async with tenant_transaction(UUID(p['tenant_id']), UUID(p['principal_id'])) as conn:
+        await admit(conn, tenant_id=UUID(p['tenant_id']), workflow_id=UUID(p['workflow_run_id']), policy=policy)
+    await jobs.submit(request_job)
+    job = await jobs.claim()
+    port = PgProviderBudget(job)
+    await port.prepare_request({'model': 'deepseek-flash', 'messages': []}, provider='deepseek')
+    first = await reserve(port)
+    assert (await reserve(port))['id'] == first['id']
+    await reserve(port, attempt=2)
+    if workspace:
+        with pytest.raises(ProviderBudgetError) as error:
+            await reserve(port, logical='next')
+        assert error.value.code == 'planning_budget_exhausted'
+        assert all(a['requests_used'] == 2 for a in await accounts(job))
+    else:
+        await reserve(port, logical='next')
+        assert all(a['requests_used'] == 3 for a in await accounts(job))
+
+
+@pytest.mark.asyncio
 async def test_simultaneous_admission_honors_shared_currency_limit(budget_job):
     job, port = budget_job
     results = await asyncio.gather(*(reserve(port, str(i)) for i in range(4)), return_exceptions=True)

@@ -7,23 +7,25 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-import pytest_asyncio
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import text
 
 from app.config import settings
-from app.db import auth_transaction, close_database, tenant_transaction
+from app.db import auth_transaction, tenant_transaction
 from app.domain.identity import user_principal
 from app.storage import auth
 
 
 ROOT = Path(__file__).resolve().parents[2]
 TEST_DATABASE_URL = os.environ.get("CAD_AGENT_TEST_DATABASE_URL", "")
-pytestmark = pytest.mark.skipif(
-    not TEST_DATABASE_URL,
-    reason="CAD_AGENT_TEST_DATABASE_URL is required",
-)
+pytestmark = [
+    pytest.mark.usefixtures("database_engine_lifecycle"),
+    pytest.mark.skipif(
+        not TEST_DATABASE_URL,
+        reason="CAD_AGENT_TEST_DATABASE_URL is required",
+    ),
+]
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -49,12 +51,6 @@ def migrated_database():
     settings.durable_control_plane_enabled = original["durable"]
     settings.auth_token_secret = original["secret"]
     settings.history_db_path = original["history"]
-
-
-@pytest_asyncio.fixture(scope="module", autouse=True, loop_scope="module")
-async def database_engine_lifecycle(migrated_database):
-    yield
-    await close_database()
 
 
 @pytest.mark.asyncio(loop_scope="module")

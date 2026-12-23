@@ -51,7 +51,15 @@ REPORTS_DIR = Path(__file__).parent / "reports"
 class _EmptyRetriever:
     """Drop-in for the retriever that returns no examples — used by --no-rag to
     measure zero-shot capability (model + prompt only, no RAG)."""
-    async def find_similar(self, query: str, top_k: int = 3) -> list[dict]:
+    async def find_similar(
+        self,
+        query: str,
+        top_k: int = 3,
+        *,
+        part_type: str | None = None,
+        features: list[str] | None = None,
+        modeling_hint: str | None = None,
+    ) -> list[dict]:
         return []
 
 
@@ -253,7 +261,9 @@ async def run_eval(
     if live_context is None:
         from app.agent.orchestrator import Orchestrator
 
-        orch = Orchestrator()  # builds real planner/codegen/executor/validators/retriever
+        orch = Orchestrator()
+        # Every sample must plan and generate independently, even in serial runs.
+        orch.code_cache = None
         if not use_rag:
             orch.retriever = _EmptyRetriever()
             logger.info("RAG disabled (zero-shot mode)")

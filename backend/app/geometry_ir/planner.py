@@ -9,7 +9,6 @@ from app.validation.verification.evaluator import (
 )
 
 from .contracts import (
-    Axis,
     Feature,
     FeatureRef,
     FeatureType,
@@ -19,19 +18,9 @@ from .contracts import (
     Sketch,
     SketchEntity,
     SketchEntityType,
+    mapping_view,
 )
 from .identity import bounded_identifier, feature_candidates, slug_identifier, unique_identifier
-
-
-def _mapping_view(value: Any) -> Mapping[str, Any]:
-    if value is None:
-        return {}
-    if isinstance(value, Mapping):
-        return value
-    model_dump = getattr(value, "model_dump", None)
-    if callable(model_dump):
-        return model_dump(mode="python")
-    raise TypeError(f"unsupported plan-like object: {type(value)!r}")
 
 
 def _slugify(value: str) -> str:
@@ -77,7 +66,7 @@ def _primary_feature_name(plan_data: Mapping[str, Any]) -> str:
         return features[0]
     steps = plan_data.get("steps") or ()
     for step in steps:
-        step_data = _mapping_view(step)
+        step_data = mapping_view(step)
         description = str(step_data.get("description") or "").strip()
         if description:
             return description
@@ -106,16 +95,16 @@ def _build_parameters(plan_data: Mapping[str, Any]) -> tuple[Parameter, ...]:
     for name, value in (plan_data.get("dimensions") or {}).items():
         add_parameter(str(name), value, ParameterSource.DIMENSION)
 
-    design_brief = _mapping_view(plan_data.get("design_brief"))
+    design_brief = mapping_view(plan_data.get("design_brief"))
     for item in design_brief.get("critical_dimensions") or ():
-        dimension = _mapping_view(item)
+        dimension = mapping_view(item)
         add_parameter(
             str(dimension.get("name") or "critical-dimension"),
             dimension.get("value"),
             ParameterSource.CRITICAL_DIMENSION,
         )
 
-    modification_plan = _mapping_view(plan_data.get("modification_plan"))
+    modification_plan = mapping_view(plan_data.get("modification_plan"))
     for name, value in (modification_plan.get("target_params") or {}).items():
         add_parameter(str(name), value, ParameterSource.DERIVED)
 
@@ -169,8 +158,8 @@ def _build_features(plan_data: Mapping[str, Any]) -> tuple[Feature, ...]:
 
 
 def build_geometry_plan(plan_like: Any) -> GeometryPlan:
-    plan_data = _mapping_view(plan_like)
-    design_brief = _mapping_view(plan_data.get("design_brief"))
+    plan_data = mapping_view(plan_like)
+    design_brief = mapping_view(plan_data.get("design_brief"))
     objective = str(
         plan_data.get("objective")
         or plan_data.get("description")

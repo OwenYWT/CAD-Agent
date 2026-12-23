@@ -6,7 +6,6 @@ from app.agent.durable_planner import DurableAgentPlanner
 from app.db import tenant_transaction
 from app.models.schemas import CADPlan
 
-from app.agent.durable_planner import DurableAgentPlanner
 from app.workflows.inputs import _agent_v2_request
 from app.workflows.errors import planning_error
 from app.workflows.logical_steps import (_stored_agent_step_result, _start_agent_logical_step, _complete_agent_logical_step, _fail_agent_logical_step)

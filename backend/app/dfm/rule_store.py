@@ -9,7 +9,7 @@ from pathlib import Path
 import aiosqlite
 
 from app.config import settings
-from app.dfm.models import DFMRule, DFMRuleSet, RuleSetConflict
+from app.dfm.models import DFMRule, DFMRuleSet, RuleSetConflict, rule_from_row
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +136,7 @@ async def get_rules_for_set(rule_set_id: str) -> list[DFMRule]:
         (rule_set_id,),
     )
     rows = await cursor.fetchall()
-    return [_row_to_rule(r) for r in rows]
+    return [rule_from_row(r) for r in rows]
 
 
 async def get_rules_by_process(process: str) -> list[DFMRule]:
@@ -151,7 +151,7 @@ async def get_rules_by_process(process: str) -> list[DFMRule]:
         (process,),
     )
     rows = await cursor.fetchall()
-    return [_row_to_rule(r) for r in rows]
+    return [rule_from_row(r) for r in rows]
 
 
 async def get_all_enabled_rules() -> list[DFMRule]:
@@ -165,7 +165,7 @@ async def get_all_enabled_rules() -> list[DFMRule]:
         "SELECT * FROM rules WHERE enabled = 1 ORDER BY process, category, severity"
     )
     rows = await cursor.fetchall()
-    return [_row_to_rule(r) for r in rows]
+    return [rule_from_row(r) for r in rows]
 
 
 async def update_rule(rule_id: str, updates: dict) -> DFMRule | None:
@@ -192,7 +192,7 @@ async def update_rule(rule_id: str, updates: dict) -> DFMRule | None:
         await db.commit()
         cursor = await db.execute("SELECT * FROM rules WHERE id = ?", (rule_id,))
         row = await cursor.fetchone()
-    return _row_to_rule(row) if row else None
+    return rule_from_row(row) if row else None
 
 
 @asynccontextmanager
@@ -269,19 +269,3 @@ async def close_db():
     if _db:
         await _db.close()
         _db = None
-
-
-def _row_to_rule(row) -> DFMRule:
-    return DFMRule(
-        id=row["id"],
-        process=row["process"],
-        category=row["category"],
-        check_type=row["check_type"],
-        threshold_min=row["threshold_min"],
-        threshold_max=row["threshold_max"],
-        unit=row["unit"],
-        severity=row["severity"],
-        description=row["description"],
-        suggestion_template=row["suggestion_template"],
-        enabled=bool(row["enabled"]),
-    )

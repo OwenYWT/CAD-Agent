@@ -1,7 +1,7 @@
 # 2026-12-12-17657d3-owen-cnc-fdm-journeys
 
 - Codex 主审及 1 位独立上下文审查者，2026-12-12 16:33 Asia/Shanghai。结论 FAIL。只读审查，未修改业务实现与应用测试。
-- main，origin/main...HEAD 均为 17657d37ef63474d41f2267e2c284c18f812522c，含工作区。开始时无暂存，194 个修改、581 个删除、48,745 个未跟踪项。[本次用户流程与证据](../../../../../docs/qa/code-review/2026-12-12-17657d3-owen-cnc-fdm-journeys.md) 记录具体位置、命令和复现条件。
+- main，origin/main...HEAD 均为 17657d37ef63474d41f2267e2c284c18f812522c，含工作区。开始时无暂存，194 个修改、581 个删除、48,745 个未跟踪项。本次用户流程与证据（本机归档 `2026-12-12-17657d3-owen-cnc-fdm-journeys.md`） 记录具体位置、命令和复现条件。
 - 重点域 04–08、10–15、17–19，关联 02、03、09、16、20、23、24。涉及 backend/app/agent/planner.py、workflows/agent_v2.py、services/cloud_documents.py、services/task_retry.py、services/event_relay.py、backend/sandbox/freecad_release.py、freecad_manufacturing.py 及 frontend/src/components/workspace 的发布和工程组件。
 
 | 可复用复核方式 | 本轮观察 | 证据界限 |

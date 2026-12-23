@@ -6,16 +6,21 @@ result, including the original inputs, so retries and replay never reinterpret i
 from __future__ import annotations
 
 import json
+from functools import partial
 from typing import Literal
 
 from pydantic import Field, model_validator
 
 from app.agent.design_brief import apply_manufacturing_profile_to_brief
+from app.agent.review_session import ReviewSession
+from app.config import settings
 from app.contracts.acceptance_v2 import (
     AcceptanceCheckV2, AcceptanceContractV2, Comparison, FeaturePattern,
-    MeasurementKind, MeasurementScopeV2, RequirementBindingError, SourceContextV1,
+    MEASUREMENT_SCOPE_REFERENCE, MeasurementKind, MeasurementScopeV2, RequirementBindingError, SourceContextV1,
 )
 from app.domain.design_state import DesignChoices, DesignState, Input, Key, Record, Requirement, Text, validate_coverage
+from app.domain.design_state import ReviewIssue, ReviewRound
+from app.execution.canonical import canonical_sha256
 from app.models.schemas import CADPlan, DesignBrief, DesignQuestion, ManufacturingProfile, ModificationPlan
 from app.validation.acceptance_preflight import validate_measurement_geometry
 
@@ -129,6 +134,26 @@ class Review(Record):
     explanation: Text = Field(description='Explain the decision in the user language. For clarification give a concise question.')
 
 
+class EngineeringReview(Review):
+    explanation: Text = Field(description=(
+        'Explain in the user language. On agreement give the strongest plausible incorrect artifact '
+        'for each critical function, the specific obligation that would reject it and why. '
+        'Distinguish what remains unverified. On clarification give a concise question.'))
+    issues: tuple[ReviewIssue, ...] = Field(default=(), description=(
+        'For a disagreement list the distinct problems, affected current IDs and evidence needed.'))
+
+
+class ReviewDraft(Record):
+    """Only an internal retry can supply this draft. It never carries approval."""
+    schema_version: Literal['review-draft.v1'] = 'review-draft.v1'
+    input_digest: str = Field(pattern=r'^[0-9a-f]{64}$')
+    design: Design
+    inspection: Inspection
+    history: tuple[ReviewRound, ...]
+    next_action: Literal['review', 'revise']
+    catalog: tuple[dict, ...] = ()
+
+
 _COMMON = """Read the ordered inputs (user text, explicit basis fields, replies linked to their
 questions, and saved parameter edits). Only user inputs authorize design requirements.
 Use input IDs and verbatim quotes from input.text, never quote the question. Resolve negation,
@@ -204,8 +229,7 @@ that no longer apply. A verbatim quote must support the condition and values att
 Keep the construction fixed. Move any designer choices recorded solely in active to moved_assumptions.
 Do not add dimensions, change geometry or supply inspection criteria. Call correct_attribution."""
 
-_INSPECT = """Independently derive the complete final acceptance checklist before seeing any design.
-Create atomic obligations from mandatory final conditions, including preserved properties and layout.
+_MEASURE = """Create atomic obligations from mandatory final conditions, including preserved properties and layout.
 Optional modeling preferences belong only in construction strategy. Omit them from obligations,
 including unverified ones. Distinguish an explicit required driver or linkage from a preference.
 Use separate obligations for different owners and dimensions. Do not check retracted values.
@@ -289,6 +313,40 @@ verification_notice and limitation_category on the measurement. A functional des
 does not request a strength, reliability or force test. When the user requires physical
 performance or its verification, keep a separate unverified obligation, never just a notice.
 Do not invent evidence. Do not use another measurement as a proxy."""
+
+_INSPECT = "Independently derive the complete final acceptance checklist before seeing any design.\n" + _MEASURE
+
+_REBIND = """Revise your previous inspection. Resolve each objection against the original sources.
+Separate what the user requires from how this revision implements it. The proposed construction
+is an unverified hypothesis. Use its working configuration, dimensions, frames and neighboring
+features to locate the intended objects and test the chosen realization of a user requirement.
+These selectors and working values apply to this proposal only. They do not become user mandates.
+Check whether unrelated geometry could still satisfy the test if the intended feature disappeared.
+Retain independent checks for unaffected requirements. Verify every measurable part of a condition.
+Keep only the genuinely unsupported remainder unverified. Never weaken a target to fit a design.
+""" + _MEASURE
+
+_AUDIT = """
+Reassess the current proposals independently. Earlier objections are fallible history.
+Distinguish design-dependent selectors from claims about what the user explicitly required.
+Audit kernel_checks separately from the prose in inspection. These are the exact proposed STEP
+operations. Only operation arguments affect the measurement. A check_id, binding_ref, condition
+or reference record never locates anything. An empty scope supplies no selector. The fallback
+material check alone proves no specific requirement. Match checks to obligations by binding_ref.
+For each function, mentally keep every measured quantity in range while breaking that function.
+Can the intended locations, continuity or relationships change without affecting the readings?
+If so, return the missing distinction to inspection, even if the user left construction details
+open. A necessary test of this realization does not mandate it in the next design.
+Check both directions. Would the intended design itself satisfy each probe as implemented?
+Could a different or missing feature pass it? Trace the selected geometry, measured quantity
+and actual comparison operands. Flag unused fields or unmet measurement preconditions.
+Consider an artifact with the same aggregate readings but with the property on the wrong
+object, or with an interface that cannot perform its intended function. Use the proposed
+realization to bind the test if necessary. A binding may expire with this proposal even
+when the underlying user requirement remains the same.
+If a provisional limitation can now be resolved using the proposed construction, return it to
+inspection. Consider what changed, collect all remaining issues together and choose the next
+action based on the evidence. Only clarify a genuine user decision. Never approve to save budget."""
 
 _REVIEW = """Audit the proposed design and the independently produced inspection against ALL original
 user inputs and the current document. Do not edit either proposal. Return coverage mapping each
@@ -478,16 +536,41 @@ def _contract(inspection, inputs, base_state, concept):
     return contract
 
 
-async def _submit(planner, name, model, prompt, data, references, validate):
-    # Share sourced part records retrieved in earlier dialogs, never their
-    # reasoning or unreviewed proposals. Snapshot at the start of each turn.
+def _review_inputs(inspection, contract, session):
+    hidden = {'gap_purpose'}
+    if session:
+        hidden.add('measurements')
+    proposal = inspection.model_dump(mode='json', exclude_defaults=True,
+        exclude={'obligations': {'__all__': hidden}})
+    if not session:
+        return {'inspection': proposal}
+    # Show the compiled predicates separately. Names and quoted intent cannot
+    # narrow their scope. Keep the source for any engineering tolerance.
+    checks = []
+    for check in contract.checks if contract else ():
+        row = check.model_dump(mode='json', exclude_defaults=True,
+            exclude={'source_kind', 'source_quote', 'description'})
+        row.setdefault('scope', {})
+        checks.append(row)
+    for item, source in zip(proposal['obligations'], inspection.obligations):
+        quotes = [m.tolerance_quotes for m in source.measurements]
+        if any(quotes):
+            item['tolerance_quotes'] = quotes
+    return dict(session.context(), inspection=proposal, kernel_checks=checks,
+                measurement_definitions=Measurement.model_fields['kind'].description)
+
+
+async def _submit(planner, name, model, prompt, data, references, validate, *, session=None):
+    # Share sourced records, never private conversation history. Each role
+    # receives only the inputs and proposals explicitly supplied for its turn.
     data = {**data, 'catalog': list(references.values())}
     dialog = [{'role': 'system', 'content': _COMMON + '\n' + prompt},
               {'role': 'user', 'content': _dump(data)}]
-    for attempt in range(2):
+    rejected = set()
+    while True:
         raw = None
         try:
-            raw = await planner.design_submission(dialog, name, model, references)
+            raw = await planner.design_submission(dialog, name, model, references, session=session)
             if isinstance(raw, DesignQuestion):
                 raw.part_references = list(references.values())
                 return raw
@@ -495,15 +578,21 @@ async def _submit(planner, name, model, prompt, data, references, validate):
             validate(result)
             return result
         except ValueError as exc:
-            if attempt:
+            failure = (raw, str(exc))
+            if failure in rejected or (rejected and not session):
                 raise
-            dialog.append({'role': 'user', 'content': _dump({
+            rejected.add(failure)
+            # Keep the original inputs and the latest failed submission. A
+            # different error still consumes the same session budget.
+            dialog[2:] = [{'role': 'user', 'content': _dump({
                 'validation_error': str(exc)[:2000], 'proposal': raw,
-                'instruction': 'Resubmit the complete result fixing the format or references. Keep user intent.'})})
+                **({'planning_calls_remaining': session.limit - session.calls} if session else {}),
+                'instruction': 'Resubmit the complete result fixing the format or references. Keep user intent.'})}]
 
 
 async def plan_requirements(planner, request, clarifications, *, previous=None, base_state=None,
-                            document=None, references=None, prior_edits=(), base_formats=()):
+                            document=None, references=None, prior_edits=(), base_formats=(),
+                            collaborative=True, save_draft=None, resume=None):
     """Return the reviewed plan and the effective formats. A conflict never dispatches CAD."""
     previous = DesignState.model_validate(previous) if previous else None
     inputs = design_inputs(request, clarifications, previous, prior_edits)
@@ -557,23 +646,55 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
         if (proposal.part_type == 'profile_2d') != (selected_formats <= {'dxf', 'svg'}):
             raise ValueError('Design kind conflicts with explicit output formats')
 
+    compiled = None
+
     def inspection_valid(inspection):
+        nonlocal compiled
         _check_sources(inspection.obligations, sources)
         _validate_drawing(inspection)
         if all(item.evidence == 'file' for item in inspection.obligations):
             raise ValueError('File presence cannot establish the design')
-        _contract(inspection, inputs, base_state, context['concept_only'])
+        compiled = _contract(inspection, inputs, base_state, context['concept_only'])
 
-    # Each call gets a new message list. No planner output, check list or correction
-    # from one conversation enters the other before both have independently finished.
-    inspection = await _submit(planner, 'submit_inspection', Inspection, _INSPECT, context,
-                               references, inspection_valid)
-    if isinstance(inspection, DesignQuestion):
-        return inspection, formats
+    session = ReviewSession(settings.agent_max_normal_tool_calls, base_state) if collaborative else None
+    submit = partial(_submit, planner, session=session)
+    # Only authorized inputs, prior accepted requirements and measured facts are
+    # common to the two initial conversations. Drafts become visible on revision.
     proposal_input = {**context, 'previous_active': [v.model_dump() for v in prior.values()]}
-    design = await _submit(planner, 'submit_design', Design, _DESIGN, proposal_input, references, design_valid)
-    # At most one ordinary revision, followed optionally by one attribution-only correction.
-    # Every change returns to a fresh review. Only agreement exits with a plan.
+    pending = None
+    if session:
+        input_digest = canonical_sha256([proposal_input, str(request.branch_id), str(request.expected_base_revision_id),
+                                         request.expected_state_version, request.modeling_backend, base_state,
+                                         list(references.values())])
+        # Capability documentation is shared across roles and is not a design input.
+        proposal_input['measurement_reference'] = MEASUREMENT_SCOPE_REFERENCE
+        context = proposal_input
+
+    async def checkpoint(next_action):
+        await save_draft(ReviewDraft(input_digest=input_digest, design=design, inspection=inspection,
+                                     next_action=next_action, history=tuple(session.history),
+                                     catalog=tuple(references.values())))
+
+    if resume is not None:
+        draft = ReviewDraft.model_validate(resume)
+        if not session or draft.input_digest != input_digest:
+            raise ValueError('Planning draft does not match this input and verified base')
+        design, inspection = draft.design, draft.inspection
+        design_valid(design)
+        inspection_valid(inspection)
+        references.update((item['designation'], item) for item in draft.catalog)
+        session.history.extend(draft.history)
+        if draft.next_action == 'revise':
+            if not draft.history or draft.history[-1].proposal_digest != canonical_sha256(
+                    [design, inspection, list(references.values())]):
+                raise ValueError('Draft proposals differ from their review')
+            pending = draft.history[-1]
+    else:
+        inspection = await submit('submit_inspection', Inspection, _INSPECT, context, references, inspection_valid)
+        if isinstance(inspection, DesignQuestion):
+            return inspection, formats
+        design = await submit('submit_design', Design, _DESIGN, proposal_input, references, design_valid)
+    # Only previously scheduled workflows retain the older decision protocol.
     revised = set()
     corrected = False
     while True:
@@ -585,8 +706,13 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
         gap_purposes = {o.id: o.gap_purpose for o in obligations.values() if o.gap_purpose}
 
         def review_valid(review):
+            if session and any(set(issue.requirement_ids) - active.keys() or
+                               set(issue.obligation_ids) - obligations.keys() for issue in review.issues):
+                raise ValueError('Issue references must belong to the current design or inspection')
             if review.decision != 'agree':
                 return
+            if session and review.issues:
+                raise ValueError('Resolve open issues before agreeing')
             validate_coverage(active, obligations, review.coverage)
             if review.gap_purposes != gap_purposes:
                 raise ValueError('Classify each planar_gap obligation in gap_purposes from the user inputs. '
@@ -605,13 +731,23 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
                 and getattr(measurement.scope, key) is not None
                 for item in obligations.values() for measurement in item.measurements)
         }
-        review = await _submit(planner, 'review_design', Review, _REVIEW, {
-            **proposal_input, 'coverage_keys_for_agreement': list(active),
-            'permitted_coverage_values': list(obligations),
-            'measurement_scope_definitions': scope_definitions,
-            'design': design.model_dump(exclude_defaults=True),
-            'inspection': inspection.model_dump(mode='json', exclude_defaults=True,
-                exclude={'obligations': {'__all__': {'gap_purpose'}}})}, references, review_valid)
+        resumed = pending is not None
+        if resumed:
+            # Continue exactly the objection that was interrupted. Only a fresh
+            # independent review of the new pair can authorize modeling.
+            review, pending = pending, None
+        else:
+            if session and save_draft and (not session.history or session.history[-1].proposal_digest !=
+                    canonical_sha256([design, inspection, list(references.values())])):
+                # Preserve a changed pair even if the next review never returns.
+                await checkpoint('review')
+            review = await submit('review_design', EngineeringReview if session else Review,
+                                  _REVIEW + _AUDIT if session else _REVIEW, {
+                **proposal_input, 'coverage_keys_for_agreement': list(active),
+                'permitted_coverage_values': list(obligations),
+                'measurement_scope_definitions': scope_definitions,
+                'design': design.model_dump(exclude_defaults=True),
+                **_review_inputs(inspection, None if drawing else compiled, session)}, references, review_valid)
         if isinstance(review, DesignQuestion):
             return review, formats
         if review.decision == 'agree':
@@ -619,9 +755,13 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
         if review.decision == 'clarify':
             return DesignQuestion(question=review.explanation[:1000], part_references=list(references.values())), formats
         attribution_only = review.decision == 'reconsider_attribution'
-        # A corrected design can expose an independent problem in the test
-        # fixture (and vice versa). Revisit each disputed proposal separately.
-        if corrected or review.decision in revised:
+        if session:
+            if not resumed:
+                session.record(review, design, inspection, list(references.values()))
+            if save_draft:
+                # A second interrupted retry must retain its own checkpoint.
+                await checkpoint('revise')
+        if not session and (corrected or review.decision in revised):
             # An internal disagreement is not a missing user decision. A reply
             # to this diagnostic must never enter the next design as an input.
             raise RequirementBindingError(
@@ -631,8 +771,10 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
             )
         objection = {'independent_objection': review.explanation,
                      'instruction': 'Re-read the user sources independently. Do not assume the reviewer is right.'}
+        if session:
+            objection.update(session.context())
         if attribution_only:
-            correction = await _submit(planner, 'correct_attribution', AttributionCorrection, _ATTRIBUTION,
+            correction = await submit('correct_attribution', AttributionCorrection, _ATTRIBUTION,
                                        {**proposal_input, **objection, 'design': design.model_dump(exclude_defaults=True),
                                         'draft_only_ids': sorted(active.keys() - prior.keys())},
                                        references, lambda proposal: attribution_valid(proposal, active))
@@ -643,9 +785,14 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
             })
             corrected = True
             continue
-        revised.add(review.decision)
+        if not session:
+            revised.add(review.decision)
         if review.decision == 'reconsider_inspection':
-            if gap_purposes or any(m.kind in {'interference_volume', 'unchanged_material'}
+            if session:
+                objection['previous_inspection'] = inspection.model_dump(mode='json', exclude_defaults=True)
+                objection['proposed_construction'] = design.model_dump(mode='json', exclude_defaults=True,
+                    exclude={'active', 'retired_ids'})
+            elif gap_purposes or any(m.kind in {'interference_volume', 'unchanged_material'}
                                    for item in obligations.values() for m in item.measurements):
                 # The initial inspection is blind. On review, a fit selector
                 # needs the proposed coordinate frame, not a new guessed one.
@@ -664,13 +811,13 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
                 'as a separate unverified obligation. Never proxy it with a different measurement or ask '
                 'the user to resolve a limitation of the verifier.'
             )
-            inspection = await _submit(planner, 'submit_inspection', Inspection, _INSPECT,
+            inspection = await submit('submit_inspection', Inspection, _REBIND if session else _INSPECT,
                                        {**context, **objection}, references, inspection_valid)
             if isinstance(inspection, DesignQuestion):
                 return inspection, formats
         else:
             objection['previous_design'] = design.model_dump(mode='json', exclude_defaults=True)
-            design = await _submit(planner, 'submit_design', Design, _DESIGN, {**proposal_input, **objection},
+            design = await submit('submit_design', Design, _DESIGN, {**proposal_input, **objection},
                                    references, design_valid)
     formats = proposed_formats(design)
     retired = list(previous.retired) if previous else []
@@ -685,7 +832,7 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
                                                                        if m.tolerance_quotes))
                                      for r in inspection.obligations},
                         drawing_dimensions=inspection.drawing_dimensions, drawing_checks=inspection.drawing_checks)
-    contract = None if drawing else _contract(inspection, inputs, base_state, context['concept_only'])
+    contract = None if drawing else compiled
     if request.operation == 'modify':
         choices = DesignChoices(dimensions=design.dimensions, strategy=design.strategy, assumptions=design.assumptions)
         return ModificationPlan(description=design.description, modification_type=design.modification_type,

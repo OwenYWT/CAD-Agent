@@ -127,6 +127,9 @@ def structural_violations(root: Path, config: dict):
     found, edges = {}, {}
     graph = {name:set() for name in files}
     module_graph = {name:set() for name in modules}
+    for source in sorted(owners):
+        if not (root / source).is_file():
+            found[f'stale-ownership|{source}'] = 1
     for source, module in by_source.items():
         owner = owners.get(source)
         if owner not in modules:

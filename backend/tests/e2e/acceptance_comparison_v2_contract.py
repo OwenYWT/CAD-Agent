@@ -188,6 +188,26 @@ def verify_feature_pattern(shape, pattern):
         return result['outcome'] == 'passed'
 
 
+# Other through holes and blind bores survive even if the intended group
+# disappears. Export every variant before applying the same frozen predicate.
+support = cq.Solid.makeBox(72, 52, 6, cq.Vector(-36, -26, 0))
+for y in (-31.5, 31.5):
+    support = support.fuse(cq.Solid.makeBox(18, 14, 6, cq.Vector(-9, y-7, 0))).clean()
+for x in (-28, 28):
+    for y in (-20, 20):
+        support = support.cut(cq.Solid.makeCylinder(1.7, 7, cq.Vector(x, y, 0)))
+        support = support.cut(cq.Solid.makeCylinder(1.25, 3, cq.Vector(x*0.65, y, 0)))
+mounts = dict(feature='bore', count=2, diameter=4.5, through=True, centers=[[0, -31.5], [0, 31.5]])
+for fault in ('correct', 'missing', 'one', 'diameter', 'location', 'blind'):
+    variant = support
+    for x, y in mounts['centers']:
+        if fault == 'missing' or (fault == 'one' and y > 0):
+            continue
+        variant = variant.cut(cq.Solid.makeCylinder(1.25 if fault == 'diameter' else 2.25,
+            3 if fault == 'blind' else 7, cq.Vector(3 if fault == 'location' else x, y, 0)))
+    assert verify_feature_pattern(variant, mounts) == (fault == 'correct'), fault
+
+
 plate = cq.Solid.makeBox(54, 42, 6, cq.Vector(-27, -21, 0))
 axes = [[-13, 0], [13, 0]]
 through = dict(feature='bore', count=2, diameter=4, centers=axes, through=True)

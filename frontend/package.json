@@ -1,5 +1,5 @@
 {
-  "name": "cad-frontend-tmp",
+  "name": "wordswave-cad-frontend",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -14,7 +14,6 @@
     "@react-three/fiber": "^9.5.0",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
-    "react-markdown": "^10.1.0",
     "three": "^0.183.2",
     "zustand": "^5.0.12"
   },
@@ -32,6 +31,7 @@
     "globals": "^17.4.0",
     "postcss": "^8.5.9",
     "tailwindcss": "^3.4.19",
+    "three-stdlib": "^2.36.1",
     "typescript": "~6.0.2",
     "typescript-eslint": "^8.58.0",
     "vite": "^8.0.4"
