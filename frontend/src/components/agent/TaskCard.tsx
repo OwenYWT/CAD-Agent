@@ -1,14 +1,13 @@
 import { useState, type ReactNode } from "react";
 import TaskProgressLine, {type FeatureLinks} from "./TaskProgressLine";
-import {taskProgress, type ProgressSource} from "../../adapters/taskProgress";
+import {progressLabels, taskProgress, type ProgressItem, type ProgressRecord, type ProgressSource} from "../../adapters/taskProgress";
 import type { taskState } from "../../adapters/taskState";
 import { engineeringTaskEventLabel } from "../../utils/engineeringLabels";
 import { getTaskValidationEvidence, type TaskValidationEvidence } from "../../services/clients/tasks";
 import { engineeringMeasurements, engineeringSourceContext, engineeringVerificationNotices } from "../../adapters/engineeringMeasurements";
 import FailureDiagnostic from "./FailureDiagnostic";
 
-const STEP_NAMES:Record<string,string>={agent_requirements:'确认需求依据',agent_decompose:'拆解建模步骤',agent_plan:'制定执行计划',agent_freecad_operations:'构建原生特征',agent_geometry:'校验几何',agent_visual:'检查外观',agent_dfm:'检查制造条件',agent_seal:'准备候选版本'};
-const STATUS:Record<string,string>={pending:'等待执行',ready:'等待执行',running:'正在执行',succeeded:'已完成',failed:'失败',cancelled:'已取消',timed_out:'超时',skipped:'未执行'};
+const STATUS:Record<string,string>={pending:'等待执行',ready:'等待执行',queued:'等待执行',running:'正在执行',succeeded:'已完成',success:'已完成',failed:'失败',cancelled:'已取消',timed_out:'超时',skipped:'未执行'};
 const GATES: Record<string,string> = {geometry:'几何检查',visual:'外观检查',dfm:'制造条件检查',artifact_integrity:'文件完整性',bom:'物料清单检查'};
 
 function ValidationEvidenceDetails({taskId,evidenceId}:{taskId:string;evidenceId:string}) {
@@ -54,36 +53,90 @@ function ValidationEvidenceDetails({taskId,evidenceId}:{taskId:string;evidenceId
   </div>;
 }
 
+type Task = ReturnType<typeof taskState>;
+
+function ProgressEntry({row, task, line}: {row: ProgressRecord; task: Task; line: ProgressItem}) {
+  const {check, plan, step, event, update} = row;
+  if (check && task.taskId) {
+    return <li data-outcome={check.outcome}>
+      <div className="ww-step-title">
+        <span>{GATES[check.gate] || check.gate}</span>
+        <span>{check.outcome === "passed" ? "通过" : check.outcome === "failed" ? "未通过" : "未验证"}</span>
+      </div>
+      <p className="ww-step-info">{check.mode === "required" ? "必需检查" : "参考检查"}
+        {check.issues.length > 0 && <span data-i18n-skip> · {check.issues.join('；')}</span>}
+      </p>
+      <ValidationEvidenceDetails taskId={task.taskId} evidenceId={check.evidence_id}/>
+    </li>;
+  }
+  const kind = step?.kind || String(update?.detail?.step_kind || "");
+  const key = step?.step_key || plan?.key || update?.detail?.step_key;
+  const current = event?.sequence === line.sequence;
+  if (!step && !plan && (!key || !kind)) {
+    return !current && event ? <li data-outcome={update?.status}>{event.text}</li> : null;
+  }
+  const label = progressLabels[kind]?.name || engineeringTaskEventLabel(kind);
+  const description = current && line.description ? undefined : plan?.description;
+  const status = row.status;
+  const stopped = task.canRecover && status && ["pending","ready","queued","running"].includes(status);
+  const attempts = Math.max(step?.attempt_count ?? 0, update?.attempt ?? 0);
+  return <li data-outcome={stopped ? "cancelled" : status} data-step-key={typeof key === "string" ? key : undefined}>
+    <div className="ww-step-title">
+      {description ? <span data-i18n-skip>{description}</span> : <span>{kind && label !== kind ? label : "建模步骤"}</span>}
+      <span className="ww-step-state">{stopped ? "已停止" : status ? STATUS[status] || "尚未完成" : "计划"}</span>
+      {typeof key === "string" && <code className="ww-step-key"><span className="sr-only">操作标识：</span>{key}</code>}
+    </div>
+    {attempts || plan?.kind || plan?.objects.length ? <div className="ww-step-info">
+      {attempts > 0 && <span>执行尝试：{attempts}</span>}
+      {plan?.kind && <span>操作 <code>{plan.kind}</code></span>}
+      {plan?.objects.length ? <span>影响对象 <span data-i18n-skip>{plan.objects.join("、")}</span></span> : null}
+    </div> : null}
+    {step?.error_message && <p data-i18n-skip>{step.error_message}</p>}
+  </li>;
+}
+
+function ExecutionRecord({task, records, line}: {task: Task; records: ProgressRecord[]; line: ProgressItem}) {
+  return <div className="ww-progress-body">
+    <ol className="ww-progress-steps" aria-label="执行记录">
+      {records.map(row => <ProgressEntry key={row.id} row={row} task={task} line={line}/>)}
+    </ol>
+    <dl className="ww-run-meta">
+      <div><dt className="sr-only">操作</dt><dd>{task.operationLabel}</dd></div>
+      <div><dt className="sr-only">任务状态</dt><dd>{task.label}</dd></div>
+      {task.taskId && <div><dt>任务编号</dt><dd><code>{task.taskId}</code></dd></div>}
+    </dl>
+  </div>;
+}
+
 export default function TaskCard({task,currentStep,stepHistory,links,pendingText,cancelPending,onRefresh,onRetry,onRecover,onTakeover,onCancel,onReview,children,composerHasStop=false,isAdmin=false,canModify=true}:ProgressSource & {
   cancelPending?:boolean; links?:FeatureLinks; pendingText?:string; onRefresh?:()=>void;
   task:ReturnType<typeof taskState>;onRetry?:()=>Promise<void>;onRecover?:(request?:string)=>void;onTakeover?:(featureId?:string)=>void;onCancel?:()=>void;onReview?:()=>void;isAdmin?:boolean;canModify?:boolean;composerHasStop?:boolean;children?:ReactNode;
 }) {
   const [retrying,setRetrying]=useState(false);const [error,setError]=useState('');const [contact,setContact]=useState(false);const [copied,setCopied]=useState(false);
   const retry=async()=>{if(!onRetry || retrying)return;setRetrying(true);setError('');try{await onRetry();}catch(e){setError(e instanceof Error?e.message:'重试提交失败');}finally{setRetrying(false);}};
-  const snapshot=task.snapshot;const planned=Array.isArray(snapshot?.agent?.plan?.steps)?snapshot.agent.plan.steps as Record<string,unknown>[]:[];
+  const snapshot=task.snapshot;
   const errorDetails = task.error?.details || {};
   const operationId = task.error && 'operation_id' in task.error ? task.error.operation_id : errorDetails.operation_id;
   const action = task.error && 'action' in task.error ? task.error.action : errorDetails.action;
   const copy=async()=>{try{await navigator.clipboard.writeText(`CAD 任务故障\n任务：${task.taskId}\n需求：${task.objective}\n错误：${task.errorCode}\n${task.errorMessage}`);setCopied(true);}catch{setError('无法访问剪贴板，请展开错误详情后手动复制。');}};
-  const step = task.status === 'running' ? snapshot?.agent?.current_step_kind : null;
   const needsAdmin = task.quota || task.configuration;
-  const {line,recent} = taskProgress(task,currentStep,stepHistory);
+  const {line, records} = taskProgress(task,currentStep,stepHistory);
   const risks = snapshot?.agent?.risk_summary?.issue_count;
   const checks = new Map(snapshot?.agent?.validations?.map(check => [check.gate,check]));
-  const unresolved = [...checks.values()].filter(check => ["failed","indeterminate"].includes(check.outcome));
+  const hasRisk = (typeof risks === "number" && risks > 0)
+    || [...checks.values()].some(check => ["failed","indeterminate"].includes(check.outcome));
   const progress = pendingText && task.running && task.status!=="submitting" && task.status!=="cancelling"
     ? {text:pendingText,sequence:0,animate:false}
     : line;
   return <section className={`ww-task-card ww-task-card--${task.phase}`} data-testid="authoritative-task" data-task-phase={task.phase} data-task-id={task.taskId || ''}>
-    <TaskProgressLine task={task} line={progress} links={links}/>
-    {!composerHasStop && task.running && !step && task.title === task.operationLabel ? <p className="type-caption">等待服务端执行进度</p> : null}
+    <TaskProgressLine task={task} line={progress} links={links} hasRisk={hasRisk}>
+      {task.taskId || snapshot?.steps?.length || records.length
+        ? <ExecutionRecord task={task} records={records} line={progress}/> : null}
+    </TaskProgressLine>
     {task.canRecover ? <p className="type-caption">{task.hasSaved && children?'仍显示上一版。':task.hasSaved?'上一个有效版本保持不变。':'本次没有保存新模型。'}{task.objective ? '原需求已保留。' : ''}{task.quota?'恢复模型服务额度后，可重试本次任务。':''}</p>:null}
     {task.phase==='candidate' && !task.waitingForSave && !children ? <p className="type-caption">审核并保存后，候选模型将成为当前版本。</p>:null}
     {task.phase==='needs_input' && !task.missingResult && !task.closedChange && !snapshot?.confirmation?.question_id ? <p className="type-caption">{task.status==='unconfirmed'?'尚未收到明确的受理结果。请查询原请求状态，系统会沿用原请求标识，避免重复建模。':'等待必要信息或计划确认，此时没有执行建模。'}</p>:null}
     {task.missingResult && onRefresh && <button className="workspace-button" onClick={onRefresh}>刷新任务状态</button>}
-    {(typeof risks === "number" && risks > 0 || unresolved.length > 0) &&
-      <p role="status" className="ww-risk-notice type-caption">有检查风险待核对
-        {unresolved.map(check => <span key={check.gate}> · {GATES[check.gate] || check.gate} {check.outcome === "failed" ? "未通过" : "未验证"}</span>)}</p>}
     {children}
     <div className="ww-task-actions">
       {task.running && onCancel && !composerHasStop ? <button className="workspace-button" type="button" disabled={!canModify || !task.taskId || task.status==='cancelling' || cancelPending} onClick={onCancel}>取消任务</button>:null}
@@ -105,16 +158,6 @@ export default function TaskCard({task,currentStep,stepHistory,links,pendingText
       </details>}
     {task.taskId && task.phase === 'failed' && snapshot?.diagnostic_kind === 'constraint' ? <FailureDiagnostic taskId={task.taskId} canModify={canModify} onRecover={onTakeover} /> : null}
     {task.phase === "failed" && snapshot?.diagnostic_kind === 'planning' && <details><summary>查看规划拒绝原因</summary><p>{snapshot.error_message || task.errorCode}</p></details>}
-    {task.taskId || planned.length || snapshot?.steps?.length ? <details className="ww-run-record"><summary>执行记录</summary>
-      {recent.length > 0 && <ol className="ww-recent-steps" aria-label="最近步骤">
-        {recent.map(item => <li key={item.sequence}>{item.text}{item.description && <span data-i18n-skip> · {item.description}</span>}</li>)}</ol>}
-      <dl className="ww-run-meta"><div><dt>任务状态</dt><dd>{task.label}</dd></div><div><dt>操作</dt><dd>{task.operationLabel}</dd></div>
-        {task.taskId ? <div><dt>任务编号</dt><dd><code>{task.taskId}</code></dd></div> : null}</dl>
-      {planned.length ? <details className="ww-task-plan"><summary>本次计划（{planned.length} 步）</summary><ol>{planned.map((step,i)=><li key={String(step.step_key || i)}><details><summary>{step.description ? <span data-i18n-skip>{String(step.description)}</span> : '建模步骤'}</summary><dl><div><dt>操作</dt><dd>{String(step.kind || '未提供')}</dd></div><div><dt>任务需求</dt><dd data-i18n-skip>{task.objective}</dd></div><div><dt>影响对象</dt><dd>{Array.isArray(step.affected_object_ids)?step.affected_object_ids.join('、'):'未提供'}</dd></div></dl></details></li>)}</ol></details>:null}
-      {snapshot?.steps?.length ? <details className="ww-task-steps"><summary>已记录步骤与结果（{snapshot.steps.length}）</summary><ol>{snapshot.steps.map(step=><li key={step.id}><details><summary>{STEP_NAMES[step.kind] || engineeringTaskEventLabel(step.kind)} · {task.canRecover && ['pending','ready','running'].includes(step.status)?'已停止':STATUS[step.status] || '尚未完成'}</summary>
-        <p>操作标识：{step.step_key}；执行尝试：{step.attempt_count}</p><p>任务需求：<span data-i18n-skip>{task.objective}</span></p>{step.error_message?<p>{step.error_message}</p>:<p>结果：{STATUS[step.status] || '未提供'}</p>}</details></li>)}</ol></details>:null}
-    </details> : null}
-    {snapshot?.agent?.validations?.length ? <details className="ww-check-record"><summary>检查结果（{snapshot.agent.validations.length}）</summary>{snapshot.agent.validations.map(check=><div key={check.evidence_id}><strong>{GATES[check.gate] || check.gate} · {check.outcome==='passed'?'通过':check.outcome==='failed'?'未通过':'未验证'}</strong><p>{check.mode==='required'?'必需检查':'参考检查'}；{check.issues.join('；') || '没有附加问题说明'}</p><ValidationEvidenceDetails taskId={snapshot.id} evidenceId={check.evidence_id}/></div>)}</details>:null}
     {contact ? <div className="ww-agent-confirmation"><p>{task.quota ? isAdmin ? '请核对模型服务额度与配置，恢复后重试保存的任务。' : '请将故障摘要交给项目管理员，核对模型服务额度与配置。' : '请将此任务的错误类别和故障摘要交给项目管理员，核对工作流或运行时服务。'}</p><button className="workspace-button" type="button" onClick={()=>void copy()}>{copied?'故障摘要已复制':'复制故障摘要'}</button></div>:null}
     {task.phase==='failed' ? <details className="mt-2"><summary>错误码与调用详情</summary><dl><div><dt>任务</dt><dd>{task.taskId || '尚未受理'}</dd></div><div><dt>错误码</dt><dd>{task.errorCode || '未提供'}</dd></div>
       {typeof operationId === 'string' ? <div><dt>失败操作</dt><dd>{operationId}</dd></div> : null}
