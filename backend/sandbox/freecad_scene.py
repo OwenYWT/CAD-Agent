@@ -11,7 +11,7 @@ from pathlib import Path
 import FreeCAD as App
 import MeshPart
 import Part
-from freecad_state_projector import final_solid_objects, world_shape
+from freecad_state_projector import final_solid_objects, precise_bounds, world_shape
 from freecad_topology import resolve_topology_selector, TopologyResolutionError
 
 LOD = {'coarse': (0.8, 0.8), 'medium': (0.15, 0.35), 'fine': (0.03, 0.12)}
@@ -43,9 +43,12 @@ def tessellate_scene(document, output: Path, known_definitions=()):
         source = obj.getLinkedObject(True) if obj.TypeId == 'App::Link' else obj
         if getattr(source, 'Shape', None) is None:
             raise ValueError('instance source must be a solid component')
-        # Do not hash Link's wrapper topology. It is an instance of its source
-        # component; only the world matrix belongs to the link.
-        local = source.Shape.copy()
+        # Only share the definition when the placed topology is a rigid
+        # instance of the source. Scaling is baked into the native Shape and
+        # cannot be represented in an App.Placement.
+        rigid = (len(placed.Faces) == len(source.Shape.Faces) and
+                 all(a.isPartner(b) for a, b in zip(placed.Faces, source.Shape.Faces)))
+        local = (source.Shape if rigid else placed).copy()
         local.Placement = App.Placement()
         digest = hashlib.sha256(local.exportBrepToString().encode()).hexdigest()
         face_bindings = []
@@ -64,7 +67,7 @@ def tessellate_scene(document, output: Path, known_definitions=()):
             'matrix': list(placed.Placement.toMatrix().A), 'is_instance': obj.TypeId == 'App::Link'})
         if digest in definitions:
             continue
-        bounds = local.BoundBox
+        bounds = precise_bounds(local)
         definition = {'bounds_mm': [bounds.XMin, bounds.YMin, bounds.ZMin, bounds.XMax, bounds.YMax, bounds.ZMax], 'lods': {}}
         definitions[digest] = definition
         if digest in known:

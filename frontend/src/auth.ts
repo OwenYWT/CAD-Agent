@@ -82,14 +82,37 @@ export function onSessionRefreshed(listener: SessionListener): () => void {
   };
 }
 
-export function onSessionCleared(listener: SessionListener): () => void {
+export function onSessionCleared(listener: SessionListener, subject?: string): () => void {
   sessionListeners.add(listener);
-  return () => sessionListeners.delete(listener);
+  const verifySubject = () => {
+    if (!getAuthToken() || getAuthUser()?.id !== subject) {
+      // Unmount this tab's old workspace without deleting the new account.
+      window.removeEventListener("storage", onStorage);
+      sessionListeners.delete(listener);
+      listener();
+    }
+  };
+  const onStorage = (event: StorageEvent) => {
+    if (event.storageArea === localStorage &&
+        (event.key === null || event.key === TOKEN_KEY || event.key === USER_KEY)) verifySubject();
+  };
+  if (subject) {
+    window.addEventListener("storage", onStorage);
+    verifySubject();
+  }
+  return () => {
+    sessionListeners.delete(listener);
+    if (subject) window.removeEventListener("storage", onStorage);
+  };
 }
 
 export function clearAuthSession() {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
+  invalidateWorkspace();
+}
+
+function invalidateWorkspace() {
   sessionListeners.forEach((listener) => {
     try {
       listener();
@@ -157,28 +180,45 @@ export async function refreshAuthSession(): Promise<AuthSession | null> {
   return session;
 }
 
-export async function logoutAuthSession() {
-  const token = getAuthToken();
-  try {
-    const response = await authFetch(API_BASE + "/api/auth/logout", { method: "POST", signal: AbortSignal.timeout(12000) });
-    return response.ok || response.status === 401;
-  } catch {
-    return false;
-  } finally {
-    if (getAuthToken() === token) clearAuthSession();
-  }
+function accountHeaders(token: string, subject: string) {
+  return {Authorization: `Bearer ${token}`, "X-Expected-User-Id": subject};
 }
 
-export async function deleteAuthAccount() {
+export async function logoutAuthSession(subject: string) {
   const token = getAuthToken();
+  if (!token || !subject || getAuthUser()?.id !== subject) return false;
+  let response: Response;
+  try {
+    response = await authFetch(API_BASE + "/api/auth/logout", {
+      method: "POST", headers: accountHeaders(token, subject), signal: AbortSignal.timeout(12000),
+    });
+  } catch {
+    if (getAuthToken() === token) clearAuthSession();
+    return false;
+  }
+  if (response.status === 409) {
+    if (getAuthToken() === token) invalidateWorkspace();
+    return false;
+  }
+  if (getAuthToken() === token) clearAuthSession();
+  return response.ok || response.status === 401;
+}
+
+export async function deleteAuthAccount(subject: string) {
+  const token = getAuthToken();
+  if (!token || !subject || getAuthUser()?.id !== subject) throw new Error("当前账号已变化，请重新登录并核对账号。");
   let res: Response;
   try {
-    res = await authFetch(`${API_BASE}/api/auth/account`, { method: "DELETE", signal: AbortSignal.timeout(20000) });
+    res = await authFetch(`${API_BASE}/api/auth/account`, { method: "DELETE", headers: accountHeaders(token, subject), signal: AbortSignal.timeout(20000) });
   } catch {
     if (token !== getAuthToken()) return;
     const account = await fetchCurrentUser();
     if (token !== getAuthToken()) return;
     throw new Error(account ? "账号仍然有效，可以重试注销。" : "注销结果尚未确认，请恢复连接后重试。");
+  }
+  if (res.status === 409) {
+    if (getAuthToken() === token) invalidateWorkspace();
+    throw new Error("当前账号已变化，请重新登录并核对账号。");
   }
   if (!res.ok) {
     const text = await res.text();

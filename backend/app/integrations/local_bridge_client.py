@@ -29,7 +29,8 @@ from uuid import UUID
 import zipfile
 
 MAX_BYTES=128*1024*1024
-VERSION='1.0.0'
+VERSION='1.1.0'
+CAPABILITIES=('verified_release_files','release_file_roles')
 NAME=re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,239}')
 
 
@@ -99,7 +100,16 @@ def verified_archive(raw,delivery):
                 content=archive.read(name)
                 if len(content)!=item['size_bytes'] or _hash(content)!=item['sha256']:raise BridgeError('发布文件完整性校验失败：'+name)
                 contents[name]=content;hashes[name]=item['sha256']
-            if 'design.FCStd' not in contents or hashes['design.FCStd']!=source['fcstd_sha256']:
+            models = [f['path'] for f in files if f.get('role') == 'fcstd']
+            if all('role' not in f for f in files) and 'design.FCStd' in expected:
+                models = ['design.FCStd']  # Original untyped v1 manifest.
+            if manifest.get('fcstd_scope') == 'selected components only':
+                if (models or not manifest.get('export_scope') or
+                        not {'step', 'stl', 'bom_source'} <= {f.get('role') for f in files} or
+                        any(f.get('role') != 'bom_source' and f['path'].lower().endswith('.fcstd') for f in files)):
+                    raise BridgeError('所选部件交付范围与清单不一致')
+            elif (len(models) != 1 or not models[0].lower().endswith('.fcstd')
+                    or hashes[models[0]] != source['fcstd_sha256']):
                 raise BridgeError('原生模型与发布修订的哈希不一致')
             return manifest,contents,hashes
     except (zipfile.BadZipFile,KeyError,TypeError,ValueError) as exc:raise BridgeError('发布包或清单结构无效') from exc
@@ -176,6 +186,11 @@ def read_config(path):
     return config
 
 
+def client_info(directory):
+    return {'protocol': 'cad-local-bridge.v1', 'version': VERSION, 'hostname': socket.gethostname(),
+            'target_label': directory.name or str(directory), 'capabilities': CAPABILITIES}
+
+
 def pair(args):
     server=validate_server(args.server)
     directory=Path(args.directory or input('输出目录（绝对路径）：').strip()).expanduser()
@@ -188,15 +203,14 @@ def pair(args):
     with tempfile.TemporaryFile(dir=directory) as test:test.write(b'CAD Bridge directory check');test.flush();os.fsync(test.fileno())
     code=getpass.getpass('配对码：')
     result=request({'server':server},'POST','/api/local-bridge/pair',{'pairing_code':code,
-        'client_info':{'protocol':'cad-local-bridge.v1','version':VERSION,'hostname':socket.gethostname(),
-            'target_label':directory.name or str(directory),'capabilities':['verified_release_files']}})
+        'client_info':client_info(directory)})
     config={**result,'server':server,'directory':str(directory)}
     _private_write(config_path,json.dumps(config).encode());_fsync_directory(config_path.parent)
     print(json.dumps({'paired':True,'bridge_id':result['bridge_id'],'project_id':result['project_id']},ensure_ascii=False),flush=True)
 
 
 def run_once(config):
-    delivery=request(config,'POST','/api/local-bridge/poll')['delivery']
+    delivery=request(config,'POST','/api/local-bridge/poll',client_info(Path(config['directory'])))['delivery']
     if delivery is None:return False
     prefix='/api/local-bridge/deliveries/'+delivery['delivery_id'];stop=threading.Event();renewal_errors=[]
     def renew():

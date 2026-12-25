@@ -612,6 +612,7 @@
     "backend/app/dfm/step_analyzer_script.py": "P01",
     "backend/app/domain/__init__.py": "P00",
     "backend/app/domain/artifacts.py": "P00",
+    "backend/app/domain/assembly_parts.py": "P00",
     "backend/app/domain/audit.py": "P00",
     "backend/app/domain/identity.py": "P00",
     "backend/app/domain/projects.py": "P00",

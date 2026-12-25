@@ -41,5 +41,41 @@ with tempfile.TemporaryDirectory() as root:
     imported=Part.Shape();imported.read(result['files']['release_step'])
     assert len(imported.Solids)==3 and abs(imported.Volume-report['total_component_volume_mm3'])<1e-5
     assert hashlib.sha256(source.read_bytes()).hexdigest()==digest
+    for include_source in (False, True):
+        part_dir = root / ('selected-full' if include_source else 'selected')
+        part_dir.mkdir()
+        options = {'component_names': ['InstanceA']}
+        if include_source:
+            options['include_full_source'] = True
+        partial = run_release({'params': dict(params, options=options), 'inputs': {'base': source.name}}, inputs, part_dir)
+        with zipfile.ZipFile(partial['files']['engineering_bundle']) as bundle:
+            assert ('design.FCStd' in bundle.namelist()) == include_source
+            assert json.loads(bundle.read('manifest.json'))['export_scope'] == ['InstanceA']
+            path = part_dir / 'reopened.FCStd'
+            path.write_bytes(bundle.read('bom-source.FCStd'))
+            selected = App.openDocument(str(path))
+            assert [o.KernelName for o in selected.Objects if 'KernelName' in o.PropertiesList] == ['InstanceA']
+            assert len([o for o in selected.Objects if o.TypeId == 'Part::Feature']) == 1
+            App.closeDocument(selected.Name)
+    # Meshing must not move the handoff bounds for a curved native feature.
+    curved = App.newDocument('Curved')
+    feature = curved.addObject('Part::Feature','Filleted')
+    blank = Part.makeCylinder(17, 12)
+    feature.Shape = blank.makeFillet(2, [edge for edge in blank.Edges if abs(edge.CenterOfMass.z-12)<1e-7])
+    curved.recompute()
+    source = inputs/'curved.FCStd'
+    curved.saveAs(str(source))
+    App.closeDocument(curved.Name)
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    for lod in ('coarse','medium','fine'):
+        directory = root / lod
+        directory.mkdir()
+        job = dict(params, options=dict(mesh_precision=lod), source=dict(params['source'], fcstd_sha256=digest))
+        outputs = run_release(dict(params=job, inputs=dict(base=source.name)),inputs,directory)['files']
+        with zipfile.ZipFile(outputs['engineering_bundle']) as package:
+            row, = json.loads(package.read('engineering-handoff.json'))['dimensions']
+        step = Part.read(str(outputs['release_step'])).optimalBoundingBox(False)
+        for size, native, expected in zip(row['dimensions_mm'], (step.XLength, step.YLength, step.ZLength), (34,34,12)):
+            assert abs(size-native)<1e-6 and abs(size-expected)<1e-6, (lod,size,native)
     print('CAD_RELEASE_KERNEL='+json.dumps({'native_bom':True,'instances':3,'definitions':2,'step_solids':len(imported.Solids),
         'every_packaged_hash_verified':True,'source_fcstd_unchanged':True,'csv_formula_label_escaped':True}),flush=True)

@@ -854,7 +854,7 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
     exterior_cache = {}
     population_cache = {}
     assembly_cache = {}
-    features = {}
+    feature_cache = {}
     on_projection = any((c.get('pattern') or {}).get('on_projection') for c in checks)
     radial = any((c.get('pattern') or {}).get('layout') == 'radial' for c in checks)
     grouped_checks = [c for c in checks if c.get('hole_group')]
@@ -905,7 +905,18 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                     if scope.get(field) is not None:scope[field]=[v+o for v,o in zip(scope[field],origin)]
                 scope['centers_mm']=[[v+o for v,o in zip(point,origin)] for point in scope.get('centers_mm',[])]
                 row['details']['resolved_frame_origin_mm']=origin
+            if kind in {'overall_dimension', 'solid_count', 'volume', 'feature_pattern'}:
+                if scope.get('point_mm') is not None or scope.get('centers_mm'):
+                    raise MeasurementSelectionError('point selectors cannot identify an entire component')
+                if scope.get('region_min_mm') is not None:
+                    if component_region:
+                        raise MeasurementSelectionError('conflicting component and region selectors')
+                    region = {'min_mm': scope['region_min_mm'], 'max_mm': scope['region_max_mm']}
+                    shape, row['details']['component_selection'] = _select_component(shape, region, tolerance)
+                    shape_id = (shape_id, tuple(region['min_mm']), tuple(region['max_mm']))
+                    passages = passage_cache.get(shape_id)
             if kind == 'feature_pattern':
+                features = feature_cache.setdefault(shape_id, {})
                 try:
                     from surface_inventory import surface_inventory, bore_inventory
                     from feature_patterns import pattern_matches

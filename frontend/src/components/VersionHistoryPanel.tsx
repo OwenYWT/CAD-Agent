@@ -58,7 +58,7 @@ export default function VersionHistoryPanel({
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [diffLoadingKey, setDiffLoadingKey] = useState<string | null>(null);
   const [diffBySnapshotKey, setDiffBySnapshotKey] = useState<Record<string, ModelSnapshotDiff>>({});
-  const [selectedPartName, setSelectedPartName] = useState("");
+  const [selectedPartKey, setSelectedPartKey] = useState("");
   const [modifyInstruction, setModifyInstruction] = useState("只修改该零件，其他零件代码保持完全不变。");
   const [error, setError] = useState<string | null>(null);
   const contextGeneration = useRef(0);
@@ -69,8 +69,8 @@ export default function VersionHistoryPanel({
   },[panelId]);
   const parts = useMemo(() => currentParts ?? [], [currentParts]);
   const selectedPart = useMemo(
-    () => parts.find((part) => part.name === selectedPartName) || parts[0] || null,
-    [parts, selectedPartName],
+    () => selectedPartKey ? parts.find(part => (part.part_id || part.name) === selectedPartKey) || null : parts[0] || null,
+    [parts, selectedPartKey],
   );
   const loadSnapshots = useCallback(async () => {
     const generation = contextGeneration.current;
@@ -151,6 +151,10 @@ export default function VersionHistoryPanel({
       setError("请先选择一个零件");
       return;
     }
+    if (parts.filter(p => (p.part_id || p.name) === (selectedPart.part_id || selectedPart.name)).length !== 1) {
+      setError("旧版本缺少唯一的零件标识，无法安全限定修改对象。");
+      return;
+    }
     const instruction = modifyInstruction.trim();
     if (!instruction) {
       setError("请输入零件修改说明");
@@ -184,9 +188,9 @@ export default function VersionHistoryPanel({
             <div className="space-y-2">
               <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
                 {parts.map((part) => {
-                  const isSelected = part.name === selectedPart?.name;
+                  const isSelected = part === selectedPart;
                   return (
-                    <button key={part.part_id || part.name} className={`w-full rounded-md border px-3 py-2 text-left transition ${isSelected ? "border-[var(--agent-border)] bg-[var(--agent-soft)]" : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]"}`} onClick={() => setSelectedPartName(part.name)} type="button">
+                    <button key={part.part_id || part.name} className={`w-full rounded-md border px-3 py-2 text-left transition ${isSelected ? "border-[var(--agent-border)] bg-[var(--agent-soft)]" : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]"}`} onClick={() => setSelectedPartKey(part.part_id || part.name)} type="button">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="truncate type-body  text-[var(--ink)]">{part.name}</div>

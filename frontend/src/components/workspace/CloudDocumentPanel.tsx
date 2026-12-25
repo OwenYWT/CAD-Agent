@@ -149,6 +149,8 @@ export default function CloudDocumentPanel({ connection, onSubmitted, onReview, 
   if (!document) return <p className="ww-inspector-empty" role="status">{error || "正在读取云文档…"}</p>;
   const currentSection=section || localSection || (document.fcstd ? "features" : "activity");
   const selected = document.features.find((f) => f.id === selectedId);
+  const inspected = selected || (connection.selectionStale && document.view_mode === "committed"
+    ? document.features.find(f => f.id === connection.inspectedFeatureId) : undefined);
   const sketches = document.features.filter(f => f.type === "Sketcher::SketchObject");
   const dimensions = sketches.reduce((count, sketch) => count + (sketch.sketch_dimensions?.length ?? 0), 0);
   const share = async () => {
@@ -211,8 +213,10 @@ export default function CloudDocumentPanel({ connection, onSubmitted, onReview, 
         <span className="text-[var(--accent)]">查看草图约束</span>
       </button>)}
     </details>}
-    {!selected ? <p className="ww-inspector-section type-caption">选择模型对象或特征，查看参数与约束。</p> : null}
-    {selected && onSubmitted ? <FeatureProperties key={`${document.document_id}:${selected.id}`} feature={selected} document={document} operations={collaboration?.operations} durable={durable} onSubmitted={onSubmitted} onReview={onReview} /> : selected ? <div className="ww-inspector-section" data-i18n-skip><h3>{selected.label}</h3><p className="type-caption">{selected.type}</p>{selected.parameters.map((p) => <p key={p.id} className="type-caption">{p.property_name}: {p.value} {p.unit}</p>)}</div> : null}
+    {!selected ? <p className="ww-inspector-section type-caption">{inspected
+      ? "当前显示新修订的参数。如需将该特征用于下一次修改，请重新选择。"
+      : "选择模型对象或特征，查看参数与约束。"}</p> : null}
+    {inspected && onSubmitted ? <FeatureProperties key={`${document.document_id}:${inspected.id}`} feature={inspected} document={document} operations={collaboration?.operations} durable={durable} onSubmitted={onSubmitted} onReview={onReview} /> : selected ? <div className="ww-inspector-section" data-i18n-skip><h3>{selected.label}</h3><p className="type-caption">{selected.type}</p>{selected.parameters.map((p) => <p key={p.id} className="type-caption">{p.property_name}: {p.value} {p.unit}</p>)}</div> : null}
     {collaboration?.leases?.length ? <div className="ww-inspector-section"><h3>正在编辑</h3>{collaboration.leases.map((l) => <p className="type-caption" key={l.feature_id}>{document.features.find((f) => f.id === l.feature_id)?.label || l.feature_id} · {l.display_name || "项目成员"}</p>)}</div> : null}
     {selected ? <details><summary className="ww-inspector-section">特征说明</summary><FeatureMeaning key={`meaning:${document.head_revision_id}:${selected.id}:${selected.annotation_version || 0}`} feature={selected} document={document} /></details> : null}
     {selected?.type === 'Sketcher::SketchObject' ? <SketchEditor key={`sketch:${document.document_id}:${selected.id}`} document={document} feature={selected} onSubmitted={onSubmitted} /> : null}

@@ -177,12 +177,35 @@ def test_me_requires_token(client):
     assert r.json()["user"]["phone"] == "13800000012"
 
 
+def test_legacy_tab_cannot_delete_account_without_displayed_identity(client):
+    session = _register(client, "13800000013")
+    headers = {"Authorization": f"Bearer {session['token']}"}
+    assert client.delete("/api/auth/account", headers=headers).status_code == 409
+    assert client.get("/api/auth/me", headers=headers).status_code == 200
+
+
 def test_logout_revokes_token(client):
     sess = _register(client, "13800000013")
     headers = {"Authorization": f"Bearer {sess['token']}"}
     assert client.get("/api/auth/me", headers=headers).status_code == 200
     assert client.post("/api/auth/logout", headers=headers).status_code == 200
     # Token must no longer be accepted after logout.
+    assert client.get("/api/auth/me", headers=headers).status_code == 401
+
+
+@pytest.mark.parametrize("operation", ["logout", "account"])
+def test_account_operation_must_match_displayed_subject(client, operation):
+    first = _register(client, "13800000013")
+    second = _register(client, "13800000014")
+    headers = {"Authorization": f"Bearer {second['token']}", "X-Expected-User-Id": first["user"]["id"]}
+    method = "POST" if operation == "logout" else "DELETE"
+    mismatch = client.request(method, f"/api/auth/{operation}", headers=headers)
+    assert mismatch.status_code == 409
+    for session in [first, second]:
+        auth = {"Authorization": f"Bearer {session['token']}"}
+        assert client.get("/api/auth/me", headers=auth).status_code == 200
+    headers["X-Expected-User-Id"] = second["user"]["id"]
+    assert client.request(method, f"/api/auth/{operation}", headers=headers).status_code == 200
     assert client.get("/api/auth/me", headers=headers).status_code == 401
 
 

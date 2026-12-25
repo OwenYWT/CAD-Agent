@@ -516,7 +516,7 @@ async def test_cutover_restore_endpoint_rejects_direct_head_writes(monkeypatch):
         calls.append(("belongs", snapshot_id, user_id))
         return True
 
-    monkeypatch.setattr(history_api, "snapshot_belongs_to_user", snapshot_belongs_to_user)
+    monkeypatch.setattr(history_api, "authorized_model_snapshot", snapshot_belongs_to_user)
     with pytest.raises(HTTPException) as caught:
         await history_api.api_restore_model_snapshot("legacy-snapshot", user=None)
     assert caught.value.status_code == 410
@@ -584,3 +584,32 @@ async def test_terminal_change_set_review_does_not_signal_closed_workflow(
         accepted=True,
         note="已审查",
     )
+
+
+@pytest.mark.asyncio
+async def test_modify_same_revision_changed_state_returns_conflict(monkeypatch):
+    from app.services.cloud_documents import DocumentConflict
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr(generate_api.rate_limiter, 'check', _no_rate_limit)
+    monkeypatch.setattr(generate_api, 'current_principal', lambda: object())
+    monkeypatch.setattr(generate_api, 'load_revision_source_inventory', _no_rate_limit)
+    monkeypatch.setattr(generate_api, 'resolve_rest_modify_submission', lambda **_: SimpleNamespace(
+        existing_code=None, modeling_backend='freecad', operation_context=None))
+    monkeypatch.setattr(generate_api, 'submit_durable_workflow',
+                        AsyncMock(side_effect=DocumentConflict('文档已经更新，请重新读取最新版本')))
+    response = await generate_api.modify(ModifyRequest(prompt='increase diameter', **_identity()), SimpleNamespace(), None)
+    assert response.status_code == 409
+    assert 'DocumentConflict' in response.body.decode()
+
+
+@pytest.mark.asyncio
+async def test_snapshot_detail_authorizes_and_projects_once(monkeypatch):
+    from app.api import history
+    from app.storage import postgres_history
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr(settings, "durable_control_plane_enabled", True)
+    reader = AsyncMock(return_value={"id": "abc"})
+    monkeypatch.setattr(postgres_history, "get_model_snapshot", reader)
+    assert await history.api_get_model_snapshot("abc", {"id": "alice"}) == {"id": "abc"}
+    reader.assert_awaited_once()
+    assert reader.await_args.kwargs["context"].external_subject == "user:alice"

@@ -392,7 +392,11 @@ async def durable_task_websocket(
                 cursor = int(event["sequence"])
             if page["has_more"]:
                 continue
-            snapshot = await get_task_snapshot(principal, workflow_run_id)
+            # Confirmation and review changes append an event in the same
+            # transaction. Status can advance independently of that cursor.
+            if (page["current_sequence"] != snapshot["last_event_sequence"]
+                    or page["workflow_status"] != snapshot["status"]):
+                snapshot = await get_task_snapshot(principal, workflow_run_id)
             snapshot_marker = _task_snapshot_marker(snapshot)
             if snapshot_marker != published_snapshot_marker:
                 await send_frame({

@@ -97,7 +97,7 @@ def select_bores(pattern, observations, tolerance):
         rows = [r for r in rows if abs(r['axis'][2]-1) <= tolerance
                 and (not pattern.get('centered') or math.dist(r['center'], r['origin']) <= tolerance)
                 and (not centers or any(math.dist(_bore_center(pattern, r), point) <= tolerance for point in centers))
-                and (pitch is None or abs(2*math.hypot(*r['center'])-pitch) <= tolerance)]
+                and (pitch is None or abs(2*math.hypot(*_bore_center(pattern, r))-pitch) <= tolerance)]
     else:
         rows = [r for r in rows if (diameter is None or abs(r['diameter']-diameter) <= tolerance)
                 and (through is None or r['through'] in (None, through))]
@@ -120,6 +120,8 @@ def pattern_matches(pattern, observations, tolerance):
         return not pattern.get('centered') or math.dist(row['center'], row['origin']) <= tolerance
 
     if feature == 'outer_cylinder':
+        if any(r.get('outward') is not True for r in observations):
+            return None
         return any(matches('diameter', r['diameter']) for r in observations)
     if feature == 'blend':
         found = sum(r['count'] for r in observations if matches('radius', r['radius'])
@@ -129,7 +131,18 @@ def pattern_matches(pattern, observations, tolerance):
         return any(math.dist(row['size'], pattern['size']) <= tolerance and matches('depth', row['depth'])
                    and centered(row) for row in observations)
     if feature == 'projection':
-        results = [_projection_layout(pattern, row, tolerance) for row in observations
+        def verify_projection(row):
+            if pattern.get('diameter') is not None:
+                diameters = row.get('cylinder_diameters')
+                if not diameters or len(diameters) != row['count']:
+                    return None
+                if any(d is None for d in diameters):
+                    return None
+                if not all(matches('diameter', d) for d in diameters):
+                    return False
+            return _projection_layout(pattern, row, tolerance)
+
+        results = [verify_projection(row) for row in observations
                    if row['count'] == count and matches('depth', row['depth'])
                    and matches('base_thickness', row.get('base_thickness'))
                    and _positions(row['centers'], centers, tolerance)
@@ -161,7 +174,7 @@ def pattern_matches(pattern, observations, tolerance):
                 not matches('edge_offset', d) for d in row['edge_distances']) for row in rows):
             return False
     if pattern.get('equally_spaced') and len(rows) > 1:
-        angles = [math.atan2(*reversed(r['center'])) for r in rows]
+        angles = [math.atan2(*reversed(_bore_center(pattern, r))) for r in rows]
         if not _spacing(angles, pattern['pitch_diameter']/2, tolerance):
             return False
     return all(matches('diameter', r['diameter']) and matches('depth', r['depth'])

@@ -44,7 +44,7 @@ async def test_closed_change_set_keeps_source_workflow_identity(monkeypatch):
         "tenant_transaction",
         lambda *_args, **_kwargs: Transaction(),
     )
-    monkeypatch.setattr(event_relay, "_require_project_permission", allow)
+    monkeypatch.setattr(event_relay, "require_project_permission", allow)
 
     assert await event_relay.change_set_workflow_id(
         context,

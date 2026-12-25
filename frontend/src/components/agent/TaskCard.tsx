@@ -66,7 +66,7 @@ function ProgressEntry({row, task, line}: {row: ProgressRecord; task: Task; line
       <p className="ww-step-info">{check.mode === "required" ? "必需检查" : "参考检查"}
         {check.issues.length > 0 && <span data-i18n-skip> · {check.issues.join('；')}</span>}
       </p>
-      <ValidationEvidenceDetails taskId={task.taskId} evidenceId={check.evidence_id}/>
+      <ValidationEvidenceDetails key={JSON.stringify([task.taskId,check.evidence_id,task.snapshot?.change_set?.candidate_revision_id])} taskId={task.taskId} evidenceId={check.evidence_id}/>
     </li>;
   }
   const kind = step?.kind || String(update?.detail?.step_kind || "");
@@ -108,8 +108,8 @@ function ExecutionRecord({task, records, line}: {task: Task; records: ProgressRe
   </div>;
 }
 
-export default function TaskCard({task,currentStep,stepHistory,links,pendingText,cancelPending,onRefresh,onRetry,onRecover,onTakeover,onCancel,onReview,children,composerHasStop=false,isAdmin=false,canModify=true}:ProgressSource & {
-  cancelPending?:boolean; links?:FeatureLinks; pendingText?:string; onRefresh?:()=>void;
+export default function TaskCard({task,currentStep,stepHistory,links,pendingText,cancelPending,onRefresh,onRetry,onRecover,onTakeover,onCancel,onReview,children,composerHasStop=false,isAdmin=false,canModify=true,canControlTask=canModify}:ProgressSource & {
+  canControlTask?:boolean; cancelPending?:boolean; links?:FeatureLinks; pendingText?:string; onRefresh?:()=>void;
   task:ReturnType<typeof taskState>;onRetry?:()=>Promise<void>;onRecover?:(request?:string)=>void;onTakeover?:(featureId?:string)=>void;onCancel?:()=>void;onReview?:()=>void;isAdmin?:boolean;canModify?:boolean;composerHasStop?:boolean;children?:ReactNode;
 }) {
   const [retrying,setRetrying]=useState(false);const [error,setError]=useState('');const [contact,setContact]=useState(false);const [copied,setCopied]=useState(false);
@@ -139,9 +139,9 @@ export default function TaskCard({task,currentStep,stepHistory,links,pendingText
     {task.missingResult && onRefresh && <button className="workspace-button" onClick={onRefresh}>刷新任务状态</button>}
     {children}
     <div className="ww-task-actions">
-      {task.running && onCancel && !composerHasStop ? <button className="workspace-button" type="button" disabled={!canModify || !task.taskId || task.status==='cancelling' || cancelPending} onClick={onCancel}>取消任务</button>:null}
+      {task.running && onCancel && !composerHasStop ? <button className="workspace-button" type="button" disabled={!canControlTask || !task.taskId || cancelPending} onClick={onCancel}>取消任务</button>:null}
       {task.phase==='candidate' && onReview ? <button className="workspace-button workspace-button--primary" type="button" onClick={onReview} aria-label={task.waitingForSave ? "继续保存" : "审阅候选与参数变化"}>{task.waitingForSave ? "继续保存" : children ? "审阅候选模型" : "审阅候选与参数变化"}</button>:null}
-      {task.canRecover && !snapshot?.recovery_question && task.recovery==='retry' && onRetry && (!needsAdmin || contact) ? <button className={needsAdmin ? "workspace-button" : "workspace-button workspace-button--primary"} type="button" disabled={!canModify || retrying} onClick={()=>void retry()}>{retrying?'正在确认重试请求…':needsAdmin?'服务恢复后重试':'重试本次任务'}</button>:null}
+      {task.canRecover && !snapshot?.recovery_question && task.recovery==='retry' && onRetry && (!needsAdmin || contact) ? <button className={needsAdmin ? "workspace-button" : "workspace-button workspace-button--primary"} type="button" disabled={!canControlTask || retrying} onClick={()=>void retry()}>{retrying?'正在确认重试请求…':needsAdmin?'服务恢复后重试':'重试本次任务'}</button>:null}
       {task.canRecover && !snapshot?.recovery_question && task.recovery!=='retry' && onRecover ? <button className="workspace-button workspace-button--primary" type="button" disabled={!canModify} onClick={()=>onRecover()}>{task.recovery==='properties'?'返回属性修正参数':task.recovery==='versions'?'返回版本重新确认':task.objective ? '修改保留的需求' : '补充建模目标'}</button>:null}
       {task.phase==='failed' && (needsAdmin || /provider|configuration|worker_unavailable|sandbox_protocol|internal_error/.test(task.errorCode || '')) ? <button className={needsAdmin ? "workspace-button workspace-button--primary" : "workspace-button"} aria-expanded={contact} type="button" onClick={()=>setContact(!contact)}>{isAdmin?'管理员处理说明':'联系管理员'}</button>:null}
     </div>

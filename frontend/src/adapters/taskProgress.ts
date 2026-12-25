@@ -138,11 +138,15 @@ export function taskProgress(task: Task, current: StepUpdate | null, history: re
   }
   includeSteps(steps.length - 1);
   planSteps(task).forEach((plan, index) => {
-    const row = record(plan.key ? "step:" + plan.key : "plan:" + index);
-    row.plan = plan;
-    const description = plan.description;
-    if (row.event && row.update?.status === "running" && activeEvents.has(row.update.step) &&
-        description && description.length <= 130) row.event.description = description;
+    const executions = plan.key ? steps.filter(step => (step.plan_step_key || step.step_key) === plan.key) : [];
+    const linked = executions.length ? executions.map(step => record("step:" + step.step_key)) :
+      [record(plan.key ? "step:" + plan.key : "plan:" + index)];
+    for (const row of linked) {
+      row.plan = plan;
+      const description = plan.description;
+      if (row.event && row.update?.status === "running" && activeEvents.has(row.update.step) &&
+          description && description.length <= 130) row.event.description = description;
+    }
   });
   for (const check of snapshot?.agent?.validations ?? []) record("check:" + check.evidence_id).check = check;
 

@@ -2,6 +2,7 @@
 import math
 from collections import defaultdict
 
+import cadquery as cq
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 
 
@@ -27,14 +28,48 @@ def _radial_ends(wire, origin, tolerance):
         return dict(root_radius=r, tip_radius=s, start_degrees=a, sweep_degrees=math.remainder(b-a, 360))
 
 
+def _outer_wall(face, surface, tolerance):
+    """Prove a complete vertical wall on the material side, not a bore or a trim."""
+    cylinder = surface.Cylinder()
+    if abs(cylinder.Axis().Direction().Z()) < 1 - 1e-10:
+        return False
+    radius = cylinder.Radius()
+    start, end = surface.FirstVParameter(), surface.LastVParameter()
+    point = surface.Value(surface.FirstUParameter(), (start + end) / 2).Coord()
+    radial = cq.Vector(point[0]-cylinder.Location().X(), point[1]-cylinder.Location().Y(), 0)
+    return (face.normalAt(cq.Vector(*point)).dot(radial) > 0 and
+            abs(face.Area() - math.tau * radius * (end-start)) <= face.outerWire().Length()*tolerance)
+
+
+def _boss_diameter(wire, walls, height, tolerance):
+    rim = wire.Edges()
+    if not rim or any(edge.geomType() != 'CIRCLE' for edge in rim):
+        return 0.  # A non-circular boundary disproves a cylindrical projection.
+    radius = rim[0].radius()
+    if abs(wire.Length()-math.tau*radius) > tolerance:
+        return 0.
+    for wall in walls:
+        if (abs(wall.BoundingBox().zlen-height) <= tolerance and
+                all(any(edge.isSame(side) for side in wall.Edges()) for edge in rim)):
+            return 2*radius
+    return None  # Incomplete or split sidewalls cannot certify a cylinder.
+
+
 def surface_inventory(shape, tolerance, *, radial=False):
     bounds = shape.BoundingBox()
     origin = [(bounds.xmin+bounds.xmax)/2, (bounds.ymin+bounds.ymax)/2]
     levels = defaultdict(list)
     footprints = {}
     radii = defaultdict(int)
-    cylinders = []
-    for face in shape.Faces():
+    cylinders, walls = [], []
+    # Unify adjacent faces on the same analytic support independently in
+    # each solid. Disconnected arcs, cuts and internal walls must stay distinct.
+    solids = shape.Solids()
+    normalized = [solid.clean() for solid in solids]
+    if any(not solid.isValid() for solid in normalized):
+        raise ValueError("Invalid solid after unifying same-domain faces")
+    faces = (face for solid in normalized for face in solid.Faces()) if solids else shape.Faces()
+    for face in faces:
         kind = face.geomType()
         if kind == 'PLANE' and face.normalAt().z > 1 - 1e-8:
             # The outer boundary, unlike the area centroid, is independent of holes.
@@ -44,7 +79,7 @@ def surface_inventory(shape, tolerance, *, radial=False):
             # A full-width rib divides its support into disconnected planar strips.
             footprints[z] = footprints[z].add(b) if z in footprints else b
             levels[z].append(dict(
-                center=[(b.xmax+b.xmin)/2, (b.ymax+b.ymin)/2], size=[b.xlen, b.ylen],
+                wire=wire, center=[(b.xmax+b.xmin)/2, (b.ymax+b.ymin)/2], size=[b.xlen, b.ylen],
                 **({'radial': _radial_ends(wire, origin, tolerance)} if radial else {})))
         elif kind in ('TORUS', 'CYLINDER'):
             s = BRepAdaptor_Surface(face.wrapped, True)
@@ -52,11 +87,12 @@ def surface_inventory(shape, tolerance, *, radial=False):
                 radii['torus', s.Torus().MinorRadius()] += 1
             elif s.LastUParameter() - s.FirstUParameter() < math.tau - 1e-8:
                 radii['cylinder', s.Cylinder().Radius()] += 1
-            else:
+            elif _outer_wall(face, s, tolerance):
+                walls.append(face)
                 cyl = s.Cylinder()
                 if (abs(cyl.Axis().Direction().Z()) > 1-1e-8 and
                         math.dist(cyl.Location().Coord()[:2], origin) <= tolerance):
-                    cylinders.append(dict(diameter=2*cyl.Radius(), depth=face.BoundingBox().zlen))
+                    cylinders.append(dict(outward=True, diameter=2*cyl.Radius(), depth=face.BoundingBox().zlen))
     heights = sorted(levels)
     projections, pockets = [], []
     for i, z in enumerate(heights):
@@ -71,13 +107,15 @@ def surface_inventory(shape, tolerance, *, radial=False):
             if base is not None:
                 projections.append(dict(count=len(faces), depth=z-base, top=z, extent=[bounds.xlen, bounds.ylen],
                                         centers=[f['center'] for f in faces],
+                                        cylinder_diameters=[_boss_diameter(f['wire'], walls, z-base, tolerance)
+                                                            for f in faces],
                                         sizes=[f['size'] for f in faces], origin=origin, base_thickness=base-bounds.zmin,
                                         **({'radial': [f['radial'] for f in faces]} if radial else {})))
         for face in faces:
             rim = next((h for h in heights[i+1:] if any(_contains(top, face, tolerance)
                                                         for top in levels[h])), None)
             if rim is not None:
-                pockets.append(dict(depth=rim-z, origin=origin, **face))
+                pockets.append(dict(depth=rim-z, origin=origin, center=face['center'], size=face['size']))
     return dict(outer_cylinder=cylinders, projection=projections, pocket=pockets, blend=[dict(surface=k, radius=r, count=n) for (k, r), n in sorted(radii.items())])
 
 

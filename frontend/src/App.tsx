@@ -63,8 +63,8 @@ function App() {
     () => onSessionCleared(() => {
       if (!authDisabled) useSessionStore.getState().bindOwner(null);
       setAuthUser(authDisabled ? LOCAL_DEV_USER : null);
-    }),
-    [authDisabled],
+    }, authDisabled ? undefined : authUser?.id),
+    [authDisabled, authUser?.id],
   );
 
   const handleLogout = async () => {
@@ -72,7 +72,8 @@ function App() {
       setAuthUser(LOCAL_DEV_USER);
       return;
     }
-    const confirmed = await logoutAuthSession();
+    if (!authUser) return;
+    const confirmed = await logoutAuthSession(authUser.id);
     if (!getAuthToken()) {
       setLogoutPending(!confirmed);
       setAuthUser(null);

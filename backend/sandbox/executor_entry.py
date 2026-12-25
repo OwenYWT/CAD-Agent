@@ -34,6 +34,9 @@ def main():
         if os.path.exists(mode_path):
             exec_mode = open(mode_path).read().strip().lower()
 
+        render_svg = exec_mode == "2d-svg"
+        if render_svg:
+            exec_mode = "2d"
         import math
         import numpy as np
 
@@ -178,6 +181,11 @@ def main():
                         "set doc.units = ezdxf.units.MM before saving"
                     )
                 files["result.dxf"] = dxf_path
+                if render_svg:
+                    from drawing_svg import render_svg as export_svg
+                    data, _ = export_svg(document)
+                    with open("/sandbox/output/result.svg", "wb") as output:
+                        output.write(data)
             else:
                 raise ValueError(
                     "2D mode: expected DXF output at /sandbox/output/result.dxf but file was not created. "

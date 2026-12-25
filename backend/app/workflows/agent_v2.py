@@ -137,6 +137,7 @@ class McadAgentWorkflowV2:
         self._geometry_progress = False
         self._review_workspace = False
         self._measurement_repair_policy = False
+        self._paired_measurements = True
         self._repair_accounting_v2 = False
         self._work_accounting = None
         self._solid_count_policy = None
@@ -891,7 +892,7 @@ class McadAgentWorkflowV2:
                                         if row["outcome"] == "failed" and row.get("measured")))
                 # A false predicate can have different underlying measurements.
                 if self._review_workspace:
-                    measurement_signature = failed_measurement_signature(evidence)
+                    measurement_signature = failed_measurement_signature(evidence, legacy=not self._paired_measurements)
                 progress = measurement_signature or readings
                 if readings and progress in failed_readings:
                     raise ApplicationError("修复后失败项及读数未变，已停止修改模型。请复核验收对象和测量范围。",
@@ -1508,6 +1509,7 @@ class McadAgentWorkflowV2:
             self._geometry_preview = workflow.patched('agent-v2-unverified-geometry-preview-v1')
             self._geometry_progress = workflow.patched('agent-v2-geometry-progress-v1')
             self._measurement_repair_policy = workflow.patched('agent-v2-measurement-repair-policy-v1')
+            self._paired_measurements = workflow.patched('agent-v2-paired-measurements-v1')
             design_state_v1 = workflow.patched('agent-v2-design-state-v1')
             native_feedback_v1 = design_state_v1 and workflow.patched('agent-v2-native-feedback-v1')
             self._review_workspace = design_state_v1 and workflow.patched('agent-v2-review-workspace-v1')

@@ -2,8 +2,9 @@ from app.models.authentication import LoginWithPasswordRequest
 from app.services import authentication
 
 from datetime import datetime, timezone
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Depends, Request
+from fastapi import APIRouter, HTTPException, Depends, Request, Header
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, field_validator
 
@@ -220,9 +221,24 @@ async def refresh_token(bearer: HTTPAuthorizationCredentials | None = Depends(_b
     return {"token": new_token, "user": user}
 
 
+ExpectedSubject = Annotated[str | None, Header(alias="X-Expected-User-Id")]
+
+
+def _check_account_target(expected: str | None, actual: str | None) -> None:
+    # The displayed account can veto a stale action. Only the token authenticates it.
+    if not expected or expected != actual:
+        raise HTTPException(status_code=409, detail="当前账号已变化，请重新登录并核对账号。")
+
+
 @router.post("/logout")
-async def logout(bearer: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme)):
+async def logout(bearer: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+                 expected_subject: ExpectedSubject = None):
     token = bearer.credentials if bearer else None
+    if expected_subject is not None:
+        user_id = await auth_store.verify_session_token(token)
+        if not user_id:
+            raise HTTPException(status_code=401, detail="Invalid or expired token")
+        _check_account_target(expected_subject, user_id)
     await auth_store.revoke_session_token(token)
     return {"ok": True}
 
@@ -261,7 +277,9 @@ async def read_invite(code: str, _user=Depends(require_admin)):
 
 
 @router.delete("/account")
-async def delete_account(user=Depends(get_current_user), bearer: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme)):
+async def delete_account(user=Depends(get_current_user), bearer: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+                         expected_subject: ExpectedSubject = None):
+    _check_account_target(expected_subject, user["id"])
     try:
         await auth_store.delete_user(user["id"])
         token = bearer.credentials if bearer else None

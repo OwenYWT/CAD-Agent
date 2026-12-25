@@ -86,12 +86,27 @@ async def revoke_bridge(context,document_id,bridge_id):
         await conn.execute(text("UPDATE bridge_deliveries SET status='cancelled',finished_at=CURRENT_TIMESTAMP,error_message='本地连接已撤销' WHERE bridge_id=:id AND status IN ('queued','leased')"),{'id':bridge_id})
 
 
+class BridgeUpgradeRequired(ValueError):
+    pass
+
+
+def require_release_support(info, manifest):
+    """Old receivers always check design.FCStd, even on scoped releases."""
+    files = manifest['files']
+    if (manifest.get('fcstd_scope') != 'selected components only'
+            and any(item['path'] == 'design.FCStd' and item.get('role', 'fcstd') == 'fcstd' for item in files)):
+        return
+    if (not info or info.get("version") == "1.0.0" or
+            "release_file_roles" not in info.get("capabilities", ())):
+        raise BridgeUpgradeRequired("此发布需要新版 Local Bridge，请升级客户端并用原配置重新连接后再交付。")
+
+
 async def queue_delivery(context,document_id,release_id,bridge_id):
     result=await release_result(context,document_id,release_id)
     ref=result['artifacts']['engineering_bundle'];manifest_ref=result['artifacts']['release_manifest']
     async with tenant_transaction(context.tenant_id,context.principal_id) as conn:
         doc=await authorized_document(conn,context,document_id,Permission.EXPORT_ARTIFACT)
-        bridge=await conn.scalar(text('''SELECT id FROM local_bridges WHERE id=:id AND project_id=:project
+        bridge=await conn.scalar(text('''SELECT client_info FROM local_bridges WHERE id=:id AND project_id=:project
             AND paired_at IS NOT NULL AND revoked_at IS NULL FOR UPDATE'''),{'id':bridge_id,'project':doc['project_id']})
         if bridge is None:raise ValueError('请选择本项目已配对且未撤销的本地连接')
         previous=await conn.scalar(text("SELECT id FROM bridge_deliveries WHERE bridge_id=:bridge AND release_id=:release AND status NOT IN ('failed','cancelled')"),{'bridge':bridge_id,'release':release_id})
@@ -105,6 +120,7 @@ async def queue_delivery(context,document_id,release_id,bridge_id):
         manifest=json.loads(raw)
         if manifest['source']['document_id']!=str(document_id) or manifest['source']['revision_id']!=result['source_revision_id']:
             raise ValueError('发布清单来源不一致')
+        require_release_support(bridge, manifest)
         delivery=uuid4()
         await conn.execute(text('''INSERT INTO bridge_deliveries(id,tenant_id,project_id,document_id,bridge_id,release_id,requested_by,
             archive_artifact_id,archive_sha256,archive_size_bytes,manifest_sha256,manifest)
@@ -115,8 +131,15 @@ async def queue_delivery(context,document_id,release_id,bridge_id):
     return {'delivery_id':str(delivery),'replayed':False}
 
 
-async def claim_delivery(credential):
+async def claim_delivery(credential, info=None):
     async with bridge_transaction(credential) as (conn,bridge):
+        # No poll body is the original client. Never use capabilities cached
+        # from an earlier installation to authorize a different executable.
+        current = info.model_dump(mode="json") if info else {
+            **bridge['client_info'], "version":"1.0.0", "capabilities":["verified_release_files"]}
+        if current != bridge['client_info']:
+            await conn.execute(text("UPDATE local_bridges SET client_info=CAST(:info AS jsonb) WHERE id=:id"),
+                               {'info':json.dumps(current), 'id':bridge['id']})
         rows=(await conn.execute(text('''SELECT * FROM bridge_deliveries WHERE bridge_id=:bridge
             AND (status='queued' OR status='leased' AND lease_expires_at<CURRENT_TIMESTAMP)
             ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED'''),{'bridge':bridge['id']})).mappings().all()
@@ -124,6 +147,13 @@ async def claim_delivery(credential):
             try:await authorized_document(conn,SimpleNamespace(tenant_id=bridge['tenant_id'],principal_id=row['requested_by']),row['document_id'],Permission.EXPORT_ARTIFACT)
             except (PermissionError,KeyError):
                 await conn.execute(text("UPDATE bridge_deliveries SET status='cancelled',finished_at=CURRENT_TIMESTAMP,error_message='导出授权已撤销' WHERE id=:id"),{'id':row['id']});continue
+            try:
+                require_release_support(current, row["manifest"])
+            except BridgeUpgradeRequired as exc:
+                await conn.execute(text("""UPDATE bridge_deliveries SET status='failed',
+                    finished_at=CURRENT_TIMESTAMP,error_message=:reason WHERE id=:id"""),
+                    {'id':row['id'], 'reason':str(exc)})
+                continue
             if row['attempts']>=5:
                 await conn.execute(text("UPDATE bridge_deliveries SET status='failed',finished_at=CURRENT_TIMESTAMP,error_message='本地连接多次中断，请核对本地目录后重新交付' WHERE id=:id"),{'id':row['id']});continue
             lease=uuid4()

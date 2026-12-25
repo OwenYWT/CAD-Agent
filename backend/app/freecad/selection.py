@@ -31,6 +31,8 @@ def freeze_selection(projection: dict, selection: SelectionContextV1, *,
             raise SelectionError("需要在当前版本明确选择一个可编辑的直接上游参数")
     selector = selection.topology_selector
     if selector:
+        if selector.subelement_kind != 'edge':
+            raise SelectionError("面仅支持测量。请明确选择可用于圆角或倒角的边。")
         feature = features[0]
         if selector.schema_version == 'topology-selector.v2':
             from app.contracts.native_references import selectors, validate_catalog

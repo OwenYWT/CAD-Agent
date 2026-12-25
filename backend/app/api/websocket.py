@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import re
 from uuid import UUID
@@ -214,14 +215,10 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                 )
             if not base_revision_id:
                 raise MissingBaseRevisionError("当前版本缺少基线版本，请先切换到可恢复的历史版本")
-            if part_id:
-                known_part_ids = {
-                    str(part.get("part_id") or "")
-                    for part in assembly_parts
-                    if isinstance(part, dict)
-                }
-                if part_id not in known_part_ids:
-                    raise PartContextMismatchError("选中的零件不在当前装配上下文中")
+            matching_parts = [part for part in assembly_parts if isinstance(part, dict)
+                              and part.get("name") == part_name]
+            if part_id and len([part for part in matching_parts if part.get("part_id") == part_id]) != 1:
+                raise PartContextMismatchError("选中的零件不在当前装配上下文中或标识不唯一")
         elif msg_type == "execute_code":
             submitted_code = str(data.get("code") or "")
             if not submitted_code or len(submitted_code) > 50000:
@@ -323,6 +320,8 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                 else:
                     rule = "legacy_empty_panel"
                 browser_code = None
+            if data.get("source_candidate_revision_id") and msg_type != "user_message":
+                raise ValueError("候选续改只支持明确的修改消息")
             operation_resolution = resolve_browser_submission(
                 requested_operation=requested_operation,
                 rule=rule,
@@ -330,6 +329,8 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                 base_revision_id=expected_base_revision_id,
                 inventory=inventory,
                 browser_code=browser_code,
+                source_candidate_revision_id=(UUID(str(data["source_candidate_revision_id"]))
+                    if data.get("source_candidate_revision_id") else None),
                 generation_backend=(
                     "cadquery"
                     if data.get("capability", "auto") == "dxf"
@@ -337,16 +338,6 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                     else "auto"
                 ),
             )
-            if data.get("source_candidate_revision_id"):
-                if msg_type != "user_message" or operation_resolution.modeling_backend != "freecad":
-                    raise ValueError("候选续改只支持明确的原生建模请求")
-                source_revision = UUID(str(data["source_candidate_revision_id"]))
-                context = operation_resolution.operation_context.model_copy(update={
-                    "source_candidate_revision_id": source_revision,
-                })
-                operation_resolution = operation_resolution.__class__(operation=operation_resolution.operation,
-                    modeling_backend=operation_resolution.modeling_backend, existing_code=operation_resolution.existing_code,
-                    operation_context=context)
             if msg_type == "modify_parameters":
                 if operation_resolution.modeling_backend != "freecad":
                     raise ParameterStateError(
@@ -406,10 +397,18 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
             profile = data.get("manufacturing_profile")
         elif msg_type == "modify_part":
             operation = operation_resolution.operation
-            objective = (
-                f"修改零件 {data.get('part_name', '')}: "
-                f"{data.get('instruction', '')}"
-            )
+            target = part_name
+            if inventory.assembly_parts:
+                targets = [part for part in inventory.assembly_parts if part["name"] == part_name
+                           and (not part_id or part["part_id"] == part_id)]
+                if len(targets) != 1:
+                    raise PartContextMismatchError("当前保存版本没有唯一匹配的零件，请重新选择")
+                # Only the authorized revision may supply placement or identity
+                # to planning. The submitted assembly is just a UI observation.
+                target = json.dumps({k: targets[0][k] for k in ("part_id", "name", "position")}, ensure_ascii=False)
+            elif len(matching_parts) > 1:
+                raise PartContextMismatchError("保存版本缺少可核对的同名零件标识，请在原生模型中重新选择")
+            objective = f"修改零件 {target}: {instruction}"
             code = operation_resolution.existing_code
             output_formats = ["step", "stl"]
             profile = None

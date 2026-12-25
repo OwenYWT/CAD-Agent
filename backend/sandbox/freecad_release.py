@@ -13,6 +13,7 @@ import MeshPart
 import Part
 
 from freecad_bom import _cell, spreadsheet_literal
+from freecad_state_projector import precise_bounds
 from freecad_engineering import EngineeringError
 from freecad_scene import component_shapes, LOD
 
@@ -92,12 +93,16 @@ def run_release(task,input_root,output_root):
     stem = delivery['filename_stem'] if delivery else 'design'
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}', stem) or stem.lower() == 'bom-source':
         raise EngineeringError('release_work_order_name', '交付文件名无效或与原生 BOM 源文件重名')
-    shutil.copyfile(base,directory/f'{stem}.FCStd')
+    options = params.get('options') or {}
+    selected_names = options.get('component_names') or []
+    selected_only = bool(selected_names) and not options.get('include_full_source', False)
+    if selected_only and params.get('engineering_artifacts'):
+        raise EngineeringError('release_scope_invalid', '仅发布选中实体时不能附加整件工程证据')
+    if not selected_only:
+        shutil.copyfile(base,directory/f'{stem}.FCStd')
     document=App.openDocument(str(base))
     try:
         components=component_shapes(document)
-        options = params.get('options') or {}
-        selected_names = options.get('component_names') or []
         precision = options.get('mesh_precision', 'medium')
         if precision not in LOD or options.get('units', 'mm') != 'mm' or len(selected_names) != len(set(selected_names)):
             raise EngineeringError('release_options_invalid', '发布范围、单位或精度无效')
@@ -113,6 +118,7 @@ def run_release(task,input_root,output_root):
             raise EngineeringError('release_geometry_invalid','发布需要 1 至 1000 个有效实体部件/实例')
         export_names = [obj.Name for obj, _ in components]
         combined=Part.makeCompound([s for _,s in components])
+        component_bounds = [precise_bounds(shape) for _, shape in components]
         combined.exportStep(str(directory/f'{stem}.step'))
         mesh=MeshPart.meshFromShape(Shape=combined,LinearDeflection=LOD[precision][0],AngularDeflection=LOD[precision][1],Relative=False)
         if not 1<=mesh.CountFacets<=2000000:
@@ -121,8 +127,7 @@ def run_release(task,input_root,output_root):
         bom,bom_json,bom_csv=_native_bom(components,directory,source,selected_scope=bool(selected_names))
         volume=sum(s.Volume for _,s in components)
         dimensions = []
-        for obj, shape in components:
-            bounds = shape.BoundBox
+        for (obj, shape), bounds in zip(components, component_bounds):
             dimensions.append({'kernel_name': obj.Name, 'label': obj.Label, 'units': 'mm',
                 'bounds_min_mm': [bounds.XMin, bounds.YMin, bounds.ZMin],
                 'bounds_max_mm': [bounds.XMax, bounds.YMax, bounds.ZMax],
@@ -134,9 +139,9 @@ def run_release(task,input_root,output_root):
         attachments = []
         profile = params.get('manufacturing_profile') or {}
         handoff = {'schema_version': 'cad-engineering-handoff.v1', 'source': source, 'dimensions': dimensions,
-            'manufacturing_profile': params.get('manufacturing_profile'), 'requirements': params.get('requirements'),
+            'manufacturing_profile': params.get('manufacturing_profile'), 'requirements': None if selected_only else params.get('requirements'),
             'method': 'FreeCAD / OpenCASCADE native geometry',
-            'scope': '原生文件、实体尺寸和制造上下文；不包含已关联三维的工程图或实物制造认证。'}
+            'scope': '所选实体尺寸和制造上下文。不包含实物制造认证。'}
         if profile.get('process') == 'cnc' and len(components) == 1:
             from freecad_manufacturing import machining_draft
             fields = (delivery or {}).get('fields', {})
@@ -145,19 +150,21 @@ def run_release(task,input_root,output_root):
             attachments.append(_file(pdf, 'drawing_draft_pdf'))
         if options.get('include_slice_preview'):
             # PrusaSlicer places the combined mesh on the bed as a single object.
-            floor = combined.BoundBox.ZMin
+            floor = precise_bounds(combined).ZMin
             for obj, shape in components:
-                if any(solid.BoundBox.ZMin > floor + 1e-6 for solid in shape.Solids):
+                if any(precise_bounds(solid).ZMin > floor + 1e-6 for solid in shape.Solids):
                     raise EngineeringError('release_slice_placement',
                         f'{obj.Name} 含未落在打印平台上的实体，请分别平放或分件切片')
             from freecad_manufacturing import slice_preview
-            slicing, gcode = slice_preview(directory/f'{stem}.stl', directory, profile, source, combined.BoundBox)
+            slicing, gcode = slice_preview(directory/f'{stem}.stl', directory, profile, source, precise_bounds(combined))
             attachments.extend([_file(slicing, 'slicing_report'), _file(gcode, 'reference_gcode')])
         (directory/'engineering-handoff.json').write_text(json.dumps(handoff, ensure_ascii=False, allow_nan=False))
     finally:
         App.closeDocument(document.Name)
-    files=[_file(directory/name,role) for name,role in [(f'{stem}.FCStd','fcstd'),(f'{stem}.step','step'),(f'{stem}.stl','stl'),
+    files=[_file(directory/name,role) for name,role in [(f'{stem}.step','step'),(f'{stem}.stl','stl'),
         ('bom.json','bom_json'),('bom.csv','bom_csv'),('bom-source.FCStd','bom_source'),('engineering-handoff.json','dimension_handoff')]] + attachments
+    if not selected_only:
+        files.insert(0, _file(directory/f'{stem}.FCStd', 'fcstd'))
     if delivery:
         if (delivery['reviewed_revision_id'] != source['revision_id'] or delivery['reviewed_fcstd_sha256'] != digest
                 or set(delivery['required_fields']) != set(delivery['fields'])):
@@ -193,12 +200,13 @@ def run_release(task,input_root,output_root):
         shutil.copyfile(path,directory/name)
         files.append(_file(directory/name,reference['artifact_kind']));engineering.append(reference)
     manifest={'schema_version':'cad-engineering-release.v1','release_name':params['release_name'],'source':source,
-        'files':files,'engineering_artifacts':engineering,'annotations':params.get('annotations',[]),
+        'files':files,'engineering_artifacts':engineering,'annotations':[
+            a for a in params.get('annotations',[]) if not selected_only or a.get('kernel_name') in export_names],
         'bom':{'native_type':bom['generator']['native_type'],'instance_count':bom['instance_count'],'definition_count':bom['definition_count']},
         'units':'mm','export_scope': export_names,
         'mesh_settings': {'precision': precision, 'linear_deflection_mm': LOD[precision][0], 'angular_deflection_rad': LOD[precision][1]},
-        'fcstd_scope': 'complete immutable source document', 'total_component_volume_mm3':volume,'mesh_triangles':mesh.CountFacets,
-        'scope':'原生 CAD、所选最终实体/实例的 BOM、STEP/STL 与同一修订的已选工程证据；此发布不代表实机制造验收。'}
+        'fcstd_scope': 'selected components only' if selected_only else 'complete immutable source document', 'total_component_volume_mm3':volume,'mesh_triangles':mesh.CountFacets,
+        'scope':'仅选中的最终实体、BOM 与几何导出，不含完整原生文档。' if selected_only else '包含完整原生文档、BOM 和所选几何导出。'}
     report_path=output_root/'engineering-report.json'
     if delivery:
         manifest['delivery'] = {**delivery, 'kernel_name':bom['rows'][0]['kernel_name'],

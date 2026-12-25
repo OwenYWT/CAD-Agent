@@ -5729,15 +5729,17 @@ async def _native_source_semantics_candidate_contract(objective, depth, diameter
         await Replayer(workflows=[McadAgentWorkflowV2]).replay_workflow(await handle.fetch_history())
 
 
+COMPONENT_OBJECTIVE = ('盒体外部长方体坐标范围为 X=0 至 80 mm、Y=0 至 55 mm、Z=0 至 32 mm。'
+        '4个直径4.5mm的通孔。'
+        '上盖坐标范围为 X=90 至 170 mm、Y=0 至 55 mm、Z=0 至 3 mm。'
+        '4个直径3.4mm的通孔。两个独立实体。')
+
+
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('lid_diameter', [3.4, 4.0])
 @pytest.mark.usefixtures("pre_design_state_history")
 async def test_component_source_scopes_gate_review_and_commit(lid_diameter):
-    objective = ('盒体外部长方体坐标范围为 X=0 至 80 mm、Y=0 至 55 mm、Z=0 至 32 mm。'
-        '4个直径4.5mm的通孔。'
-        '上盖坐标范围为 X=90 至 170 mm、Y=0 至 55 mm、Z=0 至 3 mm。'
-        '4个直径3.4mm的通孔。两个独立实体。')
-    await _component_source_candidate_contract(objective, 4, 4, 4.5, lid_diameter, lid_diameter == 3.4)
+    await _component_source_candidate_contract(COMPONENT_OBJECTIVE, 4, 4, 4.5, lid_diameter, lid_diameter == 3.4)
 
 
 @pytest.mark.asyncio(loop_scope='module')
@@ -5836,7 +5838,8 @@ async def _component_source_candidate_contract(objective, box_count, lid_count, 
     async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
         assert await conn.scalar(text('SELECT head_revision_id FROM project_branches WHERE id=:id'),
                                  {'id': initial.branch_id}) == initial.revision_id
-        report = await conn.scalar(text("SELECT evidence FROM agent_validation_evidence WHERE workflow_run_id=:id AND gate='geometry'"),
+        report = await conn.scalar(text("SELECT evidence FROM agent_validation_evidence WHERE workflow_run_id=:id "
+                                        "AND gate='geometry' ORDER BY created_at DESC LIMIT 1"),
                                    {'id': created.workflow_id})
         criteria = {c['check_id']: c for c in report['acceptance_contract']['checks']}
         rows = report['acceptance']['evidence']
@@ -6410,3 +6413,258 @@ async def _reviewed_native_delivery(*, correct_attribution, operations=None, mod
         assert not edits and {'step', 'stl'} <= formats
         baseline = await revision_geometry_baseline(conn, initial.branch_id, revision)
         assert len(baseline['measurements']) == 4
+
+
+@pytest.mark.asyncio(loop_scope="module")
+@pytest.mark.parametrize("format_name", ["dxf", "svg"])
+async def test_reviewed_drawing_continues_from_candidate_and_reopens(format_name):
+    """Controlled provider turns, real DXF execution, verification, durable review, and file reload."""
+    from app.agent.planner import Planner
+    from app.services.change_sets import request_change_set_modification
+    from app.services.operation_resolution import (
+        load_revision_source_inventory,
+        resolve_browser_submission,
+    )
+    from app.workflows.temporal import start_mcad_agent_v2_workflow
+    from app.object_store import get_object
+    from tests.test_freecad_agent_tools import ProviderTurns, call
+    from app.storage.postgres_history import get_model_snapshot
+
+    owner, project, base = await _seed_project("drawing-revision")
+    heights = (50, 60)
+    planner = Planner()
+    turns, objectives = [], []
+    for index, height in enumerate(heights, 1):
+        objective = f"请{'改为' if index == 2 else '生成'}100×{height}毫米的闭合矩形切割轮廓，交付{format_name.upper()}"
+        objectives.append(objective)
+        ref = dict(
+            id="outline", source_id=f"t{index}", quote=objective, condition=objective
+        )
+        turns.extend(
+            [
+                [
+                    call(
+                        "submit_inspection",
+                        dict(
+                            drawing_purpose="cut_profile",
+                            drawing_dimensions=dict(x=100, y=height, side_long_mm=100, side_short_mm=height),
+                            drawing_checks=["cut_profile", "rectangular_outline"],
+                            obligations=[
+                                dict(
+                                    **ref,
+                                    evidence="drawing",
+                                    drawing_keys=[
+                                        "x",
+                                        "y",
+                                        "side_long_mm",
+                                        "side_short_mm",
+                                        "cut_profile",
+                                        "rectangular_outline",
+                                    ],
+                                )
+                            ],
+                        ),
+                    )
+                ],
+                [
+                    call(
+                        "submit_design",
+                        dict(
+                            description=objective,
+                            part_type="profile_2d",
+                            drawing_purpose="cut_profile",
+                            output_formats=[format_name],
+                            dimensions=dict(x=100, y=height),
+                            active=[
+                                dict(
+                                    **ref,
+                                    part_id="plate",
+                                    feature_id="profile",
+                                    values_mm=dict(x=100, y=height),
+                                )
+                            ],
+                        ),
+                    )
+                ],
+                [
+                    call(
+                        "review_design",
+                        dict(
+                            decision="agree",
+                            explanation="核对当前尺寸和工艺要求",
+                            coverage={"outline": ["outline"]},
+                        ),
+                    )
+                ],
+            ]
+        )
+    planner._client = ProviderTurns(*turns)
+
+    class DrawingSource(_V2ModelingStub):
+        async def generate_step_source(self, **kwargs):
+            height = heights[self.calls]
+            stub = await super().generate_step_source(**kwargs)
+            code = (
+                "import ezdxf\ndoc=ezdxf.new(units=ezdxf.units.MM)\n"
+                f"doc.modelspace().add_lwpolyline([(0,0),(100,0),(100,{height}),(0,{height})],close=True)\n"
+                "doc.saveas('/sandbox/output/result.dxf')\n"
+            )
+            return SourceGenerationResult(
+                source_code=code,
+                mode="2d",
+                generator_kind=stub.generator_kind,
+                provenance={
+                    **stub.provenance,
+                    "response_hash": hashlib.sha256(code.encode()).hexdigest(),
+                },
+            )
+
+    async def start(index, **kwargs):
+        operation = "generate" if not index else "modify"
+        run, handle = await start_mcad_agent_v2_workflow(
+            tenant_id=owner.tenant_id,
+            project_id=project,
+            principal_id=owner.principal_id,
+            branch_id=base.branch_id,
+            expected_base_revision_id=base.revision_id,
+            expected_state_version=0,
+            operation=operation,
+            objective=objectives[index],
+            kind=f"mcad.agent.v2.{operation}",
+            idempotency_key=str(uuid4()),
+            require_worker_ready=False,
+            confirmation_timeout_seconds=30,
+            **kwargs,
+        )
+        if operation == "modify":
+            await _wait_for_status(owner, run, {"waiting_confirmation"})
+            await confirm_mcad_workflow(
+                run,
+                accepted=True,
+                note="确认修改轮廓",
+                workflow_kind=f"mcad.agent.v2.{operation}",
+            )
+        result = await asyncio.wait_for(handle.result(), timeout=110)
+        assert result["status"] == "succeeded", result
+        async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+            change = (
+                (
+                    await conn.execute(
+                        text(
+                            "SELECT * FROM change_sets WHERE source_workflow_run_id=:id"
+                        ),
+                        {"id": run},
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            assert change["status"] == "pending_review"
+            files = (
+                await conn.execute(
+                    text(
+                        "SELECT artifact_kind,object_key FROM artifacts WHERE revision_id=:id"
+                    ),
+                    {"id": change["candidate_revision_id"]},
+                )
+            ).all()
+            assert [
+                f.artifact_kind for f in files if f.artifact_kind in ("dxf", "svg")
+            ] == [format_name]
+            return change, next(
+                row.object_key for row in files if row.artifact_kind == format_name
+            )
+
+    async with build_agent_v2_workflow_worker(
+        await get_temporal_client(),
+        backend=get_execution_backend(),
+        durable_planner=DurableAgentPlanner(planner=planner),
+        durable_modeling=DrawingSource(),
+    ):
+        change, original_file = await start(0, modeling_backend="auto")
+        reviewer = dict(
+            tenant_id=owner.tenant_id, reviewer_principal_id=owner.principal_id
+        )
+        await request_change_set_modification(
+            **reviewer, change_set_id=change["id"], review_note=objectives[1]
+        )
+        candidate_id = change["candidate_revision_id"]
+        inventory = await load_revision_source_inventory(
+            owner, project_id=project, revision_id=candidate_id
+        )
+        edit = resolve_browser_submission(
+            requested_operation="modify",
+            rule="explicit_ui_intent",
+            panel_id="drawing",
+            base_revision_id=base.revision_id,
+            inventory=inventory,
+            browser_code=None,
+            source_candidate_revision_id=candidate_id,
+        )
+        updated, output = await start(
+            1,
+            modeling_backend=edit.modeling_backend,
+            operation_context=edit.operation_context,
+            existing_code=edit.existing_code,
+        )
+        from app.services.change_sets import ValidationRequired
+
+        gates = updated["validation_summary"]["gates"]
+        assert any(g["gate"] == "geometry" and g["outcome"] == "passed" for g in gates)
+        if any(g["mode"] == "advisory" and g["outcome"] != "passed" for g in gates):
+            await request_change_set_modification(
+                **reviewer, change_set_id=updated["id"], review_note="请核对风险", note_only=True
+            )
+            with pytest.raises(ValidationRequired, match="风险审查意见"):
+                await accept_change_set(**reviewer, change_set_id=updated["id"])
+        await accept_change_set(
+            **reviewer, change_set_id=updated["id"], review_note="已复核轮廓几何，确认建议检查仍有未判定项"
+        )
+        await commit_change_set(**reviewer, change_set_id=updated["id"])
+    snapshot = await get_model_snapshot(
+        str(updated["candidate_revision_id"]), context=owner
+    )
+    assert snapshot and snapshot["files"]
+    assert await get_object(output) != await get_object(original_file)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+@pytest.mark.usefixtures("pre_design_state_history")
+async def test_legacy_component_evidence_requires_fresh_measurement(monkeypatch):
+    """A terminal validation step and pre-upgrade evidence survive a worker restart."""
+    from copy import deepcopy
+    from app.workflows.handlers import geometry_validation as handler
+
+    validate = handler.agent_validate_geometry
+    record = handler._record_agent_validation_outcome
+    stored = []
+    resumed = []
+
+    async def record_first_as_legacy(payload, **kwargs):
+        # Persist the first real measurement in the legacy wire shape. Keep
+        # its terminal step, evidence hash and database constraints intact.
+        if not stored:
+            old = deepcopy(kwargs["evidence"])
+            old.pop("request_sha256")
+            for reading in old["acceptance"]["evidence"]:
+                reading["details"].pop("component_selection", None)
+            kwargs["evidence"] = old
+        recorded = await record(payload, **kwargs)
+        stored.append(str(recorded.evidence_id))
+        return recorded
+
+    async def redeliver(payload, **kwargs):
+        await validate(payload, **kwargs)
+        fresh = await validate(payload, **kwargs)
+        replay = await validate(payload, **kwargs)
+        resumed.extend([fresh, replay])
+        return fresh
+
+    monkeypatch.setattr(handler, "_record_agent_validation_outcome", record_first_as_legacy)
+    monkeypatch.setattr(handler, "agent_validate_geometry", redeliver)
+    await _component_source_candidate_contract(COMPONENT_OBJECTIVE, 4, 4, 4.5, 3.4, True)
+    fresh, replay = resumed
+    assert len(stored) == 2 and stored[0] != stored[1]
+    assert not fresh["replayed"] and replay["replayed"]
+    assert fresh["evidence_id"] == replay["evidence_id"] == stored[1]
+    assert any(r["details"].get("component_selection") for r in fresh["report"]["acceptance"]["evidence"])

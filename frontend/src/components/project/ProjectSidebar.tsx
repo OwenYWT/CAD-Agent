@@ -36,6 +36,8 @@ export default function ProjectSidebar({ collapsed, mobileOpen, onCollapse, onMo
 
   const [hasMore, setHasMore] = useState(false);
   const inflight = useRef<AbortController | null>(null);
+  const restoring = useRef<AbortController | null>(null);
+  useEffect(() => () => restoring.current?.abort(), [user?.id]);
   const cancelLoad = useCallback(() => inflight.current?.abort(), []);
   const load = useCallback((before?: HistoryProject) => {
     cancelLoad();
@@ -70,9 +72,28 @@ export default function ProjectSidebar({ collapsed, mobileOpen, onCollapse, onMo
 
   const restore = (id: string) => guardDraft(() => { void restoreSelectedProject(id); });
   const restoreSelectedProject = async (id: string) => {
+    restoring.current?.abort();
+    const controller = new AbortController();
+    restoring.current = controller;
+    const {ownerId, sessionId, activePanelId, panels} = useSessionStore.getState();
+    const baseline = panels.find(panel => panel.id === activePanelId)?.baselineVersion;
+    // Observe every transition, including switching away and back before
+    // the history response arrives. A new submission also advances baselineVersion.
+    const unsubscribe = useSessionStore.subscribe(state => {
+      if (state.ownerId !== ownerId || state.sessionId !== sessionId || state.activePanelId !== activePanelId ||
+          state.panels.find(panel => panel.id === activePanelId)?.baselineVersion !== baseline) {
+        controller.abort();
+        if (restoring.current === controller) setStatus("idle");
+      }
+    });
+    controller.signal.addEventListener("abort", unsubscribe, {once: true});
+    const isCurrent = () => !controller.signal.aborted && restoring.current === controller;
     setStatus("loading");
     try {
-      const project = await restoreHistoryProject(id);
+      const project = await restoreHistoryProject(id, controller.signal);
+      if (!isCurrent()) return;
+      if (project.sessionId !== id) throw new Error("项目身份不匹配");
+      unsubscribe();
       loadSession(project.sessionId, project.panels);
       project.panels.forEach((panel) => {
         if (panel.taskSnapshot) applyDurableSnapshot(panel.taskSnapshot, panel.id);
@@ -81,8 +102,12 @@ export default function ProjectSidebar({ collapsed, mobileOpen, onCollapse, onMo
       onMobileClose();
       setStatus("idle");
     } catch (reason) {
+      if (!isCurrent()) return;
       setError(reason instanceof Error ? reason.message : "项目恢复失败");
       setStatus("error");
+    } finally {
+      unsubscribe();
+      if (restoring.current === controller) restoring.current = null;
     }
   };
 

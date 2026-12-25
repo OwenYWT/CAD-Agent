@@ -12,6 +12,65 @@ import FreeCAD as App
 import Part
 
 from freecad_engineering import EngineeringError, _number
+from freecad_state_projector import precise_bounds
+
+
+def _point_distance(p, segment):
+    a, direction, squared = segment
+    t = min(1., max(0., (p-a).dot(direction)/squared))
+    return (p - (a + direction*t)).Length
+
+
+def _clearance_bound(wire, segments, radius, allowance, tolerance, stock_margin):
+    """Certify coverage by the actual closed, rounded cutting path.
+
+    Distance to one segment is convex on a line. Both ends therefore bound
+    the entire chord, including spans between NC vertices. A curve of length
+    L between those ends lies in their prolate spheroid with major axis L.
+    Its minor radius bounds deviation from the chord. Subdivide until a
+    single cutter segment covers that whole enclosure, or fail closed.
+    """
+    limit = radius + allowance + tolerance
+    stock = radius + stock_margin
+    path = [(a, b-a, (b-a).dot(b-a)) for a,b in segments]
+    if not path:
+        raise EngineeringError("cam_path_budget", "离散刀路为空")
+    pending = [(edge, edge.FirstParameter, edge.LastParameter) for edge in wire.Edges]
+    upper = 0.
+    count = 0
+    while pending:
+        edge, start, end = pending.pop()
+        count += 1
+        if count > 2 * MAX_CONTOUR_POINTS:
+            raise EngineeringError("cam_path_budget", "无法在轨迹验证预算内证明完整轮廓的加工留量")
+        a, b = edge.valueAt(start), edge.valueAt(end)
+        chord = (b-a).Length
+        if isinstance(edge.Curve, Part.Line):
+            deviation = 0.
+        else:
+            length = edge.Curve.length(start, end)
+            deviation = math.sqrt(max(0., (length-chord)*(length+chord))) / 2
+        best = math.inf
+        nearest = math.inf
+        for segment in path:
+            left = _point_distance(a, segment)
+            nearest = min(nearest, left)
+            if left < best:
+                best = min(best, max(left, _point_distance(b, segment)))
+        reach = best + deviation
+        if reach <= limit and reach < stock:
+            upper = max(upper, reach - radius)
+            continue
+        if nearest > limit or nearest >= stock:
+            raise EngineeringError("cam_incomplete_contour", "刀具扫掠未覆盖整个外轮廓，存在超出允许留量的未加工区域")
+        middle = (start + end) / 2
+        if middle <= start or middle >= end:
+            raise EngineeringError("cam_incomplete_contour", "无法证明整个外轮廓均满足加工留量")
+        pending.extend(((edge, start, middle), (edge, middle, end)))
+    return upper
+
+
+MAX_CONTOUR_POINTS = 5000
 
 
 def contour_milling(shape, params, directory):
@@ -34,7 +93,7 @@ def contour_milling(shape, params, directory):
     origin=[_number(v,'work origin',minimum=-1e6,maximum=1e6) for v in origin]
     if params.get('postprocessor')!='grbl_1_1':
         raise EngineeringError('cam_postprocessor_unsupported','当前只支持 GRBL 1.1 的毫米、绝对坐标直线插补程序')
-    bb=shape.BoundBox;height=bb.ZLength
+    bb=precise_bounds(shape);height=bb.ZLength
     if height<=1e-6 or height>cutting_length:
         raise EngineeringError('cam_tool_reach','刀具有效刃长必须覆盖所选实体的全高')
     top_faces=[f for f in shape.Faces if isinstance(f.Surface,Part.Plane)
@@ -46,13 +105,16 @@ def contour_milling(shape, params, directory):
     if difference>max(1e-7,shape.Volume*1e-7):
         raise EngineeringError('cam_profile_unsupported','模型不是沿 Z 方向的等截面实体；不能用此路径代替三维曲面加工')
     radius=diameter/2;outline=Part.Face(face.OuterWire)
-    # Extra tolerance prevents inward chord sag and six-decimal G-code rounding
-    # from cutting into the requested finished silhouette.
-    offset=face.OuterWire.makeOffset2D(radius+allowance+2*tolerance,join=0,fill=False)
+    # Plan in the middle of the requested radial band. Reserve half that
+    # distance for chord sag and the remainder for NC coordinate rounding.
+    target = allowance + tolerance/2
+    if target >= stock_margin:
+        raise EngineeringError('cam_no_stock_removal', '轮廓偏置已用尽毛坯余量，请复核毛坯、留量和弦差')
+    offset=face.OuterWire.makeOffset2D(radius+target,join=0,fill=False)
     if offset.ShapeType!='Wire' or not offset.isClosed() or not offset.isValid():
         raise EngineeringError('cam_offset_invalid','刀具偏置产生多个或无效轮廓，请调整刀径或使用其他加工策略')
-    points=offset.discretize(Deflection=tolerance/2)
-    if not 4<=len(points)<=5000 or (points[0]-points[-1]).Length>1e-6:
+    points=offset.discretize(Deflection=tolerance/4)
+    if not 4<=len(points)<=MAX_CONTOUR_POINTS or (points[0]-points[-1]).Length>1e-6:
         raise EngineeringError('cam_path_budget','轮廓无法闭合或离散点超过预算')
     points=points[:-1]
     # Start at the globally rightmost cutter position. This makes the lead-in
@@ -61,16 +123,27 @@ def contour_milling(shape, params, directory):
     points=points[start:]+points[:start];points.append(points[0])
     lead=App.Vector(bb.XMax+stock_margin+radius+safe_height,points[0].y,bb.ZMax)
     path_xy=[lead,*points,lead]
+    stock = Part.makePlane(bb.XLength + 2*stock_margin, bb.YLength + 2*stock_margin,
+                           App.Vector(bb.XMin-stock_margin, bb.YMin-stock_margin, bb.ZMax))
+    min_stock_clearance = float('inf')
     min_clearance=float('inf')
-    for a,b in zip(path_xy,path_xy[1:]):
+    cutting_segments = []
+    for index,(a,b) in enumerate(zip(path_xy,path_xy[1:])):
         # Verify the rounded coordinates actually emitted in the NC file.
         a=App.Vector(round(a.x-origin[0],6)+origin[0],round(a.y-origin[1],6)+origin[1],bb.ZMax)
         b=App.Vector(round(b.x-origin[0],6)+origin[0],round(b.y-origin[1],6)+origin[1],bb.ZMax)
         if (a-b).Length<=1e-9:continue
-        distance=Part.makeLine(a,b).distToShape(outline)[0]
+        if 0 < index < len(path_xy)-2:
+            cutting_segments.append((a,b))
+        segment = Part.makeLine(a,b)
+        distance = segment.distToShape(outline)[0]
+        min_stock_clearance = min(min_stock_clearance, segment.distToShape(stock)[0]-radius)
         min_clearance=min(min_clearance,distance-radius)
-        if distance+1e-6<radius+allowance:
+        if distance<radius+allowance:
             raise EngineeringError('cam_target_gouge','实际输出的刀具轨迹侵入原生目标轮廓，拒绝发布程序')
+    if min_stock_clearance >= -1e-6:
+        raise EngineeringError('cam_no_stock_removal', '输出刀路没有可验证的毛坯切入量，请复核毛坯、留量和弦差')
+    clearance_bound = _clearance_bound(face.OuterWire, cutting_segments, radius, allowance, tolerance, stock_margin)
     passes=math.ceil(height/stepdown)
     if passes>256 or passes*(len(path_xy)+4)>200000:
         raise EngineeringError('cam_path_budget','轴向层数或路径段数超过预算')
@@ -119,6 +192,8 @@ def contour_milling(shape, params, directory):
         'chord_tolerance_mm':tolerance,'stock_margin_mm':stock_margin,
         'declared_stock_bounds_mm':[bb.XMin-stock_margin,bb.YMin-stock_margin,bb.ZMin,bb.XMax+stock_margin,bb.YMax+stock_margin,bb.ZMax],
         'passes':passes,'depths_mm':[v-origin[2] for v in depths],'segments':len(trajectory)-1,
+        'minimum_stock_clearance_mm':min_stock_clearance,
+        'maximum_target_clearance_bound_mm':clearance_bound,
         'minimum_target_clearance_mm':min_clearance,'feed_path_length_mm':distance_by_motion['feed'],
         'rapid_path_length_mm':distance_by_motion['rapid'],'feed_time_seconds':feed_seconds,
         'internal_loops_not_machined':len(face.Wires)-1,'verified_target_prism_volume_difference_mm3':difference,

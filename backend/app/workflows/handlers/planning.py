@@ -130,16 +130,28 @@ async def _save_review_draft(request, draft):
 
 async def _read_review_draft(request):
     async with tenant_transaction(request.tenant_id, request.principal_id) as conn:
-        event = await conn.scalar(text("""
-            SELECT e.payload FROM task_events e JOIN workflow_runs w ON w.id=e.workflow_run_id
+        source = (await conn.execute(text("""
+            SELECT e.payload, w.id, w.request_payload->>'expected_state_version' AS generation
+            FROM task_events e JOIN workflow_runs w ON w.id=e.workflow_run_id
             WHERE e.id=:event AND e.event_type='agent.requirements.draft'
               AND w.status IN ('failed','timed_out','cancelled')
               AND w.tenant_id=:tenant AND w.requested_by_principal_id=:principal
               AND w.project_id=:project AND w.request_payload->>'branch_id'=:branch
               AND w.request_payload->>'expected_base_revision_id'=:base
-        """), dict(event=request.review_draft_event_id, tenant=request.tenant_id,
+              AND (w.request_payload #>> '{operation_context,source_candidate_revision_id}')
+                  IS NOT DISTINCT FROM CAST(:candidate AS text)
+        """), dict(event=request.review_draft_event_id,
+                    candidate=(str(request.operation_context.source_candidate_revision_id)
+                               if request.operation_context and request.operation_context.source_candidate_revision_id else None), tenant=request.tenant_id,
                     principal=request.principal_id, project=request.project_id,
-                    branch=str(request.branch_id), base=str(request.expected_base_revision_id)))
+                    branch=str(request.branch_id), base=str(request.expected_base_revision_id)))).mappings().one_or_none()
+        event = source["payload"] if source else None
+        if source and request.expected_state_version is not None:
+            version = source["generation"]
+            if version is None:
+                version = await frozen_operation_version(conn, source["id"])
+            if version is None or int(version) != request.expected_state_version:
+                raise ValueError("Planning draft does not match the authorized document generation")
     if not event or 'draft' not in event or event.get('digest') != canonical_sha256(event['draft']):
         raise ValueError('Planning draft is unavailable or differs from the saved version')
     return event['draft']
@@ -236,11 +248,17 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
                 # plan_requirements serializes this document with the other
                 # inputs. Passing JSON text would escape it a second time.
                 model_context = bounded_agent_context(base_state) if base_state is not None else request.existing_code
+            async def notify_replan():
+                async with tenant_transaction(tenant_id, principal_id) as connection:
+                    await append_workflow_event(connection, tenant_id=tenant_id, workflow_id=workflow_id,
+                        event_type='agent.requirements.replanning',
+                        payload={'message': '标注或工程上下文已更新，已放弃未审批草稿，按最新资料重新规划。'})
+
             draft = await _read_review_draft(request) if request.review_draft_event_id else None
             requirements, formats = await plan_requirements(
                 durable_planner.planner, request, clarifications, previous=previous, base_state=base_state,
                 document=model_context, references=references, prior_edits=edits, base_formats=base_formats,
-                collaborative=collaborative, resume=draft,
+                collaborative=collaborative, resume=draft, on_replan=notify_replan,
                 save_draft=lambda data: _save_review_draft(request, data))
             if isinstance(requirements, (CADPlan, ModificationPlan)) and requirements.manufacturing_profile:
                 profile = requirements.manufacturing_profile.model_dump(mode='json')
@@ -361,7 +379,7 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
                 comparison_policy_id=acceptance.comparison_policy_id)
         if formats != request.output_formats:
             result['confirmed_output_formats'] = list(formats)
-        if sources and isinstance(requirements, CADPlan) and requirements.part_type == 'profile_2d':
+        if not state and sources and isinstance(requirements, CADPlan) and requirements.part_type == 'profile_2d':
             checks = drawing_checks('\n'.join(source['text'] for source in sources))
             if checks and not any(re.fullmatch(r'(?:front|site|floor_\d+)_x', k) for k in requirements.dimensions):
                 result['drawing_checks'] = checks

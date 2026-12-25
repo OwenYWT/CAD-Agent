@@ -1,17 +1,25 @@
 import { useEffect, useState } from "react";
-import type { GenerationResult } from "../types";
+import type { DurableTaskSnapshot, GenerationResult } from "../types";
 import type { CloudDocument, DocumentRevisionView, DocumentViewMode } from "../types/document";
 import { getDocumentRevisionView } from "../services/clients/documents";
 import { projectViewedDocument, viewIdentity } from "../adapters/documentView";
 import { guardDraft } from "../stores/draftGuard";
 
-export function useDocumentView(head: CloudDocument | null, connected: boolean, latest: GenerationResult | null, reviewStatus?: string | null, scope = "") {
+export function useDocumentView(head: CloudDocument | null, connected: boolean, latest: GenerationResult | null, reviewStatus?: string | null, scope = "",
+  task?: {taskId?: string | null; changeSetId?: string | null; status?: string | null; candidateRevisionId?: string | null; snapshot?: DurableTaskSnapshot | null}) {
   const [attempt,refresh] = useState(0);
   const [choice, setChoice] = useState<{ scope:string; documentId: string; mode: DocumentViewMode; revisionId: string; changeSetId?: string | null } | null>(null);
   const [loaded, setLoaded] = useState<{ key: string; evidence?: DocumentRevisionView; error?: string } | null>(null);
   const rejected = ["rejected", "changes_requested", "rolled_back"].includes(reviewStatus || "");
   const chosen = choice && choice.scope === scope && choice.documentId === head?.document_id && !(rejected && choice.mode === "candidate" && choice.revisionId === latest?.revision_id) ? choice : null;
-  const firstCandidate = !rejected && !head?.fcstd && !head?.mesh && latest?.success && latest.change_set_id && latest.revision_id && latest.branch_id === head?.document_id
+  const candidate = task?.snapshot?.change_set;
+  // The commit receipt and the new document head arrive independently.
+  // Keep the same revision read-only until the head actually advances.
+  const firstCandidate = ["pending_review", "accepted", "committed"].includes(reviewStatus || "") &&
+    task?.status === "succeeded" && head && (candidate?.base_revision_id ?? latest?.expected_base_revision_id) === head.head_revision_id &&
+    (candidate?.base_state_version == null || candidate.base_state_version === head.state_version) &&
+    task.taskId && latest?.workflow_run_id === task.taskId && latest.change_set_id === task.changeSetId &&
+    latest.revision_id === task.candidateRevisionId && !head?.fcstd && !head?.mesh && latest?.success && latest.change_set_id && latest.revision_id && latest.branch_id === head?.document_id
     ? { mode: "candidate" as const, revisionId: latest.revision_id, changeSetId: latest.change_set_id } : undefined;
   const requestedIdentity = head ? viewIdentity(head, chosen || firstCandidate) : null;
   const documentId = requestedIdentity?.documentId, revisionId = requestedIdentity?.viewedRevisionId;

@@ -1,7 +1,7 @@
 """Immutable design inputs and decisions. No natural language parsing here."""
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 Text = Annotated[str, Field(min_length=1, pattern=r'\S')]
 Key = Annotated[str, Field(pattern=r'^[a-z0-9][a-z0-9_-]{0,95}$')]
@@ -79,6 +79,9 @@ def validate_coverage(active, obligations, coverage):
             raise ValueError('Numeric dimensions need measurements or an explicit verification limit')
 
 
+DrawingPurpose = Literal['linework', 'cut_profile']
+
+
 class DesignState(Record):
     schema_version: Literal['design-state.v1'] = 'design-state.v1'
     base_revision_id: str
@@ -92,9 +95,21 @@ class DesignState(Record):
     obligations: dict[Key, EvidenceTarget]
     drawing_dimensions: dict[str, float] = Field(default_factory=dict)
     drawing_checks: tuple[str, ...] = ()
+    drawing_purpose: DrawingPurpose | None = None
+
+    @model_serializer(mode="wrap")
+    def preserve_prior_state(self, handler):
+        state = handler(self)
+        if self.drawing_purpose is None:
+            state.pop("drawing_purpose", None)
+        return state
 
     @model_validator(mode='after')
     def validate_references(self):
+        if self.drawing_purpose is not None and (
+                (self.drawing_purpose == "cut_profile") != ("cut_profile" in self.drawing_checks)
+                or not set(self.output_formats) <= {"dxf", "svg"}):
+            raise ValueError("Inconsistent drawing purpose and frozen checks")
         sources = {s.id: s.text for s in self.inputs}
         ids = {item.id for item in self.active}
         if len(sources) != len(self.inputs) or len(ids) != len(self.active):

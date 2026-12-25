@@ -188,6 +188,8 @@ async def agent_execute_model(payload: dict[str, Any], *, backend: ExecutionBack
             )
         )
         staged_outputs = []
+        verification_outputs = []
+        state = plan.design_brief.design_state
         for output_name, path in outcome.files.items():
             declared = next(
                 item
@@ -214,7 +216,8 @@ async def agent_execute_model(payload: dict[str, Any], *, backend: ExecutionBack
                     type="agent_staging_integrity_failed",
                     non_retryable=True,
                 )
-            staged_outputs.append(
+            internal = output_name == 'dxf' and state and 'dxf' not in state.output_formats
+            (verification_outputs if internal else staged_outputs).append(
                 {
                     "format": output_name,
                     "filename": Path(declared.name).name,
@@ -242,6 +245,7 @@ async def agent_execute_model(payload: dict[str, Any], *, backend: ExecutionBack
             "run_step_key": run_step_key,
             "modeling_backend": "cadquery",
             "outputs": staged_outputs,
+            **({"verification_outputs": verification_outputs} if verification_outputs else {}),
             "runtime_provenance": (
                 outcome.result.provenance.model_dump(mode="json")
                 if outcome.result.provenance

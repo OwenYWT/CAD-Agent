@@ -546,7 +546,7 @@ export interface DurableTaskSnapshot {
     [key: string]: unknown;
   };
   last_event_sequence: number;
-  steps?: { id:string; step_key:string; kind:string; status:string; attempt_count:number;
+  steps?: { id:string; step_key:string; plan_step_key?:string | null; kind:string; status:string; attempt_count:number;
     error_code?:string | null; error_message?:string | null;
     attempts?:{id:string;attempt_number:number;status:string;error_message?:string | null}[] }[];
   error_code?: string | null;
@@ -559,6 +559,7 @@ export interface DurableTaskSnapshot {
     id: string;
     status: string;
     base_revision_id: string;
+    base_state_version?: number | null;
     candidate_revision_id: string;
     head_revision_id?: string | null;
     objective: string;

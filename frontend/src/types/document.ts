@@ -42,6 +42,7 @@ export interface CloudDocument {
   work_order?: import('./requirements').WorkOrderSpec | null;
   import_source?: {filename:string; format:'fcstd'|'step'; sha256:string; source_length_unit?:string; model_length_unit?:string} | null;
   can_commit?: boolean;
+  editable_subelements?: ("edge"|"face")[];
   can_review?: boolean; can_export?: boolean; can_rollback?: boolean;
   view_mode?: DocumentViewMode;
   hierarchy_status?: "measured" | "unavailable";

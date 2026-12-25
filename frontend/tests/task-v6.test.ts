@@ -215,3 +215,19 @@ test('a retained result from an older workflow cannot block the next edit after 
   assert.equal(durableResultNeedsCommit(result,'b','committed','previous'),false);
   assert.equal(durableResultNeedsCommit(result,'a',null),true);
 });
+
+test('a tool run belongs to its persisted plan even after replay and retry', () => {
+  const recorded = {...snapshot('succeeded'), steps:[
+    {id:'tool',step_key:'tool-0-model-main',plan_step_key:'model-main',status:'succeeded',kind:'agent_freecad_operations',attempt_count:2}],
+    agent:{plan:{steps:[{step_key:'model-main',description:'中心 Ø6 通孔'}]}}} as DurableTaskSnapshot;
+  const {records} = taskProgress({snapshot:recorded} as never,null,[]);
+  assert.equal(records.length,1);
+  assert.equal(records[0].step?.id,'tool');
+  assert.equal(records[0].plan?.description,'中心 Ø6 通孔');
+});
+
+test('empty restored project has a usable active panel', () => {
+  store.loadSession('empty', []);
+  const state = useSessionStore.getState();
+  assert.equal(state.activePanelId,state.panels[0].id);
+});

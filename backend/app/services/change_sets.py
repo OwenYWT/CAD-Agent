@@ -10,12 +10,14 @@ from uuid import UUID
 from sqlalchemy import text
 
 from app.db import tenant_transaction
-from app.domain.projects import Permission, role_allows
+from app.domain.projects import Permission
+from app.repositories.projects import principal_has_permission
 from app.domain.runs import WorkflowStatus
 from app.repositories.audit import append_audit_record
 from app.repositories.revisions import compare_and_swap_branch_head, lock_candidate_generations
 from app.repositories.runs import append_workflow_event
 from app.services.run_state import transition_workflow
+from app.services.operation_resolution import candidate_source
 from app.validation.gate_policy import gate_blocks
 from app.object_store import sha256_object
 
@@ -142,22 +144,10 @@ async def _require_permission(
     from app.services.cloud_documents import _active_workspace_member
     if not await _active_workspace_member(connection, row["tenant_id"], principal_id):
         raise PermissionError("工作区授权已失效")
-    role = await connection.scalar(
-        text(
-            """
-            SELECT role FROM project_memberships
-            WHERE tenant_id=:tenant_id
-              AND project_id=:project_id
-              AND principal_id=:principal_id
-            """
-        ),
-        {
-            "tenant_id": row["tenant_id"],
-            "project_id": row["project_id"],
-            "principal_id": principal_id,
-        },
-    )
-    if not role or not role_allows(role, permission):
+    if not await principal_has_permission(
+        connection, tenant_id=row["tenant_id"], project_id=row["project_id"],
+        principal_id=principal_id, permission=permission,
+    ):
         raise PermissionError(
             f"principal lacks {permission.value} permission for this project"
         )
@@ -181,7 +171,8 @@ async def _require_evidence(connection, row, *, review_note: str | None = None) 
         raise ValidationRequired(
             "successful zero-issue validation evidence is required"
         )
-    if advisory and not (review_note or row.get("review_note") or "").strip():
+    # A saved suggestion on a pending candidate is not a risk acknowledgement.
+    if advisory and not (review_note or "").strip():
         raise ValidationRequired("仍有建议检查风险或未能判定项，请填写风险审查意见后再接受。")
     evidence = (
         await connection.execute(
@@ -429,7 +420,7 @@ async def commit_change_set(
                 f"change set in {row['status']} cannot be committed"
             )
         _require_current_base(row)
-        await _require_evidence(connection, row)
+        await _require_evidence(connection, row, review_note=row["review_note"])
         advanced = await compare_and_swap_branch_head(
             connection,
             tenant_id=row["tenant_id"],
@@ -493,6 +484,8 @@ async def commit_change_set(
 
 async def request_change_set_modification(
     *,
+    note_only: bool = False,
+    require_continuation: bool = True,
     tenant_id: UUID,
     reviewer_principal_id: UUID,
     change_set_id: UUID,
@@ -501,12 +494,13 @@ async def request_change_set_modification(
 ) -> ChangeSetOperationResult:
     if not review_note.strip():
         raise ValueError("review_note is required")
-    return await _terminal_review_action(
+    return await _record_review_action(
         tenant_id=tenant_id,
         reviewer_principal_id=reviewer_principal_id,
         change_set_id=change_set_id,
-        target_status="changes_requested",
-        action="change_set.changes_requested",
+        require_continuation=require_continuation and not note_only,
+        target_status="pending_review" if note_only else "changes_requested",
+        action="change_set.note_saved" if note_only else "change_set.changes_requested",
         review_note=review_note,
         now=now,
     )
@@ -522,7 +516,7 @@ async def reject_change_set(
 ) -> ChangeSetOperationResult:
     if not review_note.strip():
         raise ValueError("review_note is required")
-    return await _terminal_review_action(
+    return await _record_review_action(
         tenant_id=tenant_id,
         reviewer_principal_id=reviewer_principal_id,
         change_set_id=change_set_id,
@@ -533,12 +527,13 @@ async def reject_change_set(
     )
 
 
-async def _terminal_review_action(
+async def _record_review_action(
     *,
     tenant_id: UUID,
     reviewer_principal_id: UUID,
     change_set_id: UUID,
     target_status: str,
+    require_continuation: bool = False,
     action: str,
     review_note: str,
     now: datetime | None,
@@ -554,7 +549,17 @@ async def _terminal_review_action(
             reviewer_principal_id,
             Permission.REVIEW_CHANGE,
         )
-        if row["status"] == target_status:
+        if target_status == "changes_requested" and (
+            row["status"] == "pending_review" or (require_continuation and row["status"] == target_status)
+        ):
+            _require_current_base(row)
+            if require_continuation:
+                await _require_permission(connection, row, reviewer_principal_id, Permission.MODIFY_DESIGN)
+                await candidate_source(connection, tenant_id=tenant_id, project_id=row["project_id"],
+                                       revision_id=row["candidate_revision_id"])
+        if row["status"] == target_status and (
+            target_status == "rejected" or row["review_note"] == review_note
+        ):
             return ChangeSetOperationResult(
                 change_set_id=change_set_id,
                 status=target_status,
@@ -568,6 +573,9 @@ async def _terminal_review_action(
         await connection.execute(
             text(
                 """
+                UPDATE change_sets SET review_note=:review_note, updated_at=:now
+                WHERE id=:change_set_id
+                """ if target_status == "pending_review" else """
                 UPDATE change_sets
                 SET status=:status, reviewed_by_principal_id=:reviewer,
                     review_note=:review_note, reviewed_at=:now, updated_at=:now

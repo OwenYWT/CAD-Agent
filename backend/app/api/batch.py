@@ -9,6 +9,7 @@ from pydantic import BaseModel, field_validator
 from app.api.error_messages import submission_conflict, submission_conflict_response
 from app.domain.revisions import StaleBaseRevision
 from app.services.run_state import IdempotencyConflict
+from app.services.cloud_documents import DocumentConflict
 from app.api.auth import get_durable_principal, verify_api_key, rate_limiter
 from app.domain.identity import PrincipalContext
 from app.services.event_relay import workflow_project_id
@@ -124,7 +125,7 @@ async def batch_generate(
     # Convert exceptions to failed responses
     final_results = []
     for i, r in enumerate(results):
-        if isinstance(r, (StaleBaseRevision, IdempotencyConflict)):
+        if isinstance(r, (StaleBaseRevision, IdempotencyConflict, DocumentConflict)):
             final_results.append(submission_conflict(r, f"{request_id}-{i}"))
         elif isinstance(r, Exception):
             final_results.append(GenerateResponse(
@@ -175,7 +176,7 @@ async def generate_async(
             operation_context=resolution.operation_context,
             **({"requirement_basis": req.requirement_basis} if req.requirement_basis is not None else {}),
         )
-    except (StaleBaseRevision, IdempotencyConflict) as exc:
+    except (StaleBaseRevision, IdempotencyConflict, DocumentConflict) as exc:
         return submission_conflict_response(exc)
     return AsyncTaskStatus(
         task_id=str(submission.workflow_run_id),

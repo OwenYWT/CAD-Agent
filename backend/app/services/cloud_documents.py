@@ -302,7 +302,8 @@ async def document_snapshot(context: PrincipalContext, document_id: UUID) -> dic
     return {"document_id": str(document_id), "project_id": str(doc["project_id"]), "active_branch_id": str(document_id),
             "head_revision_id": str(doc["head_revision_id"]), "state_version": doc["state_version"],
             "event_sequence": doc["event_sequence"], "can_edit": can_edit, "can_share": can_share,
-            "can_commit":can_commit, **capabilities, **projection}
+            "can_commit":can_commit, "editable_subelements": ["edge"] if can_edit else [],
+            **capabilities, **projection}
 
 
 async def revision_design_context(conn, tenant_id: UUID, project_id: UUID, revision_id: UUID) -> dict:

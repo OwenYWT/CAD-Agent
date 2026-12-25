@@ -41,7 +41,7 @@ async def engine(migrate):
     await close_database();settings.database_url=before
 
 
-async def prepare(*,rollback=False):
+async def prepare(*,rollback=False, scene=False):
     owner=user_principal(f"dispatch-{uuid4()}"); project=uuid4(); queue=f"dispatch-{uuid4()}"
     primary=McadExecutionRequest(step_key="model",kind="mcad_model",operation="execute",
         source_code="import cadquery as cq\nresult = cq.Workplane('XY').box(20, 10, 4)\n",
@@ -54,7 +54,7 @@ async def prepare(*,rollback=False):
             created_by_principal_id=owner.principal_id,branch_name="main",initial_manifest={})
     async with tenant_transaction(owner.tenant_id,owner.principal_id) as conn:
         created=await create_workflow(conn,tenant_id=owner.tenant_id,project_id=project,
-            requested_by_principal_id=owner.principal_id,kind="mcad.execute",idempotency_key=str(uuid4()),
+            requested_by_principal_id=owner.principal_id,kind="mcad.scene" if scene else "mcad.execute",idempotency_key=str(uuid4()),
             request_payload={"branch_id":str(branch.branch_id),"expected_base_revision_id":str(branch.revision_id),
                 "objective":"actual box", "primary":primary.model_dump(mode="json")})
         request=McadWorkflowRequest(workflow_run_id=created.workflow_id,tenant_id=owner.tenant_id,
@@ -62,8 +62,8 @@ async def prepare(*,rollback=False):
             expected_base_revision_id=branch.revision_id,document_queue=True,primary=primary,
             objective="actual box",require_confirmation=False,commit_after_confirmation=False)
         row=await persist_dispatch(conn,tenant_id=owner.tenant_id,principal_id=owner.principal_id,
-            workflow_id=created.workflow_id,workflow_type="McadDurableWorkflow",
-            temporal_id=temporal_workflow_id(created.workflow_id),task_queue=queue,payload=request.temporal_payload())
+            workflow_id=created.workflow_id,workflow_type="McadCheckWorkflow" if scene else "McadDurableWorkflow",
+            temporal_id=(f"mcad-check-workflow-{created.workflow_id}" if scene else temporal_workflow_id(created.workflow_id)),task_queue=queue,payload=request.temporal_payload())
         if rollback:
             await conn.rollback()
     return owner,row
@@ -144,3 +144,27 @@ async def test_committed_intent_starts_real_kernel_without_client_retry(monkeypa
         assert response.success and response.task_status=='succeeded'
     finally:
         reset_temporal_client()
+
+
+async def test_failed_cancel_delivery_survives_client_loss_and_is_acknowledged(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from app.workflows import temporal
+    from app.services import workflow_dispatch
+    from app.services.run_state import transition_workflow
+    from app.domain.runs import WorkflowStatus
+    owner, row = await prepare(scene=True)
+    await workflow_dispatch.acknowledge_dispatch(row)
+    async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+        for before, after in [(WorkflowStatus.PENDING, WorkflowStatus.PLANNING),
+                              (WorkflowStatus.PLANNING, WorkflowStatus.WAITING_CONFIRMATION)]:
+            await transition_workflow(conn, row["workflow_id"], expected=before, target=after)
+    monkeypatch.setattr(temporal, "get_temporal_client", AsyncMock(side_effect=ConnectionError("offline")))
+    with pytest.raises(ConnectionError):
+        await temporal.cancel_mcad_workflow(tenant_id=owner.tenant_id, principal_id=owner.principal_id,
+                                            workflow_run_id=row["workflow_id"], reason="stop now")
+    client = Mock()
+    client.get_workflow_handle.return_value.signal = AsyncMock()
+    assert await workflow_dispatch.dispatch_once(client, task_queues=(row["task_queue"],))
+    client.get_workflow_handle.assert_called_once_with(row["temporal_id"])
+    client.get_workflow_handle.return_value.signal.assert_awaited_once_with("cancel_requested", "stop now")
+    assert not await workflow_dispatch.dispatch_once(client, task_queues=(row["task_queue"],))

@@ -89,7 +89,9 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
     return result === panel.result ? panel : { ...panel, result };
   }, [panel, snapshotEvidence]);
   const scope = [panel.id,task.taskId || task.status || "legacy"].join(":");
-  const documentView = useDocumentView(cloud.document, cloud.connected, hydratedPanel.result, panel.durable?.changeSetStatus,scope);
+  const documentView = useDocumentView(cloud.document, cloud.connected, hydratedPanel.result, task.changeStatus,scope,
+    {taskId:task.taskId, status:task.status, changeSetId:task.changeSetId,
+      snapshot:task.snapshot,candidateRevisionId:task.snapshot?.change_set?.candidate_revision_id});
   const viewedResult = panel.durable?.branchId ? documentView.result : hydratedPanel.result;
   const viewedPanel = useMemo(() => ({ ...hydratedPanel, result: viewedResult }), [hydratedPanel, viewedResult]);
   const activeAnalysis = viewedResult?.request_id
@@ -114,10 +116,11 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
   const viewedArtifacts = currentResultVisible ? panel.artifactUpdates : [];
   const viewedAgent = currentResultVisible ? panel.durable?.agent : null;
   const draftCount = useDraftGuardStore(state => Object.keys(state.drafts).length);
-  const [continuation, setContinuation] = useState<{ panelId: string; candidateRevisionId: string; baseRevisionId: string } | null>(null);
+  const [continuation, setContinuation] = useState<{ panelId: string; candidateRevisionId: string; baseRevisionId: string; baseStateVersion: number } | null>(null);
   const continuationSource = continuation?.panelId === panel.id ? continuation : null;
   const agentBlockedReason = retryPending ? "正在确认重试请求…"
-    : continuationSource && continuationSource.baseRevisionId !== cloud.document?.head_revision_id ? '候选的原始保存基线已变化，请取消续改并重新核对范围。'
+    : cloud.selectionStale && !continuationSource ? "选区已失效，请在当前版本重新选择目标或明确清除选区。"
+    : continuationSource && (continuationSource.baseRevisionId !== cloud.document?.head_revision_id || continuationSource.baseStateVersion !== cloud.document?.state_version) ? '候选的原始保存基线已变化，请取消续改并重新核对范围。'
     : task.phase === "candidate" && documentView.identity?.mode !== "history" ? task.waitingForSave ? "候选已接受，请继续保存同一版本。" : "在候选审阅中可以保存版本或提出修改。"
     : !viewIsCommitted ? "请先返回已提交版本，再请求 AI 继续修改。"
     : pendingRequest ? "正在确认原请求是否受理，请先查询原请求状态。"
@@ -129,10 +132,10 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
   const selectionKind = topology
     ? `${translate(topology.subelement_kind === "face" ? "面" : "圆边")} ${topology.schema_version === "topology-selector.v2" ? topology.reference_id.slice(0,10) : topology.axis + "/" + topology.extreme}`
     : translate(selectedFromViewport ? "整个部件（显示特征）" : selectedFeature?.type === "PartDesign::Hole" ? "孔特征" : "特征");
-  const selectionLabel = continuationSource ? `${translate('续改候选')} ${continuationSource.candidateRevisionId.slice(0,8)} · ${translate('原保存基线')} ${continuationSource.baseRevisionId.slice(0,8)}` : selectedFeature && cloud.selectionContext ? `${selectionKind}：${selectedFeature.label} · ${selectedFeature.type} · ${translate('修订')} ${cloud.selectionContext.revision_id.slice(0, 8)}` : undefined;
+  const selectionLabel = continuationSource ? `${translate('续改候选')} ${continuationSource.candidateRevisionId.slice(0,8)} · ${translate('原保存基线')} ${continuationSource.baseRevisionId.slice(0,8)}` : cloud.selectionStale ? "原选区已失效" : selectedFeature && cloud.selectionContext ? `${selectionKind}：${selectedFeature.label} · ${selectedFeature.type} · ${translate('修订')} ${cloud.selectionContext.revision_id.slice(0, 8)}` : undefined;
   const sendSelectedMessage = (text: string, basis?: RequirementBasis, upstreamId?: string) => {
     if (agentBlockedReason || retryInFlight.current.has(panel.id)) return false;
-    if (continuationSource && continuationSource.baseRevisionId !== cloud.document?.head_revision_id) return false;
+    if (continuationSource && (continuationSource.baseRevisionId !== cloud.document?.head_revision_id || continuationSource.baseStateVersion !== cloud.document?.state_version)) return false;
     const selected = continuationSource ? undefined : cloud.selectionContext;
     const scope = selected && upstreamId ? {...selected, upstream_parameter_id: upstreamId} : selected;
     const sent = sendMessage(text, "auto", null, scope, basis, continuationSource?.candidateRevisionId);
@@ -176,6 +179,8 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
   const cloudView = !!panel.durable?.branchId;
   const exportPermission = cloudView ? documentView.document?.can_export === true && cloud.connected : undefined;
   const canExport = (exportPermission ?? true) && model.exports.some(item=>item.status==="available");
+  const canControlTask = !!task.taskId && !retryPending && (!cloudView ||
+    (cloud.connected && cloud.document?.can_edit === true && cloud.document.document_id === panel.durable?.branchId));
   const canEdit = !retryPending && (!cloudView || (viewIsCommitted && cloud.connected && cloud.document?.can_edit === true));
   const hasProject = panel.messages.length > 0 || panel.result !== null || panel.isGenerating;
   const [view, setView] = useState<EngineeringDomain>("mechanical");
@@ -496,9 +501,9 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
     }
   };
   const retryTask = async (reply?:{question_id:string;answer:string}) => {
-    if (!task.taskId || !task.canRecover || task.recovery !== "retry" || !canEdit || retryConflict)
+    if (!task.taskId || !task.canRecover || task.recovery !== "retry" || !canControlTask || retryConflict)
       throw new Error("无法直接重试，请核对任务和文档权限。");
-    if (agentBlockedReason) throw new Error(agentBlockedReason);
+    if (pendingRequest || draftCount) throw new Error("请先核对未提交的操作或草稿。");
     const sourcePanel=panel.id;
     if (retryInFlight.current.has(sourcePanel)) throw new Error("正在提交重试请求");
     retryInFlight.current.add(sourcePanel);
@@ -693,7 +698,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
       <WorkspaceShell
         conversationOnly={conversationOnly}
         agent={<AgentPanel key={agentKey} links={links} onRetryView={documentView.retry} onReconnect={reconnect} cancelPending={cancelPending} streamNotice={streamNotice ||
-          (reviewIssue && task.changeSetId === reviewIssue && !task.closedChange ? "审阅状态未能同步，正在重新核对" : "")} onNewTask={createProject} mainThread={conversationOnly} onReviewDraft={canDraftReview ? note => openReview(task.changeSetId, note) : undefined} modelArtifact={conversationOnly && hasPreview ? <div ref={attachModel} className="ww-model-slot" /> : null} viewError={conversationOnly && !hasPreview ? documentView.error : undefined} connection={connectionState} context={view} embedded document={cloud.document} isAdmin={user.is_admin} canModify={canEdit} canConfirm={cloud.document?.can_review === undefined ? canEdit : cloud.connected && cloud.document.can_review && !retryPending} onRetry={retryConflict ? undefined : retryTask} conflict={retryConflict?.state} onReadBase={readRetryBase} onRecover={recoverTask} onReview={() => openReview(task.changeSetId)} onCancel={cancelGeneration} onCollapse={() => setAgentCollapsed(true)} onPreview={() => { if (task.phase === "candidate") showCandidate(); else documentView.showCommitted(); openModel(); }} onSend={sendSelectedMessage} suggestedPrompt={agentPrompt} selectionLabel={selectionLabel} selectionExpressions={selectedFeature?.expressions} upstream={continuationSource ? [] : upstreamParameters(cloud.document, cloud.selectionContext)} selectionKey={JSON.stringify(continuationSource || cloud.selectionContext)} onClearSelection={()=>{cloud.clearSelection?.();setContinuation(null);}} blockedReason={agentBlockedReason} />}
+          (reviewIssue && task.changeSetId === reviewIssue && !task.closedChange ? "审阅状态未能同步，正在重新核对" : "")} onNewTask={createProject} mainThread={conversationOnly} onReviewDraft={canDraftReview ? note => openReview(task.changeSetId, note) : undefined} modelArtifact={conversationOnly && hasPreview ? <div ref={attachModel} className="ww-model-slot" /> : null} viewError={conversationOnly && !hasPreview ? documentView.error : undefined} connection={connectionState} context={view} embedded document={cloud.document} isAdmin={user.is_admin} canModify={canEdit} canControlTask={canControlTask} canConfirm={cloud.document?.can_review === undefined ? canEdit : cloud.connected && cloud.document.can_review && !retryPending} onRetry={retryConflict ? undefined : retryTask} conflict={retryConflict?.state} onReadBase={readRetryBase} onRecover={recoverTask} onReview={() => openReview(task.changeSetId)} onCancel={cancelGeneration} onCollapse={() => setAgentCollapsed(true)} onPreview={() => { if (task.phase === "candidate") showCandidate(); else documentView.showCommitted(); openModel(); }} onSend={sendSelectedMessage} suggestedPrompt={agentPrompt} selectionLabel={selectionLabel} selectionExpressions={selectedFeature?.expressions} upstream={continuationSource ? [] : upstreamParameters(cloud.document, cloud.selectionContext)} selectionKey={JSON.stringify(continuationSource || cloud.selectionContext)} onClearSelection={()=>{cloud.clearSelection?.();setContinuation(null);}} blockedReason={agentBlockedReason} />}
         agentCollapsed={agentCollapsed && !conversationOnly}
         header={<><WorkspaceHeader onMechanical={() => guardDraft(openModel)} compact={conversationOnly} canPreview={(!conversationOnly && hasPreview) || Boolean(documentView.error) || view !== "mechanical"} activeTool={drawer} documentSynced={cloud.connected} documentSyncStatus={cloud.syncStatus} documentSyncError={cloud.error} viewMode={documentView.identity?.mode} canExport={canExport} connection={connectionState} onBack={() => navigate("overview")} onProperties={openParameters} onVersions={() => openDrawer("versions")} onTools={() => openDrawer("tools")} onChecks={() => setChecksOpen(true)} onExport={() => setExportOpen(true)} onMenu={openSidebar} onPreview={() => modelOpen || view !== "mechanical" ? askAgent() : openModel()} onSettings={() => setSettingsOpen(true)} previewOpen={modelOpen || view !== "mechanical"} project={model.project} />
           {!conversationOnly && (modelOpen || agentCollapsed) && !drawer && ["failed","cancelled","needs_input","candidate"].includes(task.phase) ? <button type="button" className="ww-mobile-task-alert workspace-button"

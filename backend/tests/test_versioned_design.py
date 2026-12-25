@@ -653,7 +653,8 @@ async def test_dxf_continuation_uses_source_artifact_and_real_circle_measurement
     item.pop('measurements')
     item.update(evidence='drawing', drawing_keys=list(dims), condition=text)
     turns[0][1]['drawing_dimensions'] = dims
-    turns[1][1].update(part_type='profile_2d')
+    turns[0][1].update(drawing_purpose='linework')
+    turns[1][1].update(part_type='profile_2d', drawing_purpose='linework')
     turns[1][1]['active'][0].update(condition=text, values_mm={'diameter': 8})
     req = request(text, operation='modify', modeling_backend='cadquery', existing_code='pass')
     p = provider(*turns)
@@ -682,10 +683,12 @@ async def test_dxf_rejects_unsupported_geometry_keys():
     inspect = proposals()[0]
     item = inspect[1]['obligations'][0]
     item.pop('measurements')
-    item.update(evidence='drawing', drawing_keys=['hiddenFeature'])
-    inspect[1]['drawing_dimensions'] = {'hiddenFeature': 8}
-    with pytest.raises(ValueError, match='Unsupported'):
+    dimensions = {'hiddenFeature': 8, 'dxf_min_x': 0, 'svg_max_y': 12}
+    item.update(evidence='drawing', drawing_keys=list(dimensions))
+    inspect[1].update(drawing_purpose='linework', drawing_dimensions=dimensions)
+    with pytest.raises(ValueError, match='Unsupported') as rejected:
         await plan_requirements(provider(inspect, inspect), request(), [])
+    assert all(name in str(rejected.value) for name in dimensions)
 
 
 def test_visual_coverage_requires_every_id_and_supported_evidence():
@@ -1018,3 +1021,217 @@ async def test_independent_objections_can_refine_the_same_measurement_without_ch
     assert len(turns[5]['review_history']) == 2
     assert plan.design_brief.acceptance.checks[0].pattern.count == 2
     assert plan.design_brief.design_state.active[0].values_mm == {}
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('formats', [('svg',), ('dxf', 'svg')])
+async def test_drawing_steps_collect_reviewed_files_and_measure_dxf(formats):
+    turns = proposals()
+    item = turns[0][1]['obligations'][0]
+    item.pop('measurements')
+    item.update(evidence='drawing', drawing_keys=['y'])
+    turns[0][1]['drawing_dimensions'] = {'y': 50}
+    turns[0][1].update(drawing_purpose='linework')
+    turns[1][1].update(part_type='profile_2d', drawing_purpose='linework')
+    plan, effective = await plan_requirements(provider(*turns), request(output_formats=formats), [])
+    step, = DurableAgentPlanner().compose_generation('板宽50mm', plan, decomposition=None,
+                                                      output_formats=effective).steps
+    assert set(step.output_formats) == {'dxf', 'svg'}
+
+
+@pytest.mark.asyncio
+async def test_new_annotations_replan_without_reusing_unapproved_draft():
+    saved = []
+    async def save(draft):
+        saved.append(draft.model_dump(mode='json'))
+    task = request(operation='modify', modeling_backend='freecad', expected_state_version=7)
+    base = {'revision_id': str(task.expected_base_revision_id), 'feature_annotations': []}
+    await plan_requirements(provider(*proposals()), task, [], base_state=base, save_draft=save)
+    annotated = dict(base, feature_annotations=[dict(kernel_name='Box', role='支撑板')])
+    new = provider(*proposals())
+    await plan_requirements(new, task, [], base_state=annotated, document={'features': [{'user_role':'支撑板'}]},
+                            resume=saved[0])
+    assert len(new._client.requests) == 3
+    assert '支撑板' in new._client.requests[0]['messages'][1]['content']
+    legacy = dict(saved[0])
+    del legacy['authority_digest']
+    original = provider(proposals()[-1])
+    await plan_requirements(original, task, [], base_state=base, resume=legacy)
+    assert len(original._client.requests) == 1
+    from unittest.mock import AsyncMock
+    notice = AsyncMock()
+    restarted = provider(*proposals())
+    await plan_requirements(restarted, task, [], base_state=annotated, resume=legacy, on_replan=notice)
+    notice.assert_awaited_once()
+    assert len(restarted._client.requests) == 3
+    with pytest.raises(ValueError, match="verified base"):
+        await plan_requirements(provider(), task.model_copy(update={"expected_base_revision_id":uuid4()}),
+                                [], base_state=annotated, resume=legacy, on_replan=notice)
+    notice.assert_awaited_once()
+    source = task.expected_base_revision_id
+    candidate_task = task.model_copy(update={
+        "expected_base_revision_id": uuid4(),
+        "operation_context": SimpleNamespace(source_candidate_revision_id=source,
+                                            requirement_basis=None, output_formats_explicit=False)})
+    await plan_requirements(provider(*proposals()), candidate_task, [], base_state=annotated,
+                            resume=legacy, on_replan=notice)
+    assert notice.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('formats', [('svg',), ('dxf', 'svg'), ('dxf',)])
+async def test_seal_requires_the_reviewed_dxf_even_when_only_svg_is_published(formats):
+    from app.services.artifact_commit import CandidateSealVerificationError, canonical_sha256, verify_design_selection
+    text = "一块高50毫米、没有内部开口的闭合切割轮廓"
+    inspection, design, review = proposals(text=text)
+    inspection[1].update(drawing_purpose='cut_profile', drawing_checks=['cut_profile'], drawing_dimensions={'y': 50, 'inner_loop_count': 0})
+    obligation = inspection[1]['obligations'][0]
+    obligation.pop("measurements")
+    obligation.update(evidence="drawing", drawing_keys=["y", "inner_loop_count", "cut_profile"])
+    design[1].update(part_type="profile_2d", drawing_purpose="cut_profile", output_formats=formats)
+    req = request(text)
+    plan, effective = await plan_requirements(provider(inspection, design, review), req, [])
+    assert effective == formats
+    brief = plan.design_brief.model_dump(mode='json')
+    files = dict(dxf=dict(format='dxf',sha256='a'*64), svg=dict(format='svg',sha256='b'*64))
+    manifest = dict(id=uuid4(),manifest=dict(outputs=[files[f] for f in formats],
+        verification_outputs=[] if "dxf" in formats else [files["dxf"]]))
+    geometry = dict(outcome='passed',artifacts=[dict(files['dxf'])],
+                    expected_dimensions_mm={'y': 50, 'inner_loop_count': 0},drawing_checks=['cut_profile'])
+
+    def seal():
+        verify_design_selection(brief, req.expected_base_revision_id, [manifest], [
+            dict(gate='geometry',staging_manifest_id=manifest['id'],evidence=geometry,outcome='passed',
+                 evidence_hash=canonical_sha256(geometry))])
+    if "svg" in formats:
+        with pytest.raises(CandidateSealVerificationError):
+            seal()
+        geometry["artifacts"][0]["svg_sha256"] = "1"*64
+        with pytest.raises(CandidateSealVerificationError):
+            seal()
+        geometry["artifacts"][0]["svg_sha256"] = files["svg"]["sha256"]
+    # An older report with identical files could have certified just the bounds.
+    for absent in (None, {}, {"holes": [[1, 2]]}):
+        if absent is not None:
+            geometry["artifacts"][0]["cut_measurements"] = absent
+        with pytest.raises(CandidateSealVerificationError, match="cut"):
+            seal()
+    measurement = {"holes": []}
+    geometry["artifacts"][0]["cut_measurements"] = measurement
+    with pytest.raises(CandidateSealVerificationError, match="cut"):
+        seal()
+    measurement["inner_loop_count"] = 1
+    with pytest.raises(CandidateSealVerificationError, match="cut"):
+        seal()
+    measurement["inner_loop_count"] = 0
+    seal()
+    geometry["drawing_checks"] = []
+    with pytest.raises(CandidateSealVerificationError):
+        seal()
+    geometry["drawing_checks"] = ['cut_profile']
+    geometry["artifacts"] = [files['svg']]
+    with pytest.raises(CandidateSealVerificationError):
+        seal()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["下料用的板宽五十毫米", "按 50 mm 宽的外框切出这块板"])
+async def test_cut_intent_requires_independent_agreement_and_bound_topology(text):
+    inspection, design, review = proposals(text=text)
+    item = inspection[1]["obligations"][0]
+    item.pop("measurements")
+    item.update(evidence="drawing", drawing_keys=["y"])
+    inspection[1].update(drawing_dimensions={"y": 50})
+    design[1].update(part_type="profile_2d")
+    task = request(text)
+    with pytest.raises(ValueError, match="drawing_purpose"):
+        await plan_requirements(provider(inspection, inspection, design, review), task, [])
+    inspection[1].update(drawing_purpose="cut_profile")
+    with pytest.raises(ValueError, match="cut_profile"):
+        await plan_requirements(provider(inspection, inspection), task, [])
+    inspection[1].update(drawing_purpose="linework")
+    design[1].update(drawing_purpose="cut_profile")
+    with pytest.raises(ValueError, match="drawing_purpose"):
+        await plan_requirements(provider(inspection, design, review, review), task, [])
+    inspection[1].update(drawing_purpose="cut_profile", drawing_checks=["cut_profile", "rectangular_outline"],
+                         drawing_dimensions={"side_short_mm": 50})
+    item["drawing_keys"] = ["side_short_mm", "cut_profile", "rectangular_outline"]
+    planner = provider(inspection, design, review)
+    plan, _ = await plan_requirements(planner, task, [])
+    assert plan.design_brief.design_state.drawing_purpose == "cut_profile"
+    # A reviewer must know which coordinates are absolute and which are
+    # offsets, even for an independent inspection written in another frame.
+    for turn in (planner._client.requests[0], planner._client.requests[-1]):
+        instructions = turn["messages"][0]["content"]
+        assert all(key in instructions for key in ("min_x", "circle_1_x", "side_short_mm"))
+        assert "bounding box center" in instructions
+
+
+def test_cut_inventory_distinguishes_total_openings_from_circular_holes():
+    from app.agent.requirements import Inspection, _validate_drawing
+    from app.validation.durable_geometry import verify_drawing_evidence
+
+    inspection, _, _ = proposals(text="一块有两个圆孔和一条矩形通槽的切割板")
+    data = inspection[1]
+    data.update(drawing_purpose="cut_profile", drawing_checks=["cut_profile"])
+    obligation = data["obligations"][0]
+    obligation.pop("measurements")
+    obligation.update(evidence="drawing", drawing_keys=["cut_profile", "inner_loop_count", "circle_count"])
+
+    def targets(total, circular):
+        data["drawing_dimensions"] = {"inner_loop_count": total, "circle_count": circular}
+        _validate_drawing(Inspection.model_validate(data))
+
+    for pair in ((0, 0), (3, 2), (1, 1)):
+        targets(*pair)
+    for pair in ((-1, 0), (2.5, 2), (1, 2), (3, 1.5)):
+        with pytest.raises(ValueError):
+            targets(*pair)
+
+    report = {"holes": [[1, 2, 3], [4, 5, 6]]}
+
+    def verify(**targets):
+        verify_drawing_evidence([{"format": "dxf", "cut_measurements": report}],
+                                svg_sha256=None, checks=["cut_profile"], dimensions=targets)
+
+    verify(circle_count=2)
+    with pytest.raises(ValueError):
+        verify(inner_loop_count=3)
+    report["inner_loop_count"] = 3
+    verify(inner_loop_count=3, circle_count=2)
+    with pytest.raises(ValueError):
+        verify(inner_loop_count=3, circle_count=3)
+    report["inner_loop_count"] = 1
+    with pytest.raises(ValueError):
+        verify(inner_loop_count=1)
+
+
+def test_inspection_tool_and_runtime_agree_on_evidence_payloads():
+    from jsonschema import Draft202012Validator
+    from app.agent.requirements import Inspection
+
+    validator = Draft202012Validator(Inspection.model_json_schema())
+    source = dict(id="plate", source_id="t1", quote="切割板", condition="切割板")
+    file = dict(source, evidence="file", formats=["svg", "dxf"])
+    drawing = dict(source, evidence="drawing", drawing_keys=["cut_profile", "inner_loop_count"])
+
+    def proposal(row):
+        return dict(obligations=[row], drawing_purpose="cut_profile", drawing_checks=["cut_profile"],
+                    drawing_dimensions={"inner_loop_count": 0})
+
+    geometry = proposals()[0][1]["obligations"][0]
+    category = dict(limitation_category="manufacturing_process")
+    notice = dict(category, verification_notice="加工偏差需要单独实测")
+    for row in (file, drawing, dict(drawing, formats=[]), dict(file, drawing_keys=[]),
+                dict(drawing, verification_notice=None, limitation_category=None),
+                dict(geometry, **notice), dict(source, evidence="unverified", **category)):
+        validator.validate(proposal(row))
+        Inspection.model_validate(proposal(row))
+    for row in (dict(drawing, formats=["dxf"]), dict(file, drawing_keys=["cut_profile"]),
+                dict(drawing, **notice), dict(file, **category), dict(geometry, **category),
+                dict(geometry, verification_notice="请实测"), dict(source, evidence="unverified", **notice),
+                dict(source, evidence="drawing"), dict(source, evidence="file"),
+                dict(source, evidence="geometry"), dict(source, evidence="solid_count"),
+                dict(drawing, evidence="unverified"), dict(file, evidence="visible")):
+        with pytest.raises(ValueError):
+            Inspection.model_validate(proposal(row))
+        assert not validator.is_valid(proposal(row)), row

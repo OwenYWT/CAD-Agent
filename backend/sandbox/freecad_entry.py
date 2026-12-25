@@ -25,7 +25,7 @@ import Import
 import Part
 import Sketcher
 
-from freecad_state_projector import project_saved_document
+from freecad_state_projector import measured_base_bounds, project_saved_document
 from freecad_state_projector import project_object
 from freecad_sketch_relations import relation_certificate
 from freecad_topology import TopologyResolutionError, resolve_topology_selector
@@ -1483,7 +1483,7 @@ def _open_document(task: dict[str, Any], plan: dict[str, Any], *, import_evidenc
     return document
 
 
-def _export_document(document: Any, args: dict[str, Any], *, measurement_formats=(), native_references=None, import_units=None) -> dict[str, str]:
+def _export_document(document: Any, args: dict[str, Any], *, measurement_formats=(), native_references=None, import_units=None, base_bounds=None) -> dict[str, str]:
     formats = list(args["formats"])
     basename = _name(args.get("basename", "model"), "export basename")
     files: dict[str, str] = {}
@@ -1533,6 +1533,8 @@ def _export_document(document: Any, args: dict[str, Any], *, measurement_formats
 
     state_path = OUTPUT_ROOT / "state.json"
     state = project_saved_document(document, fcstd, native_references=native_references)
+    if base_bounds is not None:
+        state["base_bounds"] = base_bounds
     if import_units:
         state['import_units'] = {**import_units, 'model_length_unit': 'mm'}
     state_path.write_text(
@@ -1635,14 +1637,15 @@ def run_task(task: dict[str, Any]) -> dict[str, Any]:
             source_baseline['normalization'] = import_evidence
     ledger = _ledger(document)
     base_ledger = dict(_ledger_records(ledger))
-    checkpoint_hash = (hashlib.sha256((INPUT_ROOT / task['inputs']['base']).read_bytes()).hexdigest()
-                       if task.get('inputs', {}).get('base') else None)
+    checkpoint_hash = source_baseline["sha256"] if source_baseline else None
     plan_hash = constraint_digest(plan)
     repair_contract = task['params'].get('constraint_repair')
     profile_contract = task['params'].get('profile_replan')
     operation_results: list[dict[str, str | int | float | bool | None]] = []
     validations: list[dict[str, str | int | float | bool | None]] = []
     try:
+        base_bounds = (measured_base_bounds(document, checkpoint_hash)
+                       if checkpoint_hash and not task["params"].get("import_format") else None)
         try:
             references = NativeReferences(document, task['params'].get('native_topology'), fcstd_sha256=checkpoint_hash)
             if task['params'].get('import_format') == 'fcstd':
@@ -1884,7 +1887,7 @@ def run_task(task: dict[str, Any]) -> dict[str, Any]:
                 'contract_hash': verification['contract_hash'],
                 'evidence_json': json.dumps(verification, ensure_ascii=False, allow_nan=False)})
         export_args = plan["operations"][-1]["args"]
-        files = _export_document(document, export_args,
+        files = _export_document(document, export_args, base_bounds=base_bounds,
             measurement_formats=task['params'].get('measurement_formats', ()), native_references=references, import_units=import_units)
         if import_evidence:
             try:

@@ -241,7 +241,7 @@ class FeaturePattern(AcceptanceModel):
         'bore checks cylindrical openings. projection requires count and measures horizontal top faces. '
         'blend counts curved faces by radius and surface (torus or partial cylinder), never flat bevels. '
         'pocket requires size [x, y] and can check depth and centering. '
-        'outer_cylinder checks only the diameter of a coaxial cylindrical face.'
+        'outer_cylinder measures a complete outward coaxial cylindrical wall. A projection diameter requires a circular rim and matching wall.'
     ))
     count: int | None = Field(default=None, ge=0)
     diameter: Quantity | None = None

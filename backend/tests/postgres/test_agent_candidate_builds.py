@@ -629,3 +629,64 @@ async def test_agent_candidate_tables_force_tenant_rls_and_worker_permissions():
             "UPDATE": False,
             "DELETE": False,
         }
+
+
+@pytest.mark.asyncio(loop_scope="module")
+@pytest.mark.parametrize("missing_manifest", [None, "invalid", str(uuid4())], ids=["complete", "invalid", "missing"])
+async def test_continue_verified_drawing_from_empty_head_without_trusting_browser_code(missing_manifest):
+    from app.repositories.revisions import create_candidate_change_set
+    from app.services.change_sets import request_change_set_modification, accept_change_set, ChangeSetStateConflict
+    from app.services.operation_resolution import load_revision_source_inventory, resolve_browser_submission
+    from app.services.workflow_admission import create_document_workflow
+    owner, project, base, workflow, build, step, attempt, lease = await _seed()
+    code = 'import ezdxf\ndrawing = ezdxf.new()\n'
+    digest = hashlib.sha256(code.encode()).hexdigest()
+    async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+        source = await record_generated_source(conn, tenant_id=owner.tenant_id,
+            candidate_build_id=build.candidate_build_id, workflow_id=workflow.workflow_id, step_id=step.step_id,
+            source_code=code, generator_kind="generate", provider="controlled-provider", model="controlled-model",
+            provider_response_id="test", request_hash="a"*64, response_hash="b"*64, finish_reason="stop", usage={})
+    await _succeed_attempt(owner, attempt, step, lease)
+    async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+        manifest = await accept_staging_manifest(conn, tenant_id=owner.tenant_id, candidate_build_id=build.candidate_build_id,
+            workflow_id=workflow.workflow_id, step_id=step.step_id, attempt_id=attempt.attempt_id,
+            lease_generation=lease.generation, lease_token=lease.token, manifest={"schema_version":"agent-staging-manifest.v1",
+                "source_id": str(source.source_id), "source_hash": digest, "outputs": []})
+        change = await create_candidate_change_set(conn, tenant_id=owner.tenant_id, project_id=project,
+            branch_id=base.branch_id, expected_base_revision_id=base.revision_id,
+            created_by_principal_id=owner.principal_id, objective="2D", idempotency_key=str(uuid4()),
+            source_workflow_run_id=workflow.workflow_id, candidate_manifest={
+                "schema_version":"mcad-agent-revision-manifest.v1","workflow_run_id":str(workflow.workflow_id),
+                "candidate_build_id":str(build.candidate_build_id),"selected_manifests":[{
+                    "staging_manifest_id":str(manifest.staging_manifest_id), "manifest_hash":manifest.manifest_hash,
+                    "source_id":str(source.source_id),"source_hash":digest}] + (
+                        [{"staging_manifest_id": missing_manifest, "manifest_hash": "0"*64}]
+                        if missing_manifest else []
+                    )})
+    args = dict(tenant_id=owner.tenant_id, reviewer_principal_id=owner.principal_id, change_set_id=change.change_set_id)
+    if missing_manifest:
+        with pytest.raises(ValueError, match="清单"):
+            await request_change_set_modification(**args, review_note="add another hole")
+        saved = await request_change_set_modification(**args, review_note="核查来源", note_only=True)
+        assert saved.status == "pending_review"
+        return
+    review = await request_change_set_modification(**args, review_note="add another hole")
+    assert review.status == "changes_requested"
+    with pytest.raises(ChangeSetStateConflict):
+        await accept_change_set(**args)
+    inventory = await load_revision_source_inventory(owner, project_id=project, revision_id=change.candidate_revision_id)
+    resolution = resolve_browser_submission(requested_operation="modify", rule="explicit_ui_intent",
+        panel_id="drawing", base_revision_id=base.revision_id, inventory=inventory, browser_code=None,
+        source_candidate_revision_id=change.candidate_revision_id)
+    assert resolution.modeling_backend == "cadquery" and resolution.existing_code == code
+
+    async def submit(content):
+        async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+            return await create_document_workflow(conn, tenant_id=owner.tenant_id, project_id=project,
+                requested_by_principal_id=owner.principal_id, kind="mcad.agent.v2.modify", idempotency_key=str(uuid4()),
+                request_payload={"branch_id":str(base.branch_id), "operation":"modify", "expected_state_version":0,
+                    "expected_base_revision_id":str(base.revision_id), "objective":"change drawing",
+                    "existing_code":content, "operation_context":resolution.operation_context.model_dump(mode="json")})
+    with pytest.raises(ValueError, match="内容不匹配"):
+        await submit(code + "# altered")
+    assert (await submit(resolution.existing_code)).workflow_id

@@ -377,14 +377,22 @@ async def test_reject_and_request_change_never_advance_branch():
         with_artifact=True,
         validation_status="pending",
     )
-    result = await request_change_set_modification(
-        tenant_id=requested["owner"].tenant_id,
-        reviewer_principal_id=requested["owner"].principal_id,
-        change_set_id=requested["change_set_id"],
-        review_note="补充 DFM 证据",
-    )
-    assert result.status == "changes_requested"
-    with pytest.raises(ChangeSetStateConflict):
+    # A STEP-only fixture has no editable source. Keep the candidate pending.
+    args = dict(tenant_id=requested["owner"].tenant_id,
+                reviewer_principal_id=requested["owner"].principal_id,
+                change_set_id=requested["change_set_id"], review_note="补充 DFM 证据")
+    with pytest.raises(ValueError, match="可编辑来源"):
+        await request_change_set_modification(**args)
+    result = await request_change_set_modification(**args, note_only=True)
+    assert result.status == "pending_review"
+    owner = requested["owner"]
+    async with tenant_transaction(owner.tenant_id, owner.principal_id) as connection:
+        note = (await connection.execute(text("""
+            SELECT review_note, reviewed_at, reviewed_by_principal_id
+            FROM change_sets WHERE id=:id
+        """), {"id": requested["change_set_id"]})).one()
+        assert tuple(note) == (args["review_note"], None, None)
+    with pytest.raises(ValidationRequired):
         await accept_change_set(
             tenant_id=requested["owner"].tenant_id,
             reviewer_principal_id=requested["owner"].principal_id,
@@ -507,3 +515,22 @@ async def test_stale_base_cannot_commit_an_already_accepted_change_set():
                 {"id": item["change_set_id"]},
             )
         ) == "accepted"
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_deleting_project_revokes_direct_artifact_and_file_listing(monkeypatch):
+    from app import principal_context
+    from app.storage.file_ownership import get_project_file, list_project_files, request_belongs_to
+    from app.config import settings
+
+    example = await _scenario(with_artifact=True, validation_status="passed")
+    owner, run = example["owner"], str(example["workflow_id"])
+    monkeypatch.setattr(settings, "durable_control_plane_enabled", True)
+    monkeypatch.setattr(principal_context, "current_principal", lambda: owner)
+    assert await request_belongs_to(run, None)
+    assert await get_project_file(run, "result.step")
+    assert len(await list_project_files(run)) == 1
+    async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+        await conn.execute(text("UPDATE projects SET status='deleted' WHERE id=:id"), {"id":example["project_id"]})
+    assert (await request_belongs_to(run, None), await get_project_file(run, "result.step"),
+            await list_project_files(run)) == (False, None, [])

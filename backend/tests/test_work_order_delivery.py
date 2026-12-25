@@ -14,6 +14,7 @@ from benchmark.work_order import Labor, PilotCase, case_report
 
 def test_structured_checks_compare_the_saved_values_and_report_missing_evidence():
     base = {
+        "bounds_method": "occt-optimal-brep.v1",
         "objects": [
             {
                 "name": "Plate",
@@ -185,3 +186,40 @@ def test_pilot_input_and_live_report_bindings_and_skipped_case(tmp_path: Path):
             [],
             file,
         )
+
+
+@pytest.mark.parametrize("axis", list("XYZ"))
+def test_bounds_measurements_require_comparable_evidence_and_account_for_roundoff(axis):
+    def state(radius):
+        return {"bounds_method": "occt-optimal-brep.v1", "objects": [
+            {"name": "Round", "type_id": "Part::Feature", "is_valid": True,
+             "shape": {"solids": 1, "bounds_mm": {"min": [-radius]*3, "max": [radius]*3}}}
+        ]}
+    key = "Round." + axis
+    base, candidate = state(20), state(22 + 1e-7)
+    change = {"expected_linkage": [{"parameter_id": key + suffix, "value": v}
+                                    for suffix, v in [("Length", 44), ("Min", -22), ("Max", 22)]]}
+    assert [x["status"] for x in modification_checks(base, candidate, change)] == ["passed"]*3
+    assert [x["status"] for x in modification_checks(base, state(22 + 1.001e-7), change)] == ["failed"]*3
+    legacy = state(22)
+    del legacy["bounds_method"]
+    preserve = {"preserve": [key + "Length"]}
+    assert modification_checks(legacy, candidate, preserve)[0]["status"] == "unverified"
+    assert modification_checks(legacy, legacy, preserve)[0]["status"] == "unverified"
+    assert modification_checks(base, candidate, preserve)[0]["status"] == "failed"
+
+    # The legacy mesh and the candidate agree, but the actual original is smaller.
+    original = "a" * 64
+    candidate["base_bounds"] = dict(base, fcstd_sha256=original)
+    def check_saved(source):
+        return modification_checks(legacy, candidate, preserve, base_fcstd_sha256=source)[0]
+    assert check_saved(original)["status"] == "failed"
+    assert check_saved(original)["before"] == 40
+    assert check_saved("b" * 64)["status"] == "unverified"
+    assert check_saved(None)["status"] == "unverified"
+    # A coarser old mesh should also not reject an unchanged diameter.
+    legacy["objects"] = state(24)["objects"]
+    candidate["base_bounds"] = dict(state(22), fcstd_sha256=original)
+    assert check_saved(original)["status"] == "passed"
+    candidate["base_bounds"]["objects"] = []
+    assert check_saved(original)["status"] == "unverified"

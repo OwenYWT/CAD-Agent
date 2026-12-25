@@ -1315,6 +1315,12 @@ async def list_model_snapshots(panel_id: str) -> list[dict]:
     )
 
 
+async def authorized_model_snapshot(snapshot_id: str, user_id: str | None, *,
+                                    include_artifact_fingerprints: bool = False) -> dict | None:
+    return await get_model_snapshot(snapshot_id, context=_context(user_id),
+                                    include_artifact_fingerprints=include_artifact_fingerprints)
+
+
 async def get_model_snapshot(
     snapshot_id: str,
     *,
@@ -1372,6 +1378,18 @@ async def get_model_snapshot(
             ).mappings().one_or_none()
             row = imported
         if row is None:
+            return None
+        role = await connection.scalar(text("""
+            SELECT m.role FROM project_memberships m
+            JOIN projects p ON p.tenant_id=m.tenant_id AND p.id=m.project_id
+            JOIN principals u ON u.tenant_id=m.tenant_id AND u.id=m.principal_id
+            JOIN tenant_memberships t ON t.tenant_id=u.tenant_id AND t.principal_id=u.id
+            JOIN tenants a ON a.id=t.tenant_id
+            WHERE m.tenant_id=:tenant_id AND m.project_id=:project_id AND m.principal_id=:principal_id
+              AND p.status='active' AND u.status='active' AND a.status='active'
+        """), {"tenant_id": context.tenant_id, "project_id": row["project_id"],
+               "principal_id": context.principal_id})
+        if not role or not role_allows(role, Permission.VIEW_PROJECT):
             return None
         artifact_rows = (
             await connection.execute(
@@ -1445,11 +1463,7 @@ async def snapshot_belongs_to_user(
     user_id: str | None,
 ) -> bool:
     context = _context(user_id)
-    # Bind explicitly for callers that do not pass through an HTTP dependency.
-    from app.principal_context import bind_principal
-
-    bind_principal(context)
-    return await get_model_snapshot(snapshot_id) is not None
+    return await get_model_snapshot(snapshot_id, context=context) is not None
 
 
 async def restore_model_snapshot(

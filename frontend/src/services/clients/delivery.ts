@@ -36,6 +36,8 @@ export async function downloadLocalBridgeClient():Promise<void> {
 }
 
 export async function submitDocumentRelease(document:CloudDocument, releaseName:string, engineeringWorkflowIds:string[], key:string, options?:ReleaseOptions, order?:WorkOrderInput) {
+  if (!document.can_commit || document.view_mode && document.view_mode !== 'committed' ||
+      document.revision_id !== document.head_revision_id) throw new Error('请先查看并核对当前已提交版本');
   return readJson<{release_id:string}>(await authFetch(`${API_BASE}/api/documents/${document.document_id}/releases`,{
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({release_name:releaseName,
       expected_revision_id:document.head_revision_id,expected_state_version:document.state_version,

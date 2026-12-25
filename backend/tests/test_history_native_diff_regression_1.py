@@ -66,6 +66,12 @@ async def test_merged_history_preserves_panel_resolution_and_authoritative_files
     calls = []
 
     class Connection:
+        async def scalar(self, statement, values):
+            assert active and "project_memberships" in str(statement)
+            assert values["principal_id"] == context.principal_id
+            assert values["project_id"] == row["project_id"]
+            return "owner"
+
         async def execute(self, statement, values):
             assert active, "SQL escaped its tenant transaction"
             assert values["tenant"] == context.tenant_id

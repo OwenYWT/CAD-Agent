@@ -369,6 +369,7 @@ def verify_design_selection(brief, base_revision_id, manifests, evidence):
     """Bind the reviewed requirements to the exact final files before copying anything."""
     from app.contracts.acceptance_v2 import decode_acceptance
     from app.domain.design_state import DesignState
+    from app.validation.durable_geometry import verify_drawing_evidence
 
     state = DesignState.model_validate(brief['design_state'])
     if state.base_revision_id != str(base_revision_id):
@@ -390,13 +391,25 @@ def verify_design_selection(brief, base_revision_id, manifests, evidence):
             manifest = by_id[manifest_id]
             files = [o for o in manifest['outputs'] if o['format'] in {'step', 'stl', 'dxf'}]
             if not any(o['format'] == 'step' for o in files):
-                files.extend(o for o in manifest.get('verification_outputs', ()) if o['format'] == 'step')
+                files.extend(o for o in manifest.get('verification_outputs', ()) if o['format'] in {'step', 'dxf'})
             if (not files or sorted(o['sha256'] for o in files) !=
                     sorted(a['sha256'] for a in report.get('artifacts', ()))):
                 raise CandidateSealVerificationError('measurement does not match selected artifacts')
+            svgs = [o['sha256'] for o in manifest['outputs'] if o['format'] == 'svg']
+            if len(svgs) > 1:
+                raise CandidateSealVerificationError('ambiguous SVG delivery')
+            try:
+                verify_drawing_evidence(
+                    report['artifacts'], svg_sha256=svgs[0] if svgs else None,
+                    checks=state.drawing_checks, dimensions=state.drawing_dimensions,
+                )
+            except ValueError as exc:
+                raise CandidateSealVerificationError('invalid SVG or cut profile evidence') from exc
             if contract and (report.get('acceptance') or {}).get('contract_sha256') != contract.digest():
                 raise CandidateSealVerificationError('measurement does not match reviewed contract')
-            if not contract and report.get('expected_dimensions_mm') != state.drawing_dimensions:
+            if not contract and (report.get('expected_dimensions_mm') != state.drawing_dimensions
+                    or tuple(report.get('drawing_checks', ())) != state.drawing_checks
+                    or any(o.evidence == 'unverified' for o in state.obligations.values())):
                 raise CandidateSealVerificationError('drawing targets do not match the reviewed design')
             if geometry_preview_allowed(report):
                 previews.add(manifest_id)
@@ -586,6 +599,17 @@ async def _load_candidate_seal_selection(
                 raise CandidateSealVerificationError(
                     f"selected {gate} evidence does not satisfy its gate"
                 )
+            if gate == "geometry":
+                from app.contracts.geometry_request import requires_component_selection, verify_component_selection
+                report = evidence["evidence"]
+                criteria = (plan.get("design_brief") or {}).get("acceptance") or report.get("acceptance_contract") or {}
+                readings = {item["check_id"]: item for item in (report.get("acceptance") or {}).get("evidence", ())}
+                for check in criteria.get("checks", ()):
+                    if requires_component_selection(check):
+                        try:
+                            verify_component_selection(check, readings[check["check_id"]])
+                        except (KeyError, ValueError) as exc:
+                            raise CandidateSealVerificationError("missing component measurement proof") from exc
             evidence_rows.append(dict(evidence))
     return dict(candidate), manifests, evidence_rows
 
@@ -718,7 +742,7 @@ async def seal_agent_candidate(
         base_rows = None
         if modification and any(modification.get(k) for k in ('parameter_updates', 'preserve', 'expected_linkage')):
             base_rows = (await connection.execute(text("""SELECT artifact_kind, object_key, size_bytes, sha256 FROM artifacts
-                WHERE tenant_id=:tenant AND project_id=:project AND revision_id=:revision AND artifact_kind='state'"""),
+                WHERE tenant_id=:tenant AND project_id=:project AND revision_id=:revision AND artifact_kind IN ('state','fcstd')"""),
                 {'tenant':tenant_id, 'project':candidate['project_id'],
                  'revision':source_candidate_id or candidate['base_revision_id']})).mappings().all()
         seal = await create_candidate_seal(

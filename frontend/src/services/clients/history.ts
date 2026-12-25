@@ -60,17 +60,17 @@ export async function listHistoryProjects(limit: number, before?: HistoryProject
   }));
 }
 
-export async function restoreHistoryProject(sessionId: string): Promise<RestoredProject> {
-  const panelResponse = await authFetch(`${API_BASE}/api/history/sessions/${sessionId}/panels`);
+export async function restoreHistoryProject(sessionId: string, signal?: AbortSignal): Promise<RestoredProject> {
+  const panelResponse = await authFetch(`${API_BASE}/api/history/sessions/${sessionId}/panels`, {signal});
   const panels = await readJson<PanelSummary[]>(panelResponse, "项目面板加载失败");
   const hydrated = await Promise.all(panels.map(async (panel) => {
     const workflowRunId = panel.active_workflow_run_id || null;
     const [messages, taskSnapshot] = await Promise.all([
-      authFetch(`${API_BASE}/api/history/panels/${panel.id}/messages`).then(
+      authFetch(`${API_BASE}/api/history/panels/${panel.id}/messages`, {signal}).then(
         (response) => readJson<MessageData[]>(response, "项目消息加载失败"),
       ),
       workflowRunId
-        ? getDurableTaskSnapshot(workflowRunId)
+        ? getDurableTaskSnapshot(workflowRunId, signal)
         : Promise.resolve(null),
     ]);
     return {

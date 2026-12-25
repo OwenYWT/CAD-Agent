@@ -47,6 +47,8 @@ export default function LocalBridgePanel({document}:{document:CloudDocument}) {
     </details> : null}
     <div className="my-2 space-y-2" aria-label="本地连接列表">{!state.bridges.length ? <p className="type-caption">尚未配对本地连接</p> : state.bridges.map(b=><div className="rounded border border-[var(--line)] p-2 type-caption" key={b.id} data-bridge={b.id}>
       <p>{b.label} · {b.revoked_at ? '已撤销' : !b.paired_at ? '待配对' : b.online ? '在线' : '离线'}</p>
+      {b.paired_at && !b.revoked_at && !b.client_info.capabilities?.includes("release_file_roles") ?
+        <p>选件发布或自定义文件名需要新版客户端。请下载升级并使用原配置重新连接。</p> : null}
       {b.client_info.target_label ? <p>目标目录：{b.client_info.target_label} · {b.client_info.hostname}</p> : null}
       {document.can_share && !b.revoked_at ? <button type="button" className="underline" disabled={pending} onClick={()=>void action(()=>revokeLocalBridge(document.document_id,b.id))}>撤销连接</button> : null}
     </div>)}</div>

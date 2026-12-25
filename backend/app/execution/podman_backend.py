@@ -334,7 +334,7 @@ class PodmanExecutionBackend:
             return MaterializedExecutionOutcome(result=result, files={}, work_dir=None)
 
         execute_kwargs = {
-            "mode": spec.mode,
+            "mode": "2d-svg" if spec.mode == "2d" and any(o.name == "svg" for o in spec.outputs) else spec.mode,
             "extra_files": extra_files,
             "timeout_s": spec.limits.timeout_seconds,
             "resource_limits": spec.limits,
