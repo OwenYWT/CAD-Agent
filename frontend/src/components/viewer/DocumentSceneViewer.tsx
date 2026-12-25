@@ -20,7 +20,7 @@ type GeometryEntry = { geometry: BufferGeometry; bytes: number };
 
 type InlineStyle = { reviewBounds?: {min:number[];max:number[]}; hoveredSize?: string; inline?:boolean; hovered?:string | null; highlight?:(id:string|null)=>void };
 function InstanceGroup({ hovered, highlight, onDraw, geometry, instances, selectedId, onSelect, onOpenProperties, clippingPlanes, mesh, onFace }: InlineStyle & { onDraw: ReturnType<typeof useRenderedFrame>;
-  geometry: BufferGeometry; instances: SceneInstance[]; selectedId?: string | null; onSelect?: (id: string) => void; onOpenProperties?: () => void; clippingPlanes?: Plane[]; mesh: SceneMesh; onFace?: (instance: SceneInstance, faceIndex: number) => void;
+  geometry: BufferGeometry; instances: SceneInstance[]; selectedId?: string | null; onSelect?: (id: string) => void; onOpenProperties?: () => void; clippingPlanes?: Plane[]; mesh: SceneMesh; onFace?: (instance: SceneInstance, faceIndex?: number) => void;
 }) {
   const ref = useRef<InstancedMesh>(null);
   useLayoutEffect(() => {
@@ -43,7 +43,7 @@ function InstanceGroup({ hovered, highlight, onDraw, geometry, instances, select
     onPointerOut={highlight && (() => highlight(null))} args={[geometry, undefined, instances.length]}
     onDoubleClick={(e)=>{if(e.instanceId !== undefined){e.stopPropagation(); onOpenProperties?.();}}}
     onClick={(e) => { if (e.delta <= 3 && e.instanceId !== undefined) { e.stopPropagation(); const face = mesh.face_ranges?.find(range => e.faceIndex != null && e.faceIndex >= range.start && e.faceIndex < range.start + range.count);
-      if (onFace && face) onFace(instances[e.instanceId], face.face_index); else onSelect?.(instances[e.instanceId].feature_id); } }}>
+      if (onFace) onFace(instances[e.instanceId], face?.face_index); else onSelect?.(instances[e.instanceId].feature_id); } }}>
     <meshStandardMaterial color="white" metalness={.07} roughness={.59} clippingPlanes={clippingPlanes} clipShadows />
   </instancedMesh>;
 }
@@ -219,7 +219,8 @@ export default function DocumentSceneViewer({ inline, reviewBounds, onPreviewErr
       <label>显示精度 <select aria-label="网格精度" value={lod} onChange={(e) => setLOD(e.target.value as SceneLOD)}>
         <option value="coarse">快速</option><option value="medium">标准</option><option value="fine">精细</option>
       </select></label>
-      <label>选择 <select aria-label="选择模式" value={selectionMode} onChange={event => { setSelectionMode(event.target.value as typeof selectionMode); setSelectionNotice(""); }}><option value="feature">部件</option><option value="face">已验证平面</option></select></label>
+      <label>选择 <select aria-label="选择模式" value={selectionMode} onChange={event => { setSelectionMode(event.target.value as typeof selectionMode); setSelectionNotice(""); }}><option value="feature">部件</option><option value="face" disabled={!nativeDocument?.editable_subelements?.includes("face")}>
+        {nativeDocument?.editable_subelements?.includes("face") ? "已验证平面" : "平面仅可测量"}</option></select></label>
       <label>视图 <select aria-label="标准视图" value={view} onChange={event => { setView(event.target.value as StandardView); setViewRequest(value => value + 1); }}>
         {([['product','默认视角'],['isometric','等轴测'],['front','前视'],['back','后视'],['top','俯视'],['bottom','仰视'],['left','左视'],['right','右视']] as const).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></label>
@@ -264,9 +265,15 @@ export default function DocumentSceneViewer({ inline, reviewBounds, onPreviewErr
         </mesh>}
         {current && Array.from(composition, ([digest, instances]) => <InstanceGroup onDraw={onDraw} inline={inline} hovered={hovered} highlight={matchingRevision ? highlight : undefined} key={`${digest}:${current.lod}`}
           geometry={current.geometries.get(digest)!.geometry} instances={instances} selectedId={matchingRevision ? selectedId : null} onSelect={matchingRevision ? onSelect : undefined} onOpenProperties={matchingRevision ? onOpenProperties : undefined} clippingPlanes={clippingPlanes} mesh={current.scene.definitions[digest].lods[current.lod]} onFace={matchingRevision && selectionMode === "face" ? (instance, faceIndex) => {
+            if (faceIndex == null) {
+              setSelectionNotice("当前精度无法映射该面，原选区未改变。");
+              return;
+            }
             const mapped = instance.face_bindings?.find(binding => binding.face_index === faceIndex);
             const selector = nativeDocument?.features.find(feature => feature.id === instance.feature_id)?.topology_bindings?.find(binding => binding.subelement_kind === "face" && binding.axis === mapped?.axis && binding.extreme === mapped?.extreme && binding.revision_id === revisionId);
-            if (selector && onSelectTopology) { onSelectTopology(instance.feature_id, selector); setSelectionNotice(""); }
+            if (selector && !nativeDocument?.editable_subelements?.includes("face")) {
+              setSelectionNotice("该平面仅可测量。请在属性中选择圆边，或切换到部件模式明确选择整件。");
+            } else if (selector && onSelectTopology) { onSelectTopology(instance.feature_id, selector); setSelectionNotice(""); }
             else setSelectionNotice("此面没有完整且唯一的当前修订拓扑依据；请选择其他已验证平面或切换部件模式。");
           } : undefined} />)}
       </group>

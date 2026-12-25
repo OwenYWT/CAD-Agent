@@ -1,7 +1,7 @@
 import type { DocumentArtifact } from './document';
 
 export interface ReleaseArtifact extends DocumentArtifact { filename: string }
-export interface ReleaseOptions { component_names:string[]; mesh_precision:'coarse'|'medium'|'fine'; units:'mm'; include_slice_preview?:boolean }
+export interface ReleaseOptions { component_names:string[]; mesh_precision:'coarse'|'medium'|'fine'; units:'mm'; include_slice_preview?:boolean; include_full_source?:boolean }
 export interface DocumentRelease {
   release_id:string; release_name:string; source_revision_id:string; source_state_version:number;
   created_at:string; status:string; error_code:string | null; error_message:string | null;

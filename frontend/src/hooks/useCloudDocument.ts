@@ -15,6 +15,7 @@ export interface CloudDocumentConnection {
   connected: boolean; error: string | null;
   syncStatus?: DocumentSyncStatus;
   selectionContext?: SelectionContext | null;
+  selectionStale?: boolean;
   clearSelection?: () => void;
   selectTopology?: (id: string, selector: NonNullable<SelectionContext["topology_selector"]>) => void;
   refresh?: () => Promise<CloudDocument | null>;
@@ -27,7 +28,6 @@ function accessLost(reason: unknown) {
 export function useCloudDocument(documentId: string | null): CloudDocumentConnection {
   const [snapshot, setSnapshot] = useState<CloudDocument | null>(null);
   const [collaboration, setCollaboration] = useState<DocumentCollaboration | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedContext, setSelectedContext] = useState<(SelectionContext & { documentId: string }) | null>(null);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -55,6 +55,10 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
     }
     return current.current;
   }, [documentId, connected]);
+  const document = snapshot?.document_id === documentId ? snapshot : null;
+  const selectedId = document && selectedContext?.documentId === document.document_id &&
+    selectedContext.revision_id === document.head_revision_id && selectedContext.state_version === document.state_version &&
+    document.features.some(f => f.id === selectedContext.feature_ids[0]) ? selectedContext.feature_ids[0] : null;
   useEffect(() => { selection.current = selectedId; }, [selectedId]);
 
   useEffect(() => {
@@ -71,7 +75,7 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
       clearTimeout(firstSnapshot);
       socket?.close();
       current.current = null;
-      setSnapshot(null); setCollaboration(null); setSelectedId(null); setSelectedContext(null);
+      setSnapshot(null); setCollaboration(null); setSelectedContext(null);
       forgetDocument(documentId);
       setConnected(false); setError("文档访问权限已失效"); setSync({ documentId, status: "failed" });
     };
@@ -183,11 +187,9 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
     };
   }, [documentId]);
 
-  const document = snapshot?.document_id === documentId ? snapshot : null;
   const select = (id: string | null) => {
-    if (id === selectedId && selectedContext?.revision_id === document?.head_revision_id) return;
+    if (id && id === selectedId && !selectedContext?.topology_selector) return;
     guardDraft(() => {
-      setSelectedId(id);
       setSelectedContext(document && id ? { documentId: document.document_id, revision_id: document.head_revision_id,
         state_version: document.state_version, feature_ids: [id] } : null);
     });
@@ -195,14 +197,13 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
   const selectTopology = (id: string, selector: NonNullable<SelectionContext["topology_selector"]>) => {
     const feature = document?.features.find(item => item.id === id);
     const bindings = selector.schema_version === "topology-selector.v2" ? feature?.native_topology_bindings : feature?.topology_bindings;
-    if (!document || selector.revision_id !== document.head_revision_id || !bindings?.some(binding => JSON.stringify(binding) === JSON.stringify(selector))) return;
-    guardDraft(() => { setSelectedId(id); setSelectedContext({ documentId: document.document_id, revision_id: document.head_revision_id, state_version: document.state_version, feature_ids: [id], topology_selector: selector }); });
+    if (!document?.editable_subelements?.includes(selector.subelement_kind) || selector.revision_id !== document.head_revision_id || !bindings?.some(binding => JSON.stringify(binding) === JSON.stringify(selector))) return;
+    guardDraft(() => { setSelectedContext({ documentId: document.document_id, revision_id: document.head_revision_id, state_version: document.state_version, feature_ids: [id], topology_selector: selector }); });
   };
-  const selectionContext = document && selectedContext?.documentId === document.document_id
-    && selectedContext.revision_id === document.head_revision_id && selectedContext.state_version === document.state_version
+  const selectionContext = selectedId && selectedContext
     ? { revision_id: selectedContext.revision_id, state_version: selectedContext.state_version, feature_ids: selectedContext.feature_ids, ...(selectedContext.topology_selector ? { topology_selector: selectedContext.topology_selector } : {}) } : null;
   return { document, collaboration: document ? collaboration : null,
-    selectedId: document?.features.some((f) => f.id === selectedId) ? selectedId : null,
+    selectedId, selectionStale: !!selectedContext && selectedContext.documentId === documentId && !selectedId,
     select, selectTopology, selectionContext, clearSelection: () => setSelectedContext(null), refresh, connected: Boolean(document && connected),
     syncStatus: sync.documentId === documentId ? sync.status : 'syncing', error };
 }

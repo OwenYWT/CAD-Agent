@@ -236,11 +236,17 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
                 # plan_requirements serializes this document with the other
                 # inputs. Passing JSON text would escape it a second time.
                 model_context = bounded_agent_context(base_state) if base_state is not None else request.existing_code
+            async def notify_replan():
+                async with tenant_transaction(tenant_id, principal_id) as connection:
+                    await append_workflow_event(connection, tenant_id=tenant_id, workflow_id=workflow_id,
+                        event_type='agent.requirements.replanning',
+                        payload={'message': '标注或工程上下文已更新，已放弃未审批草稿，按最新资料重新规划。'})
+
             draft = await _read_review_draft(request) if request.review_draft_event_id else None
             requirements, formats = await plan_requirements(
                 durable_planner.planner, request, clarifications, previous=previous, base_state=base_state,
                 document=model_context, references=references, prior_edits=edits, base_formats=base_formats,
-                collaborative=collaborative, resume=draft,
+                collaborative=collaborative, resume=draft, on_replan=notify_replan,
                 save_draft=lambda data: _save_review_draft(request, data))
             if isinstance(requirements, (CADPlan, ModificationPlan)) and requirements.manufacturing_profile:
                 profile = requirements.manufacturing_profile.model_dump(mode='json')
@@ -361,7 +367,7 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
                 comparison_policy_id=acceptance.comparison_policy_id)
         if formats != request.output_formats:
             result['confirmed_output_formats'] = list(formats)
-        if sources and isinstance(requirements, CADPlan) and requirements.part_type == 'profile_2d':
+        if not state and sources and isinstance(requirements, CADPlan) and requirements.part_type == 'profile_2d':
             checks = drawing_checks('\n'.join(source['text'] for source in sources))
             if checks and not any(re.fullmatch(r'(?:front|site|floor_\d+)_x', k) for k in requirements.dimensions):
                 result['drawing_checks'] = checks

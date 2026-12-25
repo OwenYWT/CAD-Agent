@@ -9,7 +9,7 @@ import FreeCAD as App
 import Part
 
 from freecad_native_references import NativeReferences
-from freecad_state_projector import project_parameters, world_shape
+from freecad_state_projector import precise_bounds, project_parameters, world_shape
 
 
 def _measure(doc, names):
@@ -22,7 +22,7 @@ def _measure(doc, names):
             measurements.append({"object": name, "status": "unavailable"})
             continue
         shapes.append(shape)
-        box = shape.optimalBoundingBox(False)
+        box = precise_bounds(shape)
         cylinders = []
         truncated = False
         for face in shape.Faces:

@@ -17,6 +17,10 @@ def modification_checks(base, candidate, modification):
             if a and b and a[1:] == b[1:]:
                 # FreeCAD stores lengths in mm and angles in degrees. Integers are exact.
                 tolerance = 0 if "Integer" in a[3] else 1e-7
+                if a[3] == 'shape.bounds_mm':
+                    # Each extremum carries OCCT linear precision. A length
+                    # subtracts two extrema; preservation compares two states.
+                    tolerance *= (2 if key.endswith('Length') else 1) * (2 if group == 'preserve' else 1)
                 status = (
                     "passed"
                     if math.isclose(b[0], expected, rel_tol=0, abs_tol=tolerance)

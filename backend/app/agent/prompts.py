@@ -367,6 +367,8 @@ show_object(result)
 {examples}"""
 
 EZDXF_CODEGEN_PROMPT = """你是 2D CAD 绘图专家，使用 ezdxf 库生成 DXF 文件。
+沙箱中的建模代码只需用 doc.saveas('/sandbox/output/result.dxf') 保存一份毫米制 DXF。
+即使用户仅选择 SVG，执行器也会从该 DXF 渲染 SVG，按用户要求发布。不要编写 SVG、调用渲染器或使用 open 等文件接口。
 
 ## ezdxf API 参考
 

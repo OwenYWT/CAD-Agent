@@ -2,10 +2,11 @@
 import json
 from pathlib import Path
 import sys
+import struct
 import tempfile
 import zipfile
 
-sys.path.insert(0, '/scene-source')
+sys.path[:0] = ['/scene-source', '/opt/cad-agent']
 import FreeCAD as App
 import Part
 from freecad_scene import component_shapes, tessellate_scene
@@ -55,6 +56,23 @@ with tempfile.TemporaryDirectory() as root:
     final.exportStep(str(output / 'assembly.step'))
     restored = Part.read(str(output / 'assembly.step'))
     assert len(restored.Solids) == 3 and abs(restored.Volume - expected_volume) < 1e-6
+    doc.InstanceA.Scale = 2
+    doc.recompute()
+    files = tessellate_scene(doc, output)
+    scaled = json.loads(Path(files['scene']).read_text())
+    instances = {row['kernel_name']: row for row in scaled['instances']}
+    instance = instances['InstanceA']
+    assert instance['geometry_sha256'] != instances['BodyA']['geometry_sha256']
+    definition = scaled['definitions'][instance['geometry_sha256']]
+    shape = next(s for obj, s in component_shapes(doc) if obj.Name == 'InstanceA')
+    shape.exportStep(str(output / 'link.step'))
+    bounds = Part.read(str(output / 'link.step')).BoundBox
+    with zipfile.ZipFile(files['meshes']) as archive:
+        for mesh in definition['lods'].values():
+            triangles = struct.iter_unpack('<12fH', archive.read(mesh['name'])[84:])
+            z = [sum(a*b for a,b in zip(instance['matrix'][8:12], (*row[k:k+3],1.)))
+                 for row in triangles for k in (3,6,9)]
+            assert abs(max(z) - bounds.ZMax) < 1e-5 and abs(min(z) - bounds.ZMin) < 1e-5
     App.closeDocument(doc.Name)
     print('CAD_SCENE_ACCEPTANCE=' + json.dumps({'three_instances_two_definitions':True,
         'all_lods_measured':True,'unchanged_geometry_reused':True,'only_changed_component_tessellated':True,

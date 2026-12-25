@@ -11,9 +11,8 @@ from app.storage.history import (
     panel_belongs_to_user,
     session_belongs_to_user,
     list_model_snapshots,
-    get_model_snapshot,
+    authorized_model_snapshot,
     diff_model_snapshots,
-    snapshot_belongs_to_user,
 )
 
 router = APIRouter(prefix="/api/history", tags=["history"])
@@ -66,9 +65,7 @@ async def api_list_model_snapshots(panel_id: str, user=Depends(get_optional_user
 
 @router.get("/snapshots/{snapshot_id}")
 async def api_get_model_snapshot(snapshot_id: str, user=Depends(get_optional_user)):
-    if not await snapshot_belongs_to_user(snapshot_id, _uid(user)):
-        raise HTTPException(status_code=404, detail="Snapshot not found")
-    snapshot = await get_model_snapshot(snapshot_id)
+    snapshot = await authorized_model_snapshot(snapshot_id, _uid(user))
     if snapshot is None:
         raise HTTPException(status_code=404, detail="Snapshot not found")
     return snapshot

@@ -62,6 +62,7 @@ class DurableGeometryReport(BaseModel):
     issues: tuple[str, ...] = ()
     acceptance: AcceptanceMeasurements | None = None
     acceptance_contract: VersionedAcceptance | None = None
+    drawing_checks: tuple[str, ...] = ()
     request_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     @model_serializer(mode="wrap")
@@ -75,6 +76,8 @@ class DurableGeometryReport(BaseModel):
             result.pop("acceptance", None)
         if self.acceptance_contract is None:
             result.pop("acceptance_contract", None)
+        if not self.drawing_checks:
+            result.pop('drawing_checks', None)
         if self.request_sha256 is None:
             result.pop("request_sha256", None)
         return result
@@ -102,6 +105,8 @@ class DurableGeometryReport(BaseModel):
 
 def verify_geometry_evidence(report, *, request_sha256, acceptance, expected_solid_count, measurement_context=None):
     """Reject stale workers and stale cached evidence before authorizing a gate."""
+    if tuple((measurement_context or {}).get('drawing_checks', ())) != getattr(report, 'drawing_checks', ()):
+        raise ValueError('drawing checks differ from the reviewed request')
     if report.request_sha256 != request_sha256:
         raise ValueError("geometry evidence belongs to a different measurement request")
     if measurement_context is not None:

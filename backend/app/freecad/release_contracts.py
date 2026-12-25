@@ -12,10 +12,17 @@ class ReleaseOptions(EngineeringContract):
     mesh_precision: Literal['coarse','medium','fine'] = 'medium'
     units: Literal['mm'] = 'mm'
     include_slice_preview: bool = False
+    include_full_source: bool = False
+
+    @property
+    def selected_only(self):
+        return bool(self.component_names) and not self.include_full_source
 
     @model_serializer(mode='wrap')
     def serialize_options(self, handler):
         result = handler(self)
+        if not self.include_full_source:
+            result.pop('include_full_source', None)
         if not self.include_slice_preview:
             result.pop('include_slice_preview', None)
         return result
@@ -108,6 +115,10 @@ class ReleaseSubmission(EngineeringContract):
             raise ValueError('发布名称不能为空，工程任务不能重复')
         if bool(self.drawing) != bool(self.checklist and 'pdf' in self.checklist.required_formats):
             raise ValueError('清单中的必需 PDF 图纸与实际附件不一致')
+        if self.options.selected_only and self.engineering_workflow_ids:
+            raise ValueError('仅发布选中实体时不能附加整件工程证据')
+        if self.options.selected_only and self.checklist and 'fcstd' in self.checklist.required_formats:
+            raise ValueError('工单要求完整 FCStd，请明确授权包含全部源模型')
         if self.checklist and self.checklist.reviewed_revision_id != self.expected_revision_id:
             raise ValueError('工单复核属于其他修订，请重新复核')
         if self.checklist and self.checklist.reviewed_component_names != self.options.component_names:

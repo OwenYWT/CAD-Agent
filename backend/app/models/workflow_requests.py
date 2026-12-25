@@ -91,9 +91,9 @@ class OperationContextV1(BaseModel):
         if self.native_import is not None and self.base_source_kind != 'native_import_artifact':
             raise ValueError('导入来源必须明确绑定到原生导入输入')
         if self.source_candidate_revision_id and (self.resolved_operation != "modify"
-                or self.submission_modeling_backend != "freecad"
-                or self.base_source_kind != "fcstd_artifact" or self.selection_context):
-            raise ValueError("候选续改必须使用明确的原生来源，不能混用已保存版本的选择")
+                or self.base_source_kind not in {"fcstd_artifact", "agent_generated_source"}
+                or self.selection_context or self.rebased_from_revision_id):
+            raise ValueError("候选续改需要可核验的原生文件或生成源码，不能混用已保存版本的选择或变基")
         if self.selection_context and (self.resolved_operation != "modify"
                 or self.submission_modeling_backend != "freecad"
                 or self.selection_context.revision_id != self.base_revision_id):

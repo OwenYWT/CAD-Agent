@@ -91,7 +91,7 @@ def test_upgrade_preserves_pending_job_and_unfinished_usage(monkeypatch):
             policy=await conn.scalar(text('SELECT policy FROM provider_budget_policies WHERE workflow_run_id=:id'),{'id':run})
             assert policy['mode']=='requests' and policy['legacy_admission'] is True
         async with get_database_engine().connect() as conn:
-            assert await conn.scalar(text('SELECT version_num FROM alembic_version')) == '0034_archive_cad_integrations'
+            assert await conn.scalar(text('SELECT version_num FROM alembic_version')) == '0035_review_reliability'
         async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
             from app.services.customer_billing import account_summary
             summary = await account_summary(conn, owner.tenant_id, owner.principal_id)

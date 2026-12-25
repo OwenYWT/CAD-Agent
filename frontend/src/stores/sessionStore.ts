@@ -1095,11 +1095,8 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
         },
       };
     });
-    set({
-      sessionId,
-      panels: panelStates.length > 0 ? panelStates : [createPanel("对话 1")],
-      activePanelId: panelStates.length > 0 ? panelStates[0].id : createId(),
-    });
+    const restored = panelStates.length ? panelStates : [createPanel("对话 1")];
+    set({sessionId, panels: restored, activePanelId: restored[0].id});
   },
 }), {
   name: "wordswave-engineering-session",

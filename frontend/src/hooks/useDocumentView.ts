@@ -5,13 +5,16 @@ import { getDocumentRevisionView } from "../services/clients/documents";
 import { projectViewedDocument, viewIdentity } from "../adapters/documentView";
 import { guardDraft } from "../stores/draftGuard";
 
-export function useDocumentView(head: CloudDocument | null, connected: boolean, latest: GenerationResult | null, reviewStatus?: string | null, scope = "") {
+export function useDocumentView(head: CloudDocument | null, connected: boolean, latest: GenerationResult | null, reviewStatus?: string | null, scope = "",
+  task?: {taskId?: string | null; changeSetId?: string | null; status?: string | null; candidateRevisionId?: string | null}) {
   const [attempt,refresh] = useState(0);
   const [choice, setChoice] = useState<{ scope:string; documentId: string; mode: DocumentViewMode; revisionId: string; changeSetId?: string | null } | null>(null);
   const [loaded, setLoaded] = useState<{ key: string; evidence?: DocumentRevisionView; error?: string } | null>(null);
   const rejected = ["rejected", "changes_requested", "rolled_back"].includes(reviewStatus || "");
   const chosen = choice && choice.scope === scope && choice.documentId === head?.document_id && !(rejected && choice.mode === "candidate" && choice.revisionId === latest?.revision_id) ? choice : null;
-  const firstCandidate = !rejected && !head?.fcstd && !head?.mesh && latest?.success && latest.change_set_id && latest.revision_id && latest.branch_id === head?.document_id
+  const firstCandidate = reviewStatus === "pending_review" && task?.status === "succeeded" &&
+    task.taskId && latest?.workflow_run_id === task.taskId && latest.change_set_id === task.changeSetId &&
+    latest.revision_id === task.candidateRevisionId && !head?.fcstd && !head?.mesh && latest?.success && latest.change_set_id && latest.revision_id && latest.branch_id === head?.document_id
     ? { mode: "candidate" as const, revisionId: latest.revision_id, changeSetId: latest.change_set_id } : undefined;
   const requestedIdentity = head ? viewIdentity(head, chosen || firstCandidate) : null;
   const documentId = requestedIdentity?.documentId, revisionId = requestedIdentity?.viewedRevisionId;

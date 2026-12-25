@@ -13,9 +13,11 @@ from uuid import UUID
 
 from sqlalchemy import text
 
+from app.domain.assembly_parts import enrich_assembly_parts
 from app.db import tenant_transaction
 from app.domain.identity import PrincipalContext
 from app.domain.projects import Permission
+from app.execution.canonical import canonical_sha256
 from app.object_store import sha256_object
 from app.repositories.projects import principal_has_permission
 from app.models.workflow_requests import (OperationContextV1)
@@ -74,6 +76,7 @@ class TrustedBaseSource:
 class RevisionSourceInventory:
     fcstd: tuple[TrustedBaseSource, ...] = ()
     cadquery: tuple[TrustedBaseSource, ...] = ()
+    assembly_parts: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,8 +212,11 @@ def resolve_browser_submission(
     inventory: RevisionSourceInventory,
     browser_code: str | None,
     generation_backend: Literal["auto", "cadquery"] = "auto",
+    source_candidate_revision_id: UUID | None = None,
 ) -> SubmissionResolution:
     """Resolve browser intent only from the authorized persisted base."""
+    if source_candidate_revision_id and (requested_operation != "modify" or browser_code is not None):
+        raise ValueError("候选续改必须明确指定修改操作且只能使用服务端来源")
     if len(inventory.fcstd) > 1:
         raise OperationResolutionError(
             "modify_base_fcstd_ambiguous",
@@ -295,6 +301,7 @@ def resolve_browser_submission(
             requested_modeling_backend=None,
             submission_modeling_backend=backend,
             base_revision_id=base_revision_id,
+            source_candidate_revision_id=source_candidate_revision_id,
             base_source_kind=source.kind,
             base_source_id=source.source_id,
             base_source_sha256=source.sha256,
@@ -325,125 +332,129 @@ async def load_revision_source_inventory(
             permission=Permission.MODIFY_DESIGN,
         ):
             raise PermissionError("principal cannot modify this project")
-        revision = (
+        return await verified_revision_sources(
+            connection, tenant_id=principal.tenant_id, project_id=project_id, revision_id=revision_id,
+        )
+
+
+async def verified_revision_sources(connection, *, tenant_id: UUID, project_id: UUID,
+                                    revision_id: UUID) -> RevisionSourceInventory:
+    """Read sources inside the authorized review or admission transaction."""
+    revision = (
+        await connection.execute(
+            text(
+                """
+                SELECT manifest
+                FROM project_revisions
+                WHERE tenant_id=:tenant_id
+                  AND project_id=:project_id
+                  AND id=:revision_id
+                """
+            ),
+            {
+                "tenant_id": tenant_id,
+                "project_id": project_id,
+                "revision_id": revision_id,
+            },
+        )
+    ).mappings().one_or_none()
+    if revision is None:
+        raise KeyError(revision_id)
+    manifest = dict(revision["manifest"] or {})
+    artifact_rows = [
+        dict(row)
+        for row in (
             await connection.execute(
                 text(
                     """
-                    SELECT manifest
-                    FROM project_revisions
+                    SELECT id, artifact_kind, object_key, size_bytes, sha256
+                    FROM artifacts
                     WHERE tenant_id=:tenant_id
                       AND project_id=:project_id
-                      AND id=:revision_id
+                      AND revision_id=:revision_id
+                      AND lower(artifact_kind)='fcstd'
+                    ORDER BY created_at, id
                     """
                 ),
                 {
-                    "tenant_id": principal.tenant_id,
+                    "tenant_id": tenant_id,
                     "project_id": project_id,
                     "revision_id": revision_id,
                 },
             )
-        ).mappings().one_or_none()
-        if revision is None:
-            raise KeyError(revision_id)
-        manifest = dict(revision["manifest"] or {})
-        artifact_rows = [
-            dict(row)
-            for row in (
-                await connection.execute(
-                    text(
-                        """
-                        SELECT id, artifact_kind, object_key, size_bytes, sha256
-                        FROM artifacts
-                        WHERE tenant_id=:tenant_id
-                          AND project_id=:project_id
-                          AND revision_id=:revision_id
-                          AND lower(artifact_kind)='fcstd'
-                        ORDER BY created_at, id
-                        """
-                    ),
-                    {
-                        "tenant_id": principal.tenant_id,
-                        "project_id": project_id,
-                        "revision_id": revision_id,
-                    },
-                )
-            ).mappings().all()
-        ]
+        ).mappings().all()
+    ]
 
-        staging_rows: list[dict] = []
-        source_rows: list[dict] = []
-        if manifest.get("schema_version") == "mcad-agent-revision-manifest.v1":
-            selected = list(manifest.get("selected_manifests") or ())
-            selected_ids: list[UUID] = []
-            for item in selected:
-                try:
-                    selected_ids.append(UUID(str(item["staging_manifest_id"])))
-                except (KeyError, TypeError, ValueError):
-                    continue
-            if selected_ids:
-                staging_rows = [
+    staging_rows: list[dict] = []
+    source_rows: list[dict] = []
+    # The native checkpoint takes precedence and is verified independently.
+    # A partially readable selection must never look like one unique code source.
+    if not artifact_rows and manifest.get("schema_version") == "mcad-agent-revision-manifest.v1":
+        selected = manifest.get("selected_manifests") or ()
+        try:
+            selected_ids = [UUID(str(item["staging_manifest_id"])) for item in selected]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("修订来源清单标识无效，请核查来源") from exc
+        if selected_ids:
+            staging_rows = [
+                dict(row)
+                for row in (
+                    await connection.execute(
+                        text(
+                            """
+                            SELECT id, candidate_build_id, workflow_run_id,
+                                   status, manifest_hash, manifest
+                            FROM agent_staging_manifests
+                            WHERE tenant_id=:tenant_id AND id=ANY(:ids)
+                            """
+                        ),
+                        {
+                            "tenant_id": tenant_id,
+                            "ids": selected_ids,
+                        },
+                    )
+                ).mappings().all()
+            ]
+            if len(staging_rows) != len(selected_ids):
+                raise ValueError("修订来源清单存在缺失或重复项，请核查来源")
+            try:
+                source_ids = [UUID(str(row["manifest"]["source_id"])) for row in staging_rows]
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("修订来源清单缺少有效源码标识") from exc
+            if source_ids:
+                source_rows = [
                     dict(row)
                     for row in (
                         await connection.execute(
                             text(
                                 """
                                 SELECT id, candidate_build_id, workflow_run_id,
-                                       status, manifest_hash, manifest
-                                FROM agent_staging_manifests
+                                       source_hash, source_code
+                                FROM agent_generated_sources
                                 WHERE tenant_id=:tenant_id AND id=ANY(:ids)
                                 """
                             ),
                             {
-                                "tenant_id": principal.tenant_id,
-                                "ids": selected_ids,
+                                "tenant_id": tenant_id,
+                                "ids": source_ids,
                             },
                         )
                     ).mappings().all()
                 ]
-                source_ids: list[UUID] = []
-                for row in staging_rows:
-                    try:
-                        source_ids.append(UUID(str(dict(row["manifest"])["source_id"])))
-                    except (KeyError, TypeError, ValueError):
-                        continue
-                if source_ids:
-                    source_rows = [
-                        dict(row)
-                        for row in (
-                            await connection.execute(
-                                text(
-                                    """
-                                    SELECT id, candidate_build_id, workflow_run_id,
-                                           source_hash, source_code
-                                    FROM agent_generated_sources
-                                    WHERE tenant_id=:tenant_id AND id=ANY(:ids)
-                                    """
-                                ),
-                                {
-                                    "tenant_id": principal.tenant_id,
-                                    "ids": source_ids,
-                                },
-                            )
-                        ).mappings().all()
-                    ]
 
     valid_fcstd: list[TrustedBaseSource] = []
     for artifact in artifact_rows:
-        try:
-            measured = await sha256_object(str(artifact["object_key"]))
-        except Exception:
-            continue
-        if (
-            int(measured["size_bytes"]) == int(artifact["size_bytes"])
-            and str(measured["sha256"]) == str(artifact["sha256"])
-        ):
-            valid_fcstd.append(
-                TrustedBaseSource(
-                    kind="fcstd_artifact",
-                    source_id=artifact["id"],
-                    sha256=str(artifact["sha256"]),
-                )
+        measured = await sha256_object(str(artifact["object_key"]))
+        if (int(measured["size_bytes"]) != int(artifact["size_bytes"])
+                or str(measured["sha256"]) != str(artifact["sha256"])):
+            raise ValueError("原生来源完整性校验失败")
+        valid_fcstd.append(
+            TrustedBaseSource(
+                kind="fcstd_artifact",
+                source_id=artifact["id"],
+                sha256=str(artifact["sha256"]),
             )
+        )
 
     cadquery_by_identity: dict[tuple[UUID | None, str], TrustedBaseSource] = {}
     if manifest.get("schema_version") == "mcad-agent-revision-manifest.v1":
@@ -462,6 +473,7 @@ async def load_revision_source_inventory(
                 or source is None
                 or row.get("status") != "accepted"
                 or row.get("manifest_hash") != supplied.get("manifest_hash")
+                or canonical_sha256(staged) != row.get("manifest_hash")
                 or str(row.get("candidate_build_id"))
                 != str(manifest.get("candidate_build_id"))
                 or str(row.get("workflow_run_id"))
@@ -470,11 +482,11 @@ async def load_revision_source_inventory(
                 or source.get("workflow_run_id") != row.get("workflow_run_id")
                 or source.get("source_hash") != staged.get("source_hash")
             ):
-                continue
+                raise ValueError("修订来源清单与已验收的源码或工件不匹配")
             source_code = str(source.get("source_code") or "")
             source_hash = str(source.get("source_hash") or "")
             if not source_code or not _valid_source_hash(source_code, source_hash):
-                continue
+                raise ValueError("修订来源清单中的源码完整性校验失败")
             source_id = UUID(str(source["id"]))
             cadquery_by_identity[(source_id, source_hash)] = TrustedBaseSource(
                 kind="agent_generated_source",
@@ -500,4 +512,17 @@ async def load_revision_source_inventory(
     return RevisionSourceInventory(
         fcstd=tuple(valid_fcstd),
         cadquery=tuple(cadquery_by_identity.values()),
+        assembly_parts=tuple(enrich_assembly_parts((manifest.get("result") or {}).get("assembly_parts") or [])),
     )
+
+
+async def candidate_source(connection, *, tenant_id: UUID, project_id: UUID, revision_id: UUID) -> TrustedBaseSource:
+    inventory = await verified_revision_sources(
+        connection, tenant_id=tenant_id, project_id=project_id, revision_id=revision_id,
+    )
+    sources = inventory.fcstd or inventory.cadquery
+    if (len(sources) != 1 or sources[0].source_id is None
+            or sources[0].kind not in {"fcstd_artifact", "agent_generated_source"}
+            or len(sources[0].code or "") > 50_000):
+        raise ValueError("候选缺少唯一、可核验的可编辑来源。可以仅保存意见，或从已提交版本重新建模。")
+    return sources[0]

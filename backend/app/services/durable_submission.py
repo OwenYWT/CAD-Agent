@@ -744,7 +744,11 @@ async def submit_durable_workflow(
 async def _workflow_projection(
     principal: PrincipalContext,
     workflow_run_id: UUID,
+    *,
+    poll: bool = False,
 ) -> dict[str, Any]:
+    from app.services.event_relay import require_project_permission
+
     async with tenant_transaction(
         principal.tenant_id,
         principal.principal_id,
@@ -753,18 +757,27 @@ async def _workflow_projection(
             await connection.execute(
                 text(
                     """
-                    SELECT project_id, kind, status, request_payload,
+                    SELECT project_id, kind, status,
+                           CASE WHEN :full OR status IN ('succeeded','failed','cancelled','timed_out','waiting_confirmation')
+                                THEN request_payload END AS request_payload,
                            error_code, error_message
                     FROM workflow_runs
                     WHERE tenant_id=:tenant_id AND id=:workflow_run_id
                     """
                 ),
                 {
+                    "full": not poll,
                     "tenant_id": principal.tenant_id,
                     "workflow_run_id": workflow_run_id,
                 },
             )
         ).mappings().one()
+        await require_project_permission(connection, context=principal, project_id=workflow["project_id"],
+                                          permission=Permission.VIEW_PROJECT)
+        if poll and workflow["status"] not in {
+            "succeeded", "failed", "cancelled", "timed_out", "waiting_confirmation",
+        }:
+            return {"workflow": dict(workflow)}
         change_set = (
             await connection.execute(
                 text(
@@ -967,9 +980,9 @@ async def wait_for_compatibility_response(
                     projection,
                     workflow_result=workflow_result,
                 )
+            deadline_reached = asyncio.get_running_loop().time() >= deadline
             projection = await _workflow_projection(
-                principal,
-                submission.workflow_run_id,
+                principal, submission.workflow_run_id, poll=not deadline_reached,
             )
             if projection["workflow"]["status"] in {"succeeded", "failed", "cancelled", "timed_out"}:
                 return _compatibility_response(submission, projection)
@@ -981,7 +994,7 @@ async def wait_for_compatibility_response(
                 )
             ):
                 return _compatibility_response(submission, projection)
-            if asyncio.get_running_loop().time() >= deadline:
+            if deadline_reached:
                 return _compatibility_response(submission, projection)
             await asyncio.sleep(0.1)
     finally:

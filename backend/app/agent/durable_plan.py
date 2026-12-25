@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator, model_serializer
 
+from app.contracts.geometry_request import is_whole_world_scope
 from app.models.schemas import DesignBrief
 from app.domain.selection import SelectionContextV1
 
@@ -35,7 +36,8 @@ def resolve_solid_count_policy(plan: dict) -> dict:
     """Freeze one step-local count policy; imported counts are applied at runtime."""
     criteria = ((plan.get('design_brief') or {}).get('acceptance') or {}).get('checks', [])
     checks = [c for c in criteria
-              if c['kind'] == 'solid_count' and c.get('required', True)]
+              if c['kind'] == 'solid_count' and c.get('required', True)
+              and is_whole_world_scope(c.get('scope') or {})]
     # The source-bound body/lid relationship includes two separate material
     # components. It must survive a provider's generic "simple part" label.
     # This is resolved before freezing, never by rewriting a saved policy.
@@ -63,6 +65,7 @@ def resolve_solid_count_policy(plan: dict) -> dict:
         elif checks:
             value, source = expected, 'frozen_acceptance'
         elif (plan['operation'] == 'generate' and plan['model_kind'] not in {'profile_2d', 'assembly'}
+              and not any(c['kind'] == 'solid_count' and c.get('required', True) for c in criteria)
               and not (plan.get('design_brief') or {}).get('design_state')):
             value, source = 1, 'single_part_policy'
         else:

@@ -41,5 +41,21 @@ with tempfile.TemporaryDirectory() as root:
     imported=Part.Shape();imported.read(result['files']['release_step'])
     assert len(imported.Solids)==3 and abs(imported.Volume-report['total_component_volume_mm3'])<1e-5
     assert hashlib.sha256(source.read_bytes()).hexdigest()==digest
+    for include_source in (False, True):
+        part_dir = root / ('selected-full' if include_source else 'selected')
+        part_dir.mkdir()
+        options = {'component_names': ['InstanceA']}
+        if include_source:
+            options['include_full_source'] = True
+        partial = run_release({'params': dict(params, options=options), 'inputs': {'base': source.name}}, inputs, part_dir)
+        with zipfile.ZipFile(partial['files']['engineering_bundle']) as bundle:
+            assert ('design.FCStd' in bundle.namelist()) == include_source
+            assert json.loads(bundle.read('manifest.json'))['export_scope'] == ['InstanceA']
+            path = part_dir / 'reopened.FCStd'
+            path.write_bytes(bundle.read('bom-source.FCStd'))
+            selected = App.openDocument(str(path))
+            assert [o.KernelName for o in selected.Objects if 'KernelName' in o.PropertiesList] == ['InstanceA']
+            assert len([o for o in selected.Objects if o.TypeId == 'Part::Feature']) == 1
+            App.closeDocument(selected.Name)
     print('CAD_RELEASE_KERNEL='+json.dumps({'native_bom':True,'instances':3,'definitions':2,'step_solids':len(imported.Solids),
         'every_packaged_hash_verified':True,'source_fcstd_unchanged':True,'csv_formula_label_escaped':True}),flush=True)

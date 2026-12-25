@@ -46,7 +46,7 @@ test("history restoration hydrates the complete durable snapshot before review",
   const store = read("src/stores/sessionStore.ts");
   const sidebar = read("src/components/project/ProjectSidebar.tsx");
 
-  assert.match(service, /workflowRunId\s*\?\s*getDurableTaskSnapshot\(workflowRunId\)/s);
+  assert.match(service, /workflowRunId\s*\?\s*getDurableTaskSnapshot\(workflowRunId, signal\)/s);
   assert.match(service, /changeSetId:\s*taskSnapshot\?\.change_set\?\.id \|\| null/);
   assert.match(service, /taskSnapshot,\s*\n\s*};/);
   assert.match(store, /changeSetId:\s*p\.changeSetId \|\| result\?\.change_set_id \|\| null/);

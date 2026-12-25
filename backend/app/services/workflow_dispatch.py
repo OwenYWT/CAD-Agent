@@ -99,10 +99,62 @@ async def finish_claim(dispatch: dict, *, error_code: str | None = None):
                  "delay":min(60,2 ** min(dispatch["attempts"],6))})
 
 
-async def dispatch_once(client, *, task_queues: tuple[str, ...]) -> bool:
-    row = await claim_dispatch(task_queues=task_queues)
+async def persist_cancellation(connection, *, tenant_id, workflow_id, temporal_id, task_queue, reason):
+    """Record the first reason alongside the durable cancellation transition."""
+    await connection.execute(text("""
+        INSERT INTO workflow_cancel_signals(workflow_id,tenant_id,temporal_id,task_queue,reason)
+        VALUES(:id,:tenant,:temporal,COALESCE((SELECT task_queue FROM workflow_dispatches
+            WHERE workflow_id=:id AND tenant_id=:tenant),:queue),:reason)
+        ON CONFLICT(workflow_id) DO NOTHING
+    """), {"id": workflow_id, "tenant": tenant_id, "temporal": temporal_id,
+           "queue": task_queue, "reason": reason[:4000]})
+    return (await connection.execute(text("""
+        SELECT temporal_id,reason FROM workflow_cancel_signals WHERE workflow_id=:id AND resolved_at IS NULL
+    """), {"id": workflow_id})).mappings().one_or_none()
+
+
+async def acknowledge_cancellation(connection, workflow_id, *, token=None):
+    await connection.execute(text("""
+        UPDATE workflow_cancel_signals SET resolved_at=CURRENT_TIMESTAMP, lease_token=NULL, last_error_code=NULL
+        WHERE workflow_id=:id AND resolved_at IS NULL AND (CAST(:token AS uuid) IS NULL OR lease_token=:token)
+    """), {"id": workflow_id, "token": token})
+
+
+async def _dispatch_cancellation(client, task_queues):
+    async with _dispatcher_transaction() as conn:
+        row = (await conn.execute(text("""
+            UPDATE workflow_cancel_signals SET attempts=attempts+1, lease_token=:token,
+                next_attempt_at=CURRENT_TIMESTAMP+interval '30 seconds'
+            WHERE workflow_id=(SELECT workflow_id FROM workflow_cancel_signals
+                WHERE resolved_at IS NULL AND task_queue=ANY(:queues) AND next_attempt_at<=CURRENT_TIMESTAMP
+                ORDER BY next_attempt_at FOR UPDATE SKIP LOCKED LIMIT 1)
+            RETURNING *
+        """), {"token": uuid4(), "queues": list(task_queues)})).mappings().one_or_none()
     if row is None:
         return False
+    try:
+        handle = client.get_workflow_handle(row["temporal_id"])
+        await asyncio.wait_for(handle.signal("cancel_requested", row["reason"]), timeout=20)
+    except Exception as exc:
+        async with _dispatcher_transaction() as conn:
+            await conn.execute(text("""
+                UPDATE workflow_cancel_signals SET lease_token=NULL, last_error_code=:error,
+                    next_attempt_at=CURRENT_TIMESTAMP+make_interval(secs=>:delay)
+                WHERE workflow_id=:id AND lease_token=:token AND resolved_at IS NULL
+            """), {"id": row["workflow_id"], "token": row["lease_token"], "error": type(exc).__name__,
+                   "delay": min(60, 2 ** min(row["attempts"], 6))})
+        logger.warning("Cancellation %s will retry (%s)", row["workflow_id"], type(exc).__name__)
+    else:
+        async with _dispatcher_transaction() as conn:
+            await acknowledge_cancellation(conn, row["workflow_id"], token=row["lease_token"])
+    return True
+
+
+async def dispatch_once(client, *, task_queues: tuple[str, ...]) -> bool:
+    cancelled = await _dispatch_cancellation(client, task_queues)
+    row = await claim_dispatch(task_queues=task_queues)
+    if row is None:
+        return cancelled
     try:
         await asyncio.wait_for(start_dispatch(client, row), timeout=20)
     except asyncio.CancelledError:
@@ -132,5 +184,6 @@ async def run_dispatcher(client, *, task_queues: tuple[str, ...]):
 async def dispatcher_readiness():
     """Fail startup if migrations or the worker's narrow dispatcher grant are missing."""
     async with _dispatcher_transaction() as conn:
+        await conn.execute(text("SELECT workflow_id FROM workflow_cancel_signals LIMIT 0"))
         await conn.execute(text("SELECT workflow_id FROM workflow_dispatches LIMIT 0"))
         await conn.execute(text("UPDATE workflow_dispatches SET status=status WHERE false"))

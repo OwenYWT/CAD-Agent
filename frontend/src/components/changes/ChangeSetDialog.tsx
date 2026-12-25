@@ -29,7 +29,7 @@ interface ChangeSetDialogProps {
   changeSetId?: string | null;
   onClose: () => void;
   onRestore?: (snapshot: ModelSnapshotDetail) => boolean | void | Promise<boolean | void>;
-  onAskAgent?: (prompt: string, continuation?: { candidateRevisionId: string; baseRevisionId: string }) => void;
+  onAskAgent?: (prompt: string, continuation?: { candidateRevisionId: string; baseRevisionId: string; baseStateVersion: number }) => void;
   onDurableChangeSet?: (detail: DurableChangeSetDetail) => void;
   canCommit?: boolean;
   onReviewed?: (status: "committed" | "rolled_back" | "rejected" | "changes_requested") => void | Promise<void>;
@@ -257,7 +257,7 @@ export default function ChangeSetDialog({
     }
   };
 
-  const requestModification = async () => {
+  const requestModification = async (noteOnly = false) => {
     if (!changeSet) return;
     const actionGeneration = generation.current;
     if (changeSet.source === "durable") {
@@ -269,7 +269,7 @@ export default function ChangeSetDialog({
       try {
         let failure: unknown;
         if (changeSet.reviewStatus === "pending_review") {
-          try { await requestDurableChangeSetModification(changeSet.id, note); }
+          try { await requestDurableChangeSetModification(changeSet.id, note, noteOnly); }
           catch (reason) { failure = reason; }
         }
         if (generation.current !== actionGeneration) return;
@@ -277,7 +277,8 @@ export default function ChangeSetDialog({
         // candidate and the actual review before creating a follow-up draft.
         const updated = await load();
         if (generation.current !== actionGeneration || !updated) return;
-        if (updated.status !== "changes_requested" || updated.review_note?.trim() !== note) {
+        if (noteOnly && updated.status === "pending_review" && updated.review_note?.trim() === note) return;
+        if (noteOnly || updated.status !== "changes_requested" || updated.review_note?.trim() !== note) {
           if (updated.status === "pending_review") setReviewNote(note);
           throw failure || new Error("审阅状态或意见已变化，请核对后继续。");
         }
@@ -287,7 +288,9 @@ export default function ChangeSetDialog({
           return;
         }
         if (generation.current !== actionGeneration || !updated.base_revision_id) return;
-        onAskAgent?.(note, { candidateRevisionId: updated.candidate_revision_id, baseRevisionId: updated.base_revision_id });
+        if (!updated.base_is_current || updated.base_state_version == null) throw new Error("候选基线已变化，请重新核对。");
+        onAskAgent?.(note, { candidateRevisionId: updated.candidate_revision_id,
+          baseRevisionId: updated.base_revision_id, baseStateVersion: updated.base_state_version });
       } catch (reason) {
         if (generation.current === actionGeneration) setError(reason instanceof TypeError || reason instanceof DOMException
           ? "请求修改的结果待核对，请刷新审阅状态。" : reason instanceof Error ? reason.message : "请求修改失败");
@@ -404,12 +407,15 @@ export default function ChangeSetDialog({
             </span>
           ) : null}
           <button className="workspace-button" onClick={onClose} type="button">关闭</button>
+          {detail?.status === "pending_review" && detail.can_review ?
+            <button className="workspace-button" type="button" disabled={restoring || noteTooLong || !reviewNote.trim()}
+              onClick={() => void runAction(() => requestModification(true))}>仅保存意见</button> : null}
           {detail?.status === "changes_requested" && onAskAgent && detail.review_note && detail.can_review ?
             <button className="workspace-button workspace-button--primary" type="button" disabled={restoring}
               onClick={() => void runAction(requestModification)}>同步后继续修改</button> : null}
           {changeSet && (changeSet.source !== "durable" || changeSet.reviewStatus === "pending_review") &&
             <button className="workspace-button" type="button"
-              disabled={restoring || noteTooLong || (changeSet.source === "durable" ? !detail?.can_review : !onAskAgent)}
+              disabled={restoring || noteTooLong || (!onAskAgent || (changeSet.source === "durable" && (!detail?.can_review || !detail.base_is_current)))}
               onClick={() => void runAction(requestModification)}>
               {busy === "modify" ? "正在提交修改意见…" : "请求修改"}
             </button>}

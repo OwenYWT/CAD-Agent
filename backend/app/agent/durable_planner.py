@@ -286,6 +286,11 @@ def _drawing_dimensions(plan: CADPlan, objective: str) -> DesignQuestion | None:
     return None
 
 
+def _drawing_formats(formats):
+    # DXF is the measured geometry, including when the requested rendering is SVG.
+    return ('dxf', 'svg') if 'svg' in formats else ('dxf',)
+
+
 class DurableAgentPlanner:
     """Create an execution-free durable plan from existing planning assets."""
 
@@ -482,7 +487,7 @@ class DurableAgentPlanner:
             ),
         )
         formats = (
-            ("dxf",)
+            _drawing_formats(output_formats)
             if plan.part_type == "profile_2d"
             else tuple(output_formats)
         )
@@ -755,7 +760,7 @@ class DurableAgentPlanner:
                     kind="modify",
                     description=modification.description,
                     affected_object_ids=("part-main",),
-                    output_formats=tuple(output_formats),
+                    output_formats=_drawing_formats(output_formats) if drawing else tuple(output_formats),
                 ),
             ),
             confirmation_policy=ConfirmationPolicy.REQUIRED,

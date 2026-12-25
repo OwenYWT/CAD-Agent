@@ -390,13 +390,15 @@ def verify_design_selection(brief, base_revision_id, manifests, evidence):
             manifest = by_id[manifest_id]
             files = [o for o in manifest['outputs'] if o['format'] in {'step', 'stl', 'dxf'}]
             if not any(o['format'] == 'step' for o in files):
-                files.extend(o for o in manifest.get('verification_outputs', ()) if o['format'] == 'step')
+                files.extend(o for o in manifest.get('verification_outputs', ()) if o['format'] in {'step', 'dxf'})
             if (not files or sorted(o['sha256'] for o in files) !=
                     sorted(a['sha256'] for a in report.get('artifacts', ()))):
                 raise CandidateSealVerificationError('measurement does not match selected artifacts')
             if contract and (report.get('acceptance') or {}).get('contract_sha256') != contract.digest():
                 raise CandidateSealVerificationError('measurement does not match reviewed contract')
-            if not contract and report.get('expected_dimensions_mm') != state.drawing_dimensions:
+            if not contract and (report.get('expected_dimensions_mm') != state.drawing_dimensions
+                    or tuple(report.get('drawing_checks', ())) != state.drawing_checks
+                    or any(o.evidence == 'unverified' for o in state.obligations.values())):
                 raise CandidateSealVerificationError('drawing targets do not match the reviewed design')
             if geometry_preview_allowed(report):
                 previews.add(manifest_id)

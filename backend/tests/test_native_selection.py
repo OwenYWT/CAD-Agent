@@ -114,3 +114,13 @@ def test_unique_edge_does_not_authorize_resizing_an_entire_multi_hole_feature():
         {'op_id':'export','action':'document.export','args':{'formats':['fcstd','step'],'basename':'model'}}]})
     with pytest.raises(SelectionError,match='子元素'):
         validate_selected_operations(plan,state)
+
+
+def test_measured_face_does_not_grant_an_unexecutable_write_scope():
+    _, projection, selection = example()
+    selector = dict(revision_id=str(selection.revision_id), object_name='Hole', subelement_kind='face',
+                    geometry='planar', axis='x', extreme='max')
+    projection['features'][1]['topology_bindings'] = [selector]
+    selected = SelectionContextV1.model_validate({**selection.model_dump(), 'topology_selector': selector})
+    with pytest.raises(SelectionError, match='测量'):
+        freeze_selection(projection, selected, revision_id=selection.revision_id, state_version=2, objective='修改选区')

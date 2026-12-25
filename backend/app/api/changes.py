@@ -10,6 +10,7 @@ from app.api.auth import get_durable_principal
 from app.domain.identity import PrincipalContext
 from app.models.schemas import (
     ChangeSetActionResponse,
+    ChangeSetModificationRequest,
     ChangeSetRequiredNoteRequest,
     ChangeSetReviewRequest,
 )
@@ -186,17 +187,20 @@ async def reject_change(
 )
 async def request_change(
     change_set_id: UUID,
-    body: ChangeSetRequiredNoteRequest,
+    body: ChangeSetModificationRequest,
     principal: PrincipalContext = Depends(get_durable_principal),
 ):
     try:
         workflow_id = await change_set_workflow_id(principal, change_set_id)
         result = await request_change_set_modification(
+            note_only=body.note_only,
             tenant_id=principal.tenant_id,
             reviewer_principal_id=principal.principal_id,
             change_set_id=change_set_id,
             review_note=body.note,
         )
+        if body.note_only:
+            return result
         record_change_set_transition(
             _evaluation_transition_payload(workflow_id, result),
             "changes_requested",

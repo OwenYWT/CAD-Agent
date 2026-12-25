@@ -1018,3 +1018,68 @@ async def test_independent_objections_can_refine_the_same_measurement_without_ch
     assert len(turns[5]['review_history']) == 2
     assert plan.design_brief.acceptance.checks[0].pattern.count == 2
     assert plan.design_brief.design_state.active[0].values_mm == {}
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('formats', [('svg',), ('dxf', 'svg')])
+async def test_drawing_steps_collect_reviewed_files_and_measure_dxf(formats):
+    turns = proposals()
+    item = turns[0][1]['obligations'][0]
+    item.pop('measurements')
+    item.update(evidence='drawing', drawing_keys=['y'])
+    turns[0][1]['drawing_dimensions'] = {'y': 50}
+    turns[1][1].update(part_type='profile_2d')
+    plan, effective = await plan_requirements(provider(*turns), request(output_formats=formats), [])
+    step, = DurableAgentPlanner().compose_generation('板宽50mm', plan, decomposition=None,
+                                                      output_formats=effective).steps
+    assert set(step.output_formats) == {'dxf', 'svg'}
+
+
+@pytest.mark.asyncio
+async def test_new_annotations_replan_without_reusing_unapproved_draft():
+    saved = []
+    async def save(draft):
+        saved.append(draft.model_dump(mode='json'))
+    task = request(operation='modify', modeling_backend='freecad', expected_state_version=7)
+    base = {'revision_id': str(task.expected_base_revision_id), 'feature_annotations': []}
+    await plan_requirements(provider(*proposals()), task, [], base_state=base, save_draft=save)
+    annotated = dict(base, feature_annotations=[dict(kernel_name='Box', role='支撑板')])
+    new = provider(*proposals())
+    await plan_requirements(new, task, [], base_state=annotated, document={'features': [{'user_role':'支撑板'}]},
+                            resume=saved[0])
+    assert len(new._client.requests) == 3
+    assert '支撑板' in new._client.requests[0]['messages'][1]['content']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('formats', [('svg',), ('dxf', 'svg'), ('dxf',)])
+async def test_seal_requires_the_reviewed_dxf_even_when_only_svg_is_published(formats):
+    from app.services.artifact_commit import CandidateSealVerificationError, canonical_sha256, verify_design_selection
+    text = "一块高50毫米的闭合切割轮廓"
+    inspection, design, review = proposals(text=text)
+    inspection[1].update(drawing_checks=['cut_profile'], drawing_dimensions={'y': 50})
+    obligation = inspection[1]['obligations'][0]
+    obligation.pop("measurements")
+    obligation.update(evidence="drawing", drawing_keys=["y", "cut_profile"])
+    design[1].update(part_type="profile_2d",output_formats=formats)
+    req = request(text)
+    plan, effective = await plan_requirements(provider(inspection, design, review), req, [])
+    assert effective == formats
+    brief = plan.design_brief.model_dump(mode='json')
+    files = dict(dxf=dict(format='dxf',sha256='a'*64), svg=dict(format='svg',sha256='b'*64))
+    manifest = dict(id=uuid4(),manifest=dict(outputs=[files[f] for f in formats],
+        verification_outputs=[] if "dxf" in formats else [files["dxf"]]))
+    geometry = dict(outcome='passed',artifacts=[dict(files['dxf'])],
+                    expected_dimensions_mm={'y': 50},drawing_checks=['cut_profile'])
+
+    def seal():
+        verify_design_selection(brief, req.expected_base_revision_id, [manifest], [
+            dict(gate='geometry',staging_manifest_id=manifest['id'],evidence=geometry,outcome='passed',
+                 evidence_hash=canonical_sha256(geometry))])
+    seal()
+    geometry["drawing_checks"] = []
+    with pytest.raises(CandidateSealVerificationError):
+        seal()
+    geometry["drawing_checks"] = ['cut_profile']
+    geometry["artifacts"] = [files['svg']]
+    with pytest.raises(CandidateSealVerificationError):
+        seal()

@@ -126,7 +126,7 @@ export function AccountPanel({ user, onUserUpdate, onLogout }: AccountPanelProps
   const deleteAccount = async () => {
     if (!window.confirm("确认注销当前账号？此操作不可恢复。")) return;
     try {
-      await deleteAuthAccount();
+      await deleteAuthAccount(user.id);
     } catch (err) {
       setError(translate(err instanceof Error ? err.message : "注销账号失败"));
     }

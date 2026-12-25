@@ -377,14 +377,22 @@ async def test_reject_and_request_change_never_advance_branch():
         with_artifact=True,
         validation_status="pending",
     )
-    result = await request_change_set_modification(
-        tenant_id=requested["owner"].tenant_id,
-        reviewer_principal_id=requested["owner"].principal_id,
-        change_set_id=requested["change_set_id"],
-        review_note="补充 DFM 证据",
-    )
-    assert result.status == "changes_requested"
-    with pytest.raises(ChangeSetStateConflict):
+    # A STEP-only fixture has no editable source. Keep the candidate pending.
+    args = dict(tenant_id=requested["owner"].tenant_id,
+                reviewer_principal_id=requested["owner"].principal_id,
+                change_set_id=requested["change_set_id"], review_note="补充 DFM 证据")
+    with pytest.raises(ValueError, match="可编辑来源"):
+        await request_change_set_modification(**args)
+    result = await request_change_set_modification(**args, note_only=True)
+    assert result.status == "pending_review"
+    owner = requested["owner"]
+    async with tenant_transaction(owner.tenant_id, owner.principal_id) as connection:
+        note = (await connection.execute(text("""
+            SELECT review_note, reviewed_at, reviewed_by_principal_id
+            FROM change_sets WHERE id=:id
+        """), {"id": requested["change_set_id"]})).one()
+        assert tuple(note) == (args["review_note"], None, None)
+    with pytest.raises(ValidationRequired):
         await accept_change_set(
             tenant_id=requested["owner"].tenant_id,
             reviewer_principal_id=requested["owner"].principal_id,

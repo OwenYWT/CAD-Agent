@@ -1,34 +1,33 @@
 """Three-way semantic evidence from immutable revision checkpoints."""
-from collections import deque
 
 from app.services.document_rebase import ParameterRebaseConflict, prove_independent_parameter_edit
 
 
 def common_ancestor(nodes, left, right):
-    def distances(start):
-        result = {}; queue = deque([(start, 0)])
-        while queue:
-            revision, distance = queue.popleft()
-            if revision in result:
-                continue
-            if revision not in nodes:
-                raise ValueError('分支历史不完整，无法确认共同修订')
-            result[revision] = distance
-            node = nodes[revision]
-            for parent in set(filter(None, (node['parent_revision_id'], node.get('fork_source'), node.get('merge_source')))):
-                queue.append((parent, distance + 1))
-        return result
-    a, b = distances(left), distances(right)
-    shared = set(a) & set(b)
+    def parents(revision):
+        if revision not in nodes:
+            raise ValueError('分支历史不完整，无法确认共同修订')
+        node = nodes[revision]
+        return {key for key in (node['parent_revision_id'], node.get('fork_source'), node.get('merge_source')) if key}
+
+    def ancestors(start):
+        seen, stack = set(), [start]
+        while stack:
+            revision = stack.pop()
+            if revision not in seen:
+                seen.add(revision)
+                stack.extend(parents(revision))
+        return seen
+
+    shared = ancestors(left) & ancestors(right)
     if not shared:
         raise ValueError('分支没有可确认的共同修订')
-    # Criss-cross histories need a virtual merge base; do not silently pick one.
-    score = lambda revision: (max(a[revision], b[revision]), a[revision] + b[revision])
-    best = min(map(score, shared))
-    candidates = [r for r in shared if score(r) == best]
+    # Common ancestry is transitively closed. Every non-maximal shared
+    # revision is a direct parent of at least one other shared revision.
+    candidates = shared - {parent for key in shared for parent in parents(key)}
     if len(candidates) != 1:
-        raise ValueError('存在多个同等共同修订，当前无法自动确定合并基准')
-    return candidates[0]
+        raise ValueError('存在多个同等共同修订或历史有环，无法自动确定合并基准')
+    return candidates.pop()
 
 
 def semantic_changes(before, after):

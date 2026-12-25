@@ -576,6 +576,7 @@ class DurableAttemptSnapshot(BaseModel):
 
 class DurableStepSnapshot(BaseModel):
     id: UUID
+    plan_step_key: str | None = None
     step_key: str
     step_index: int
     kind: str
@@ -653,6 +654,10 @@ class ChangeSetReviewRequest(BaseModel):
 
 class ChangeSetRequiredNoteRequest(BaseModel):
     note: str = Field(min_length=1, max_length=4000)
+
+
+class ChangeSetModificationRequest(ChangeSetRequiredNoteRequest):
+    note_only: bool = False
 
 
 class ChangeSetActionResponse(BaseModel):

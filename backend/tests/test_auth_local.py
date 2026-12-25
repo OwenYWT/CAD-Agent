@@ -186,6 +186,22 @@ def test_logout_revokes_token(client):
     assert client.get("/api/auth/me", headers=headers).status_code == 401
 
 
+@pytest.mark.parametrize("operation", ["logout", "account"])
+def test_account_operation_must_match_displayed_subject(client, operation):
+    first = _register(client, "13800000013")
+    second = _register(client, "13800000014")
+    headers = {"Authorization": f"Bearer {second['token']}", "X-Expected-User-Id": first["user"]["id"]}
+    method = "POST" if operation == "logout" else "DELETE"
+    mismatch = client.request(method, f"/api/auth/{operation}", headers=headers)
+    assert mismatch.status_code == 409
+    for session in [first, second]:
+        auth = {"Authorization": f"Bearer {session['token']}"}
+        assert client.get("/api/auth/me", headers=auth).status_code == 200
+    headers["X-Expected-User-Id"] = second["user"]["id"]
+    assert client.request(method, f"/api/auth/{operation}", headers=headers).status_code == 200
+    assert client.get("/api/auth/me", headers=headers).status_code == 401
+
+
 def test_refresh_rotates_and_old_token_dies(client):
     sess = _register(client, "13800000014")
     old = sess["token"]

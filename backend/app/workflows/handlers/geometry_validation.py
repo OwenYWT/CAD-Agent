@@ -59,7 +59,7 @@ async def agent_validate_geometry(payload: dict[str, Any], *, backend: Execution
             raise ApplicationError('geometry validation manifest does not exist', type='agent_geometry_manifest_missing', non_retryable=True)
         bound_outputs = [item for item in bound_manifest.get('outputs', ()) if item.get('format') in {'step','stl','dxf'}]
         if not any(item['format']=='step' for item in bound_outputs):
-            bound_outputs += [item for item in bound_manifest.get('verification_outputs', ()) if item.get('format')=='step']
+            bound_outputs += [item for item in bound_manifest.get('verification_outputs', ()) if item.get('format') in {'step', 'dxf'}]
         measurement_context = {'schema_version':'measurement-context.v1',
             'base_revision_id':str(request.expected_base_revision_id), 'checkpoint_manifest_id':str(manifest_id),
             'artifact_sha256s':[item['sha256'] for item in bound_outputs]}
@@ -175,9 +175,9 @@ async def agent_validate_geometry(payload: dict[str, Any], *, backend: Execution
     # Delivery choice is not an input policy for independent BRep measurements.
     # Internal inputs are in the same immutable execution manifest, but are not
     # published as requested exports or added to the document's download list.
-    if acceptance is not None and not any(item['format'] == 'step' for item in model_outputs):
+    if not any(item['format'] in {'step', 'dxf'} for item in model_outputs):
         model_outputs += tuple(dict(item) for item in manifest.get('verification_outputs', ())
-                               if item.get('format') == 'step')
+                               if item.get('format') == ('step' if acceptance else 'dxf'))
     if not model_outputs:
         raise ApplicationError(
             "geometry validation requires STEP, STL, or DXF output",

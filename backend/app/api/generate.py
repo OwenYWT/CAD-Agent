@@ -17,6 +17,7 @@ from app.models.schemas import GenerateRequest, GenerateResponse, ModifyRequest
 from app.principal_context import current_principal
 from app.repositories.revisions import StaleBaseRevision
 from app.services.run_state import IdempotencyConflict
+from app.services.cloud_documents import DocumentConflict
 from app.services.durable_submission import (
     submit_durable_workflow,
     wait_for_compatibility_response,
@@ -97,7 +98,7 @@ async def generate(req: GenerateRequest, request: Request, api_key: str | None =
                 content=response.model_dump(mode="json"),
             )
         return response
-    except (StaleBaseRevision, IdempotencyConflict) as exc:
+    except (StaleBaseRevision, IdempotencyConflict, DocumentConflict) as exc:
         return submission_conflict_response(exc)
     except (KeyError, PermissionError) as exc:
         return JSONResponse(
@@ -199,7 +200,7 @@ async def modify(req: ModifyRequest, request: Request, api_key: str | None = Dep
                 error=exc.public_error(),
             ).model_dump(mode="json"),
         )
-    except (StaleBaseRevision, IdempotencyConflict) as exc:
+    except (StaleBaseRevision, IdempotencyConflict, DocumentConflict) as exc:
         return submission_conflict_response(exc)
     except (KeyError, PermissionError) as exc:
         return JSONResponse(

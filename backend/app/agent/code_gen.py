@@ -129,7 +129,7 @@ class CodeGenerator(LazyLLMClient):
         user_content = (
             f"{self._request_context(plan, conversation)}"
             f"方案约束: {plan.constraints}\n"
-            f"交付: 1 份 DXF，包含全部要求的视图\n"
+            f"建模输出为一份 DXF，包含全部要求的视图。执行器负责渲染及筛选交付格式。\n"
             f"尺寸: {plan.dimensions}\n"
             f"特征: {plan.features}\n"
         )

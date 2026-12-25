@@ -84,3 +84,26 @@ def test_bridge_does_not_advertise_unimplemented_hardware_or_execute_commands():
     value={'protocol':'cad-local-bridge.v1','version':'1.0.0','hostname':'local','target_label':'CAD'}
     for changes in ({'capabilities':['serial_execute']},{'command':'rm'},{'capabilities':['arbitrary_plugins']}):
         with pytest.raises(ValidationError):BridgeClientInfo.model_validate({**value,**changes})
+
+@pytest.mark.parametrize('roles', [('fcstd', 'bom_source'), ('fcstd', 'fcstd'), ('bom_source',)])
+def test_release_resolves_exactly_one_model_role_and_verifies_source(roles):
+    raw, delivery = archive_fixture()
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        manifest = json.loads(archive.read('manifest.json'))
+        model = archive.read('design.FCStd')
+    manifest['files'] = []
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, 'w') as archive:
+        for name, role in zip(('A-01.FCStd', 'bom-source.FCStd'), roles):
+            manifest['files'].append(dict(path=name, role=role, size_bytes=len(model), sha256=hashlib.sha256(model).hexdigest()))
+            archive.writestr(name, model)
+        data = json.dumps(manifest).encode()
+        archive.writestr('manifest.json', data)
+    raw = stream.getvalue()
+    delivery.update(archive_size_bytes=len(raw), archive_sha256=hashlib.sha256(raw).hexdigest(),
+                    manifest_sha256=hashlib.sha256(data).hexdigest())
+    if roles.count('fcstd') == 1:
+        assert bridge.verified_archive(raw, delivery)[1]['A-01.FCStd'] == model
+    else:
+        with pytest.raises(bridge.BridgeError):
+            bridge.verified_archive(raw, delivery)

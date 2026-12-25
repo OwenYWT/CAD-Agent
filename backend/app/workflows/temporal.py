@@ -23,7 +23,8 @@ from app.models.workflow_requests import (
     McadCheckRequest
 )
 from app.models.native_modification import (FreeCADParameterUpdateV1, FreeCADNativeEditV1, FreeCADStructuredModificationV1)
-from app.services.workflow_dispatch import persist_dispatch, start_dispatch, acknowledge_dispatch
+from app.services.workflow_dispatch import (persist_dispatch, start_dispatch, acknowledge_dispatch,
+    persist_cancellation, acknowledge_cancellation)
 from app.config import settings
 from app.services.workflow_admission import create_document_workflow, native_import_is_queued, generation_snapshot_version
 from app.services.run_state import (
@@ -521,13 +522,18 @@ async def cancel_mcad_workflow(
         )
         if status in {"succeeded", "failed", "cancelled", "timed_out"}:
             return
+        agent = str(workflow_kind).startswith("mcad.agent.v2")
+        intent = await persist_cancellation(
+            connection, tenant_id=tenant_id, workflow_id=workflow_run_id, reason=reason,
+            temporal_id=(temporal_check_workflow_id(workflow_run_id)
+                         if workflow_kind in {"mcad.check", "mcad.engineering"}
+                         else temporal_agent_v2_workflow_id(workflow_run_id) if agent
+                         else temporal_workflow_id(workflow_run_id)),
+            task_queue=settings.temporal_agent_v2_task_queue if agent else settings.temporal_task_queue,
+        )
+    if intent is None:
+        return
     client = await get_temporal_client()
-    workflow_id = (
-        temporal_check_workflow_id(workflow_run_id)
-        if workflow_kind in {"mcad.check", "mcad.engineering"}
-        else temporal_agent_v2_workflow_id(workflow_run_id)
-        if str(workflow_kind).startswith("mcad.agent.v2")
-        else temporal_workflow_id(workflow_run_id)
-    )
-    handle = client.get_workflow_handle(workflow_id)
-    await handle.signal("cancel_requested", reason[:4000])
+    await client.get_workflow_handle(intent["temporal_id"]).signal("cancel_requested", intent["reason"])
+    async with tenant_transaction(tenant_id, principal_id) as connection:
+        await acknowledge_cancellation(connection, workflow_run_id)

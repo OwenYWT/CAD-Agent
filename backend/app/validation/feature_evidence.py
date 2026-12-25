@@ -23,7 +23,7 @@ def observation_signature(observations: list) -> tuple[str, ...]:
             # Surface inventories encode one entry per face in parallel arrays.
             # Keep each size and radial profile paired with its center, and
             # preserve the coordinate order within each vector.
-            keys = [key for key in ('centers', 'sizes', 'radial') if key in item]
+            keys = [key for key in ('centers', 'sizes', 'radial', 'cylinder_diameters') if key in item]
             if all(isinstance(item[key], list) for key in keys) and len({len(item[key]) for key in keys}) == 1:
                 faces = zip(*(item[key] for key in keys))
                 item = {**{key: val for key, val in item.items() if key not in keys},
@@ -45,7 +45,14 @@ def failed_measurement_signature(evidence: Sequence[Mapping[str, Any]]) -> str |
         inventory = details.get('hole_inventory') or {}
         passages = [{k:v for k, v in item.items() if k not in ('face_indices', 'through_evidence')}
                     for item in inventory.get('passages', ()) if isinstance(item, dict)]
-        observed.append((row['check_id'], row['measured'], observation_signature(details.get('observations') or []),
+        measured = row['measured']
+        # Position residuals follow the requested points, not the passage order.
+        if (passages and len(passages) == len(measured) and row.get('method') in {
+                'concave_cylindrical_passages', 'complete_shaft_and_exterior_connected_end_sections',
+                'certified_hole_inventory_quantified_partition'}):
+            passages = [dict(passage, reading=value) for passage, value in zip(passages, measured)]
+            measured = []
+        observed.append((row['check_id'], measured, observation_signature(details.get('observations') or []),
                          observation_signature(passages)))
     if not observed:
         return None

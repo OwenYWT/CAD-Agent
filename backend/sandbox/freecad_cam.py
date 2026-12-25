@@ -61,16 +61,23 @@ def contour_milling(shape, params, directory):
     points=points[start:]+points[:start];points.append(points[0])
     lead=App.Vector(bb.XMax+stock_margin+radius+safe_height,points[0].y,bb.ZMax)
     path_xy=[lead,*points,lead]
+    stock = Part.makePlane(bb.XLength + 2*stock_margin, bb.YLength + 2*stock_margin,
+                           App.Vector(bb.XMin-stock_margin, bb.YMin-stock_margin, bb.ZMax))
+    min_stock_clearance = float('inf')
     min_clearance=float('inf')
     for a,b in zip(path_xy,path_xy[1:]):
         # Verify the rounded coordinates actually emitted in the NC file.
         a=App.Vector(round(a.x-origin[0],6)+origin[0],round(a.y-origin[1],6)+origin[1],bb.ZMax)
         b=App.Vector(round(b.x-origin[0],6)+origin[0],round(b.y-origin[1],6)+origin[1],bb.ZMax)
         if (a-b).Length<=1e-9:continue
-        distance=Part.makeLine(a,b).distToShape(outline)[0]
+        segment = Part.makeLine(a,b)
+        distance = segment.distToShape(outline)[0]
+        min_stock_clearance = min(min_stock_clearance, segment.distToShape(stock)[0]-radius)
         min_clearance=min(min_clearance,distance-radius)
         if distance+1e-6<radius+allowance:
             raise EngineeringError('cam_target_gouge','实际输出的刀具轨迹侵入原生目标轮廓，拒绝发布程序')
+    if min_stock_clearance >= -1e-6:
+        raise EngineeringError('cam_no_stock_removal', '输出刀路没有可验证的毛坯切入量，请复核毛坯、留量和弦差')
     passes=math.ceil(height/stepdown)
     if passes>256 or passes*(len(path_xy)+4)>200000:
         raise EngineeringError('cam_path_budget','轴向层数或路径段数超过预算')
@@ -119,6 +126,7 @@ def contour_milling(shape, params, directory):
         'chord_tolerance_mm':tolerance,'stock_margin_mm':stock_margin,
         'declared_stock_bounds_mm':[bb.XMin-stock_margin,bb.YMin-stock_margin,bb.ZMin,bb.XMax+stock_margin,bb.YMax+stock_margin,bb.ZMax],
         'passes':passes,'depths_mm':[v-origin[2] for v in depths],'segments':len(trajectory)-1,
+        'minimum_stock_clearance_mm':min_stock_clearance,
         'minimum_target_clearance_mm':min_clearance,'feed_path_length_mm':distance_by_motion['feed'],
         'rapid_path_length_mm':distance_by_motion['rapid'],'feed_time_seconds':feed_seconds,
         'internal_loops_not_machined':len(face.Wires)-1,'verified_target_prism_volume_difference_mm3':difference,

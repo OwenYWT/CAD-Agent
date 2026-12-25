@@ -116,6 +116,11 @@ def final_solid_objects(document, *, export_scope=True):
     return result
 
 
+def precise_bounds(shape):
+    """Kernel extrema in the supplied shape frame, independent of display meshes."""
+    return shape.optimalBoundingBox(False)
+
+
 def _shape_state(shape: Any) -> dict[str, Any] | None:
     if shape is None or bool(getattr(shape, "isNull", lambda: True)()):
         return None
@@ -127,7 +132,7 @@ def _shape_state(shape: Any) -> dict[str, Any] | None:
         "area": float(getattr(shape, "Area", 0.0)),
         "volume": float(getattr(shape, "Volume", 0.0)),
     }
-    bounds = getattr(shape, "BoundBox", None)
+    bounds = precise_bounds(shape) if hasattr(shape, "optimalBoundingBox") else None
     if bounds is not None:
         points = [[float(getattr(bounds, axis + end)) for axis in "XYZ"] for end in ("Min", "Max")]
         if all(math.isfinite(value) for point in points for value in point):

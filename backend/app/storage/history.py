@@ -588,6 +588,20 @@ async def get_model_snapshot(
     return _snapshot_from_row(row) if row else None
 
 
+async def authorized_model_snapshot(snapshot_id: str, user_id: str | None, *,
+                                    include_artifact_fingerprints: bool = False) -> dict | None:
+    if settings.durable_control_plane_enabled:
+        from app.storage import postgres_history
+
+        return await postgres_history.authorized_model_snapshot(
+            snapshot_id, user_id,
+            include_artifact_fingerprints=include_artifact_fingerprints,
+        )
+    if not await snapshot_belongs_to_user(snapshot_id, user_id):
+        return None
+    return await get_model_snapshot(snapshot_id, include_artifact_fingerprints=include_artifact_fingerprints)
+
+
 async def snapshot_belongs_to_user(snapshot_id: str, user_id: str | None) -> bool:
     if settings.durable_control_plane_enabled:
         from app.storage import postgres_history
@@ -659,12 +673,11 @@ async def restore_model_snapshot(snapshot_id: str, user_id: str | None = None) -
 
 
 async def diff_model_snapshots(from_snapshot_id: str, to_snapshot_id: str, user_id: str | None = None) -> dict | None:
-    if not await snapshot_belongs_to_user(from_snapshot_id, user_id):
+    before = await authorized_model_snapshot(from_snapshot_id, user_id, include_artifact_fingerprints=True)
+    if before is None:
         return None
-    if not await snapshot_belongs_to_user(to_snapshot_id, user_id):
-        return None
-    before = await get_model_snapshot(from_snapshot_id, include_artifact_fingerprints=True)
-    after = await get_model_snapshot(to_snapshot_id, include_artifact_fingerprints=True)
+    after = before if from_snapshot_id == to_snapshot_id else await authorized_model_snapshot(
+        to_snapshot_id, user_id, include_artifact_fingerprints=True)
     if before is None or after is None:
         return None
 

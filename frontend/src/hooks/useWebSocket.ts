@@ -94,7 +94,7 @@ export function useWebSocket() {
   const cancelLock = useRef<string | null>(null);
   const [cancel, setCancel] = useState<{id:string; error?:string} | null>(null);
   const taskStatus = useSessionStore(state => state.panels.find(p => p.id === activePanelId)?.durable?.taskStatus);
-  const cancellable = !!durableWorkflowRunId && ["running","pending","planning","waiting_confirmation"].includes(taskStatus || "");
+  const cancellable = !!durableWorkflowRunId && ["running","pending","planning","waiting_confirmation","cancelling"].includes(taskStatus || "");
   const reconnect = useCallback(() => {
     reconnectAttemptRef.current = 0;
     setRefresh(n => n + 1);
@@ -578,7 +578,7 @@ export function useWebSocket() {
     const active = useSessionStore.getState().getActivePanel();
     if (!cancellable || !durableWorkflowRunId || active.submissionPending ||
         active.durable?.workflowRunId !== durableWorkflowRunId ||
-        !["running","pending","planning","waiting_confirmation"].includes(active.durable.taskStatus || "") ||
+        !["running","pending","planning","waiting_confirmation","cancelling"].includes(active.durable.taskStatus || "") ||
         cancelLock.current === durableWorkflowRunId || (cancel?.id === durableWorkflowRunId && !cancel.error)) return;
     cancelLock.current = durableWorkflowRunId;
     const request = {id:durableWorkflowRunId};

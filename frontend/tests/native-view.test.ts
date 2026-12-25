@@ -79,3 +79,12 @@ test("draft guard keeps values until explicit discard, then switches once", () =
   assert.equal(discarded,1); assert.equal(switched,1);
   assert.deepEqual(useDraftGuardStore.getState().drafts,{});
 });
+
+test("a historical view cannot publish the unseen committed head", () => {
+  const current = {...head,can_commit:true};
+  for(const mode of ["candidate","history"] as const) {
+    const view = viewIdentity(current,{mode,revisionId:"old"});
+    assert.equal(projectViewedDocument(current,view,evidence,true)?.can_commit,false);
+  }
+  assert.equal(projectViewedDocument(current,viewIdentity(current),null,true)?.can_commit,true);
+});

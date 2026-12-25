@@ -521,3 +521,26 @@ def test_modify_part_rejects_mismatched_revision_identity(client, durable_ws):
         message = socket.receive_json()
     assert message["data"]["error"]["type"] == "PartContextMismatchError"
     assert durable_ws.calls["submit"] == []
+
+
+@pytest.mark.parametrize('target, trusted, allowed', [('bolt-2', True, True), ('bolt-2', False, False), ('forged', True, False)])
+def test_same_name_part_edit_requires_persisted_target(client, durable_ws, target, trusted, allowed):
+    parts = [{"name":"Bolt", "part_id":"bolt", "position":[0,0,0]},
+             {"name":"Bolt", "part_id":"bolt-2", "position":[40,0,0]}]
+    source = TrustedBaseSource(kind="fcstd_artifact", source_id=uuid4(), sha256="f"*64)
+    durable_ws.inventory["value"] = SimpleNamespace(fcstd=(source,), cadquery=(), assembly_parts=parts if trusted else [])
+    identity = _identity()
+    with client.websocket_connect("/ws/session-part-duplicate") as socket:
+        socket.send_json({"type":"modify_part","panel_id":"panel-part-duplicate","part_name":"Bolt",
+            "part_id":target, "instruction":"increase width by 2 mm",
+            "base_revision_id":identity["expected_base_revision_id"], **identity,
+            "assembly_parts":[parts[0],dict(parts[1],part_id=target,position=[88,0,0])]})
+        reply = socket.receive_json()
+    if allowed:
+        assert reply["type"] == "task_submitted"
+        submitted = durable_ws.calls["submit"][0][1]
+        assert "bolt-2" in submitted["objective"] and "40" in submitted["objective"]
+        assert "88" not in submitted["objective"]
+    else:
+        assert reply["data"]["error"]["type"] == "PartContextMismatchError"
+        assert not durable_ws.calls["submit"]

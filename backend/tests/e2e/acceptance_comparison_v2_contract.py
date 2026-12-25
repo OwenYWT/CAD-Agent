@@ -232,3 +232,57 @@ for x in [-15, 0, 15]:
     ribs = ribs.fuse(cq.Solid.makeBox(2, 42, 11, cq.Vector(x-1, -21, 6)))
 assert verify_feature_pattern(ribs, dict(feature='projection', count=3, width=2, depth=11))
 assert not verify_feature_pattern(ribs, dict(feature='projection', count=4, width=2, depth=11))
+
+
+def test_cut_profile_and_linework_have_distinct_obligations(tmp_path, defect):
+    import ezdxf
+    doc = ezdxf.new(units=ezdxf.units.MM)
+    entities = doc.modelspace()
+    entities.add_lwpolyline([(0, 0), (100, 0), (100, 50), (0, 50)], close=defect != 'open')
+    entities.add_circle((20, 25), 3)
+    entities.add_circle(({'coincident': 20, 'outside': 99, 'separate': 110, 'intersect': 24}.get(defect, 80), 25), 3)
+    path = tmp_path / 'plate.dxf'
+    doc.saveas(path)
+    def validate(checks, expected):
+        return validate_geometry_files([{'role': 'drawing', 'format': 'dxf', 'path': path}],
+            expected_dimensions=expected, measurement_context={'drawing_checks': checks})['outcome']
+    assert validate([], {'y': 50}) == 'passed'
+    assert validate([], {'y': 49}) == 'failed'
+    assert validate(['cut_profile'], {'y': 50, 'circle_count': 2}) == (
+        'passed' if defect == 'good' else 'failed')
+
+
+with tempfile.TemporaryDirectory() as folder:
+    for defect in ['open', 'coincident', 'outside', 'separate', 'intersect', 'good']:
+        test_cut_profile_and_linework_have_distinct_obligations(Path(folder), defect)
+
+assert not verify_feature_pattern(plate.fuse(cq.Solid.makeBox(10, 10, 13, cq.Vector(-5, -5, 6))),
+                                  dict(feature='projection', count=1, depth=13, diameter=10))
+sleeve = cq.Workplane('XY').circle(15).circle(10).extrude(10).val()
+assert not verify_feature_pattern(sleeve, dict(feature='outer_cylinder', diameter=20))
+assert verify_feature_pattern(sleeve, dict(feature='outer_cylinder', diameter=30))
+
+
+with tempfile.TemporaryDirectory() as folder:
+    import ezdxf
+    path = Path(folder) / 'bounds.dxf'
+    def check_drawing(doc, checks, dims):
+        doc.saveas(path)
+        return validate_geometry_files([{'role':'drawing','format':'dxf','path':path}],
+            expected_dimensions=dims, measurement_context={'drawing_checks':checks})['outcome']
+
+    for defect in ('none', 'shifted', 'trapezoid', 'text'):
+        doc = ezdxf.new(units=ezdxf.units.MM)
+        model = doc.modelspace()
+        outline = model.add_lwpolyline([(0,0),(45,0),(43 if defect=='trapezoid' else 45,20),(0,20)], close=True)
+        if defect == 'shifted':
+            outline.translate(2,0,0)
+        if defect == 'text':
+            model.add_text('label')
+        result = check_drawing(doc, ['cut_profile','rectangular_outline','no_annotations'], dict(min_x=0,min_y=0,x=45,y=20))
+        assert result == ('passed' if defect == 'none' else 'failed'), (defect, result)
+    for endpoint in [(45,0), (42,0), (45,1)]:
+        doc = ezdxf.new(units=ezdxf.units.MM)
+        doc.modelspace().add_line((-5,0),endpoint)
+        actual = check_drawing(doc, ['single_segment'], dict(min_x=-5,min_y=0,max_x=45,max_y=0))
+        assert actual == ('passed' if endpoint == (45,0) else 'failed')

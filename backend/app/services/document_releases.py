@@ -91,13 +91,16 @@ async def submit_release(context,document_id,submission:ReleaseSubmission):
             if source['size_bytes']+sum(r['size_bytes'] for r in references)+(drawing.size_bytes if drawing else 0)>128*1024*1024:
                 raise ValueError('所选发布输入超过 128 MiB 预算')
             design = await revision_design_context(conn, context.tenant_id, doc['project_id'], submission.expected_revision_id)
-            requirements = await conn.scalar(text("SELECT payload->'requirements' FROM task_events WHERE workflow_run_id=:id AND event_type='agent.requirements.completed' ORDER BY sequence LIMIT 1"), {'id': source['source_workflow_run_id']})
+            requirements = None if submission.options.selected_only else await conn.scalar(text("SELECT payload->'requirements' FROM task_events WHERE workflow_run_id=:id AND event_type='agent.requirements.completed' ORDER BY sequence LIMIT 1"), {'id': source['source_workflow_run_id']})
+            annotations = await annotation_context(conn,document_id)
+            if submission.options.selected_only:
+                annotations = [a for a in annotations if a.get('kernel_name') in submission.options.component_names]
             task=ReleaseTask(release_name=name,options=submission.options,delivery=delivery,
                 manufacturing_profile=design['manufacturing_profile'], requirements=requirements,
                 source={'document_id':document_id,'project_id':doc['project_id'],
                 'revision_id':submission.expected_revision_id,'state_version':submission.expected_state_version,
                 'fcstd_artifact_id':source['id'],'fcstd_sha256':source['sha256']},engineering_artifacts=references,
-                annotations=await annotation_context(conn,document_id))
+                annotations=annotations)
             if drawing:
                 await put_object(drawing.object_key(context.tenant_id, document_id, submission.expected_revision_id),
                                  raw_pdf, content_type='application/pdf', if_absent=True)

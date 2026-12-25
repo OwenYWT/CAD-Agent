@@ -345,7 +345,16 @@ async def test_viewer_presence_comments_and_tenant_isolation():
         await touch_presence(owner, branch.branch_id, client, None)
     collaboration = await collaboration_snapshot(owner, branch.branch_id)
     assert len(collaboration["comments"]) == 1 and len(collaboration["presence"]) == 1
+    with pytest.raises(PermissionError):
+        await enqueue(viewer, project, branch)
+    # Admission and execution protect against different races.
+    async def set_role(role):
+        async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+            await conn.execute(text("UPDATE project_memberships SET role=:role WHERE project_id=:p AND principal_id=:u"),
+                               {"p": project, "u": viewer.principal_id, "role": role})
+    await set_role("editor")
     job = await enqueue(viewer, project, branch)
+    await set_role("viewer")
     assert (await acquire_operation(viewer.tenant_id, viewer.principal_id, job.workflow_id))["error_code"] == "permission_denied"
 
 
@@ -509,3 +518,78 @@ async def test_deferred_generation_rechecks_cancel_version_and_permission_before
                            {"t":owner.tenant_id, "p":owner.principal_id})
     assert (await acquire_operation(*args, revoked, ready_version=0))["error_code"] == "permission_denied"
     assert await finish_operation(*args, revoked, allow_unqueued=True) == {"status":"unqueued"}
+
+
+async def test_deleted_project_revokes_document_snapshot_and_writes():
+    from app.storage.postgres_history import get_model_snapshot
+    owner, project, branch = await seed()
+    assert await document_snapshot(owner, branch.branch_id)
+    assert await get_model_snapshot(str(branch.revision_id), context=owner)
+    async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+        await conn.execute(text("UPDATE projects SET status='deleted' WHERE id=:id"), {"id": project})
+    with pytest.raises((PermissionError, KeyError)):
+        await document_snapshot(owner, branch.branch_id)
+    assert not await get_model_snapshot(str(branch.revision_id), context=owner)
+    with pytest.raises((PermissionError, KeyError)):
+        await enqueue(owner, project, branch)
+
+
+async def test_source_less_review_cannot_be_stranded_and_can_keep_note():
+    from app.services.change_sets import request_change_set_modification
+    owner, project, branch = await seed()
+    async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+        change = await create_candidate_change_set(conn, tenant_id=owner.tenant_id, project_id=project,
+            branch_id=branch.branch_id, expected_base_revision_id=branch.revision_id,
+            created_by_principal_id=owner.principal_id, objective="review",
+            idempotency_key=str(uuid4()), candidate_manifest={})
+    args = dict(tenant_id=owner.tenant_id, reviewer_principal_id=owner.principal_id,
+                change_set_id=change.change_set_id, review_note="keep the previous drawing")
+    with pytest.raises(ValueError, match="可编辑来源"):
+        await request_change_set_modification(**args)
+    result = await request_change_set_modification(**args, note_only=True)
+    assert result.status == "pending_review"
+    async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+        row = (await conn.execute(text("SELECT status, review_note FROM change_sets WHERE id=:id"),
+                                  {"id": change.change_set_id})).one()
+        assert tuple(row) == ("pending_review", args["review_note"])
+
+
+async def test_scene_lookup_needs_matching_revision_project_and_actual_digest():
+    import json
+    from app.services.document_geometry import scene_mesh_artifact
+    owner, project, branch = await seed()
+    blob, digest = uuid4(), "a" * 64
+    async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+        await conn.execute(text("""INSERT INTO document_geometry_blobs
+            (id,tenant_id,project_id,geometry_sha256,runtime_digest,lod,sha256,size_bytes,object_key,metadata)
+            VALUES(:id,:t,:p,:sha,'test','fine',:sha,120,'assembly/a','{}')"""),
+            {"id":blob, "t":owner.tenant_id, "p":project, "sha":digest})
+        scene = {"definitions":{"a":{"lods":{"fine":{"blob_id":str(blob),"sha256":digest},
+            "coarse":{"blob_id":str(blob),"sha256":"b"*64}}}}}
+        await conn.execute(text("""INSERT INTO document_scenes(tenant_id,document_id,revision_id,runtime_digest,projection)
+            VALUES(:t,:d,:r,'test',CAST(:s AS jsonb))"""),
+            {"t":owner.tenant_id,"d":branch.branch_id,"r":branch.revision_id,"s":json.dumps(scene)})
+    assert (await scene_mesh_artifact(owner, branch.branch_id, branch.revision_id, digest))["size_bytes"] == 120
+    for revision, sha in [(branch.revision_id, "b"*64), (uuid4(), digest)]:
+        with pytest.raises(KeyError):
+            await scene_mesh_artifact(owner, branch.branch_id, revision, sha)
+
+
+async def test_idle_polls_recheck_access_after_removal():
+    from app.services.event_relay import read_task_events
+    from app.services.durable_submission import _workflow_projection
+    owner, project, branch = await seed()
+    run = await enqueue(owner, project, branch)
+    first = await read_task_events(owner, run.workflow_id, after_sequence=0, limit=100)
+    assert first["events"] and not first["has_more"]
+    async def poll():
+        return await read_task_events(owner, run.workflow_id, after_sequence=first["next_cursor"], limit=100)
+    current = await poll()
+    assert not current["events"] and not current["has_more"] and current["earliest_sequence"] == first["earliest_sequence"]
+    assert "artifacts" not in await _workflow_projection(owner,run.workflow_id,poll=True)
+    async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+        await conn.execute(text("UPDATE projects SET status='deleted' WHERE id=:id"),{"id":project})
+    with pytest.raises(PermissionError):
+        await poll()
+    with pytest.raises(PermissionError):
+        await _workflow_projection(owner,run.workflow_id,poll=True)

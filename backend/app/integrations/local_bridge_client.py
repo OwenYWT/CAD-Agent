@@ -99,7 +99,16 @@ def verified_archive(raw,delivery):
                 content=archive.read(name)
                 if len(content)!=item['size_bytes'] or _hash(content)!=item['sha256']:raise BridgeError('发布文件完整性校验失败：'+name)
                 contents[name]=content;hashes[name]=item['sha256']
-            if 'design.FCStd' not in contents or hashes['design.FCStd']!=source['fcstd_sha256']:
+            models = [f['path'] for f in files if f.get('role') == 'fcstd']
+            if all('role' not in f for f in files) and 'design.FCStd' in expected:
+                models = ['design.FCStd']  # Original untyped v1 manifest.
+            if manifest.get('fcstd_scope') == 'selected components only':
+                if (models or not manifest.get('export_scope') or
+                        not {'step', 'stl', 'bom_source'} <= {f.get('role') for f in files} or
+                        any(f.get('role') != 'bom_source' and f['path'].lower().endswith('.fcstd') for f in files)):
+                    raise BridgeError('所选部件交付范围与清单不一致')
+            elif (len(models) != 1 or not models[0].lower().endswith('.fcstd')
+                    or hashes[models[0]] != source['fcstd_sha256']):
                 raise BridgeError('原生模型与发布修订的哈希不一致')
             return manifest,contents,hashes
     except (zipfile.BadZipFile,KeyError,TypeError,ValueError) as exc:raise BridgeError('发布包或清单结构无效') from exc

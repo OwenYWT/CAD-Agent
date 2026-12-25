@@ -632,7 +632,7 @@ class CursorExpired(RuntimeError):
         )
 
 
-async def _require_project_permission(
+async def require_project_permission(
     connection,
     *,
     context: PrincipalContext,
@@ -678,7 +678,7 @@ async def workflow_project_id(
         )
         if project_id is None:
             raise KeyError(workflow_run_id)
-        await _require_project_permission(
+        await require_project_permission(
             connection,
             context=context,
             project_id=project_id,
@@ -715,7 +715,7 @@ async def get_task_snapshot(
         ).mappings().one_or_none()
         if workflow is None:
             raise KeyError(workflow_run_id)
-        await _require_project_permission(
+        await require_project_permission(
             connection,
             context=context,
             project_id=workflow["project_id"],
@@ -741,6 +741,7 @@ async def get_task_snapshot(
                 text(
                     """
                     SELECT id, step_run_id, attempt_number, status, worker_id,
+                           execution_payload->>'original_plan_step_key' AS plan_step_key,
                            error_code, error_message, error_details,
                            started_at, updated_at, completed_at
                     FROM execution_attempts
@@ -870,6 +871,9 @@ async def get_task_snapshot(
             fallback_status=str(item["status"]),
         )
         item["attempts"] = attempts_by_step.get(row["id"], [])
+        plan_keys = {attempt.pop("plan_step_key", None) for attempt in item["attempts"]} - {None}
+        if len(plan_keys) == 1:
+            item["plan_step_key"] = plan_keys.pop()
         steps.append(item)
     current_step = next(
         (
@@ -1029,7 +1033,7 @@ async def read_task_events(
             await connection.execute(
                 text(
                     """
-                    SELECT project_id, last_event_sequence
+                    SELECT project_id, last_event_sequence, status
                     FROM workflow_runs
                     WHERE tenant_id=:tenant_id AND id=:workflow_run_id
                     """
@@ -1042,7 +1046,7 @@ async def read_task_events(
         ).mappings().one_or_none()
         if workflow is None:
             raise KeyError(workflow_run_id)
-        await _require_project_permission(
+        await require_project_permission(
             connection,
             context=context,
             project_id=workflow["project_id"],
@@ -1065,6 +1069,13 @@ async def read_task_events(
         earliest_sequence = int(earliest or (current_sequence + 1))
         if after_sequence < earliest_sequence - 1:
             raise CursorExpired(earliest_sequence, current_sequence)
+        page = {
+            "workflow_run_id": workflow_run_id, "workflow_status": workflow["status"],
+            "after_sequence": after_sequence, "earliest_sequence": earliest_sequence,
+            "current_sequence": current_sequence,
+        }
+        if after_sequence == current_sequence:
+            return {**page, "events": [], "next_cursor": after_sequence, "has_more": False}
         rows = (
             await connection.execute(
                 text(
@@ -1117,12 +1128,7 @@ async def read_task_events(
     )
     next_cursor = int(events[-1]["sequence"]) if events else after_sequence
     return {
-        "workflow_run_id": workflow_run_id,
-        "events": events,
-        "after_sequence": after_sequence,
-        "next_cursor": next_cursor,
-        "earliest_sequence": earliest_sequence,
-        "current_sequence": current_sequence,
+        **page, "events": events, "next_cursor": next_cursor,
         "has_more": next_cursor < current_sequence,
     }
 
@@ -1166,7 +1172,7 @@ async def get_change_set_detail(
         ).mappings().one_or_none()
         if row is None:
             raise KeyError(change_set_id)
-        await _require_project_permission(
+        await require_project_permission(
             connection,
             context=context,
             project_id=row["project_id"],
@@ -1373,7 +1379,7 @@ async def change_set_workflow_id(
         ).mappings().one_or_none()
         if row is None:
             raise KeyError(change_set_id)
-        await _require_project_permission(
+        await require_project_permission(
             connection,
             context=context,
             project_id=row["project_id"],
@@ -1392,7 +1398,7 @@ async def list_project_branches(
         context.tenant_id,
         context.principal_id,
     ) as connection:
-        await _require_project_permission(
+        await require_project_permission(
             connection,
             context=context,
             project_id=project_id,
@@ -1426,7 +1432,7 @@ async def list_branch_revisions(
         context.tenant_id,
         context.principal_id,
     ) as connection:
-        await _require_project_permission(
+        await require_project_permission(
             connection,
             context=context,
             project_id=project_id,
@@ -1471,7 +1477,7 @@ async def get_revision_detail(
         context.tenant_id,
         context.principal_id,
     ) as connection:
-        await _require_project_permission(
+        await require_project_permission(
             connection,
             context=context,
             project_id=project_id,
@@ -1575,7 +1581,7 @@ async def get_revision_bom(
         context.tenant_id,
         context.principal_id,
     ) as connection:
-        await _require_project_permission(
+        await require_project_permission(
             connection,
             context=context,
             project_id=project_id,

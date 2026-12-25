@@ -69,5 +69,14 @@ with tempfile.TemporaryDirectory() as root:
         try:contour_milling(shape,request,root)
         except EngineeringError as error:assert error.code in {'cam_profile_unsupported','cam_tool_reach'}
         else:raise AssertionError('unsupported setup was accepted')
+    thin = dict(params, stock_margin_mm=0.1, chord_tolerance_mm=0.25)
+    try:
+        contour_milling(Part.makeBox(40,30,4), thin, root)
+    except EngineeringError as error:
+        assert error.code == 'cam_no_stock_removal', error.code
+    else:
+        raise AssertionError('air cutting cannot satisfy a stock-removal operation')
+    report, _, _ = contour_milling(Part.makeBox(40,30,4), dict(thin, chord_tolerance_mm=0.01), root)
+    assert report['minimum_stock_clearance_mm'] < 0
     print('CAD_CAM_ACCEPTANCE='+json.dumps({'cases':reports,'actual_swept_cutter_clearance':True,'nc_coordinates_and_origin_verified':True,
         'rapid_moves_verified':True,'stepped_shape_and_short_tool_rejected':True,'fcstd_unchanged':True}),flush=True)

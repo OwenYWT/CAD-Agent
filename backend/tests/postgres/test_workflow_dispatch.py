@@ -144,3 +144,27 @@ async def test_committed_intent_starts_real_kernel_without_client_retry(monkeypa
         assert response.success and response.task_status=='succeeded'
     finally:
         reset_temporal_client()
+
+
+async def test_failed_cancel_delivery_survives_client_loss_and_is_acknowledged(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from app.workflows import temporal
+    from app.services import workflow_dispatch
+    from app.services.run_state import transition_workflow
+    from app.domain.runs import WorkflowStatus
+    owner, row = await prepare()
+    await workflow_dispatch.acknowledge_dispatch(row)
+    async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+        for before, after in [(WorkflowStatus.PENDING, WorkflowStatus.PLANNING),
+                              (WorkflowStatus.PLANNING, WorkflowStatus.WAITING_CONFIRMATION)]:
+            await transition_workflow(conn, row["workflow_id"], expected=before, target=after)
+    monkeypatch.setattr(temporal, "get_temporal_client", AsyncMock(side_effect=ConnectionError("offline")))
+    with pytest.raises(ConnectionError):
+        await temporal.cancel_mcad_workflow(tenant_id=owner.tenant_id, principal_id=owner.principal_id,
+                                            workflow_run_id=row["workflow_id"], reason="stop now")
+    client = Mock()
+    client.get_workflow_handle.return_value.signal = AsyncMock()
+    assert await workflow_dispatch.dispatch_once(client, task_queues=(row["task_queue"],))
+    client.get_workflow_handle.assert_called_once_with(row["temporal_id"])
+    client.get_workflow_handle.return_value.signal.assert_awaited_once_with("cancel_requested", "stop now")
+    assert not await workflow_dispatch.dispatch_once(client, task_queues=(row["task_queue"],))

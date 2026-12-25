@@ -86,10 +86,11 @@ async def principal_has_permission(
     role = await connection.scalar(
         text(
             """
-            SELECT role FROM project_memberships
-            WHERE tenant_id=:tenant_id
-              AND project_id=:project_id
-              AND principal_id=:principal_id
+            SELECT m.role FROM project_memberships m
+            JOIN projects p ON p.tenant_id=m.tenant_id AND p.id=m.project_id
+            WHERE m.tenant_id=:tenant_id
+              AND m.project_id=:project_id
+              AND m.principal_id=:principal_id AND p.status='active'
             """
         ),
         {

@@ -147,13 +147,15 @@ async def scene_mesh_artifact(context, document_id, revision_id, sha256):
         raise KeyError('mesh')
     async with tenant_transaction(context.tenant_id, context.principal_id) as conn:
         doc = await authorized_document(conn, context, document_id)
-        scenes = (await conn.execute(text('SELECT projection FROM document_scenes WHERE document_id=:doc AND revision_id=:revision'),
-            {'doc':document_id,'revision':revision_id})).scalars().all()
-        blob_ids = {UUID(item['blob_id']) for scene in scenes for definition in scene['definitions'].values()
-            for item in definition['lods'].values() if item['sha256'] == sha256}
-        if not blob_ids:
-            raise KeyError('mesh not in document revision')
-        row = (await conn.execute(text('SELECT * FROM document_geometry_blobs WHERE id=:id AND project_id=:project'),
-            {'id':next(iter(blob_ids)),'project':doc['project_id']})).mappings().one()
+        row = (await conn.execute(text("""
+            SELECT b.object_key, b.size_bytes FROM document_scene_meshes m
+            JOIN document_geometry_blobs b ON b.id=m.blob_id AND b.tenant_id=m.tenant_id
+                 AND b.sha256=m.sha256 AND b.runtime_digest=m.runtime_digest
+            WHERE m.document_id=:doc AND m.revision_id=:revision AND m.sha256=:sha
+              AND b.project_id=:project AND m.tenant_id=:tenant LIMIT 1
+        """), {"doc": document_id, "revision": revision_id, "sha": sha256,
+               "project": doc["project_id"], "tenant": context.tenant_id})).mappings().one_or_none()
+        if row is None:
+            raise KeyError("mesh not in document revision")
     return {'object_key': row['object_key'], 'size_bytes': row['size_bytes'],
             'sha256': sha256, 'content_type': 'model/stl'}
