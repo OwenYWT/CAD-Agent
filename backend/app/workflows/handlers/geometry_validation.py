@@ -7,6 +7,7 @@ from app.contracts.geometry_request import geometry_request_digest
 import asyncio
 import hashlib
 import json
+import logging
 import shutil
 import tempfile
 from pathlib import Path
@@ -26,6 +27,9 @@ from app.workflows.execution_support import _prepare_agent_validation_attempt
 from app.workflows.execution_support import maintain_attempt_lease
 from app.workflows.execution_support import _mark_execution_failure
 from app.workflows.validation_support import _record_agent_validation_outcome
+
+logger = logging.getLogger(__name__)
+
 
 async def agent_validate_geometry(payload: dict[str, Any], *, backend: ExecutionBackend) -> dict[str, Any]:
     info = execution_identity()
@@ -50,13 +54,16 @@ async def agent_validate_geometry(payload: dict[str, Any], *, backend: Execution
     native_measurement_output = None
     baseline_step = None
     bound_acceptance = acceptance is not None and acceptance.schema_version == 'engineering-acceptance.v2'
-    if checks or bound_acceptance:
-        async with tenant_transaction(request.tenant_id, request.principal_id) as connection:
-            bound_manifest = await connection.scalar(text('''SELECT manifest FROM agent_staging_manifests
-                WHERE tenant_id=:tenant AND candidate_build_id=:candidate AND workflow_run_id=:run AND id=:id'''),
-                {'tenant':request.tenant_id,'candidate':candidate_build_id,'run':request.workflow_run_id,'id':manifest_id})
-        if bound_manifest is None:
-            raise ApplicationError('geometry validation manifest does not exist', type='agent_geometry_manifest_missing', non_retryable=True)
+    async with tenant_transaction(request.tenant_id, request.principal_id) as connection:
+        bound_manifest = await connection.scalar(text('''SELECT manifest FROM agent_staging_manifests
+            WHERE tenant_id=:tenant AND candidate_build_id=:candidate AND workflow_run_id=:run AND id=:id'''),
+            {'tenant':request.tenant_id,'candidate':candidate_build_id,'run':request.workflow_run_id,'id':manifest_id})
+    if bound_manifest is None:
+        raise ApplicationError('geometry validation manifest does not exist', type='agent_geometry_manifest_missing', non_retryable=True)
+    svg_outputs = [item for item in bound_manifest.get("outputs", ()) if item["format"] == "svg"]
+    if len(svg_outputs) > 1:
+        raise ApplicationError("Ambiguous SVG delivery", type="agent_geometry_input_invalid", non_retryable=True)
+    if checks or bound_acceptance or svg_outputs:
         bound_outputs = [item for item in bound_manifest.get('outputs', ()) if item.get('format') in {'step','stl','dxf'}]
         if not any(item['format']=='step' for item in bound_outputs):
             bound_outputs += [item for item in bound_manifest.get('verification_outputs', ()) if item.get('format') in {'step', 'dxf'}]
@@ -65,6 +72,9 @@ async def agent_validate_geometry(payload: dict[str, Any], *, backend: Execution
             'artifact_sha256s':[item['sha256'] for item in bound_outputs]}
         if expected_solid_count == 2 and bound_manifest.get('modeling_backend') in {'freecad', 'cadquery'}:
             measurement_context['modeling_backend'] = bound_manifest['modeling_backend']
+        if svg_outputs:
+            guarded = True
+            measurement_context['svg_sha256'] = svg_outputs[0]['sha256']
         if checks:
             measurement_context['drawing_checks'] = checks
         material = next((c for c in acceptance.checks if c.kind == 'unchanged_material'), None) if bound_acceptance else None
@@ -124,7 +134,15 @@ async def agent_validate_geometry(payload: dict[str, Any], *, backend: Execution
                 verify_geometry_evidence(DurableGeometryReport.model_validate(cached),
                     request_sha256=request_digest, acceptance=acceptance,
                     expected_solid_count=expected_solid_count, measurement_context=measurement_context)
-            except ValueError:
+            except ValueError as exc:
+                logger.warning(
+                    "Rejected cached geometry evidence %s for manifest %s (%s), remeasuring request %s",
+                    replay["id"], manifest_id, type(exc).__name__, request_digest,
+                )
+                # The original validation step is terminal. Keep its evidence
+                # immutable and give this remeasurement a stable retry key.
+                step_key = f"geometry-recheck:{manifest_id}:{request_digest}"
+                step_index = None
                 replay = None
         if replay is not None:
             return {
@@ -142,31 +160,7 @@ async def agent_validate_geometry(payload: dict[str, Any], *, backend: Execution
                 ),
                 "replayed": True,
             }
-        manifest_row = (
-            await connection.execute(
-                text(
-                    """
-                    SELECT manifest FROM agent_staging_manifests
-                    WHERE tenant_id=:tenant_id
-                      AND candidate_build_id=:candidate_build_id
-                      AND workflow_run_id=:workflow_id AND id=:manifest_id
-                    """
-                ),
-                {
-                    "tenant_id": request.tenant_id,
-                    "candidate_build_id": candidate_build_id,
-                    "workflow_id": request.workflow_run_id,
-                    "manifest_id": manifest_id,
-                },
-            )
-        ).mappings().one_or_none()
-    if manifest_row is None:
-        raise ApplicationError(
-            "geometry validation manifest does not exist",
-            type="agent_geometry_manifest_missing",
-            non_retryable=True,
-        )
-    manifest = dict(manifest_row["manifest"])
+    manifest = bound_manifest
     model_outputs = tuple(
         dict(item)
         for item in manifest.get("outputs") or ()

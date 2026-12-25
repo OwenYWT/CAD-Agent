@@ -16,10 +16,10 @@ class BridgePairRequest(EngineeringContract):
 
 class BridgeClientInfo(EngineeringContract):
     protocol:Literal['cad-local-bridge.v1']
-    version:Literal['1.0.0']
+    version:Literal['1.0.0','1.1.0']
     hostname:str=Field(min_length=1,max_length=255)
     target_label:str=Field(min_length=1,max_length=255)
-    capabilities:tuple[Literal['verified_release_files'],...]=('verified_release_files',)
+    capabilities:tuple[Literal['verified_release_files','release_file_roles'],...]=('verified_release_files',)
 
 
 class BridgePairClaim(EngineeringContract):

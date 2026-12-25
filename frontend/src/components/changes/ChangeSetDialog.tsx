@@ -125,8 +125,8 @@ export default function ChangeSetDialog({
         setDetail(detail);
         onDurableChangeSet?.(detail);
         setChangeSet(adaptDurableChangeSet(detail, panelId));
-        setReviewNote(detail.status === "pending_review" && detail.can_review && noteFromChat.current
-          ? noteFromChat.current : detail.review_note || "");
+        setReviewNote(detail.status === "pending_review"
+          ? (detail.can_review && noteFromChat.current || "") : detail.review_note || "");
         noteFromChat.current = undefined;
         setStatus("success");
         return detail;
@@ -257,7 +257,8 @@ export default function ChangeSetDialog({
     }
   };
 
-  const requestModification = async (noteOnly = false) => {
+  const requestModification = async (intent: "note" | "candidate" | "base" = "candidate") => {
+    const noteOnly = intent === "note";
     if (!changeSet) return;
     const actionGeneration = generation.current;
     if (changeSet.source === "durable") {
@@ -268,17 +269,15 @@ export default function ChangeSetDialog({
       const note = reviewNote.trim();
       try {
         let failure: unknown;
-        if (changeSet.reviewStatus === "pending_review") {
-          try { await requestDurableChangeSetModification(changeSet.id, note, noteOnly); }
-          catch (reason) { failure = reason; }
-        }
+        try { await requestDurableChangeSetModification(changeSet.id, note, intent); }
+        catch (reason) { failure = reason; }
         if (generation.current !== actionGeneration) return;
         // A lost reply can still mean the note was saved. Verify both the
         // candidate and the actual review before creating a follow-up draft.
         const updated = await load();
         if (generation.current !== actionGeneration || !updated) return;
         if (noteOnly && updated.status === "pending_review" && updated.review_note?.trim() === note) return;
-        if (noteOnly || updated.status !== "changes_requested" || updated.review_note?.trim() !== note) {
+        if (failure || noteOnly || updated.status !== "changes_requested" || updated.review_note?.trim() !== note) {
           if (updated.status === "pending_review") setReviewNote(note);
           throw failure || new Error("审阅状态或意见已变化，请核对后继续。");
         }
@@ -289,7 +288,7 @@ export default function ChangeSetDialog({
         }
         if (generation.current !== actionGeneration || !updated.base_revision_id) return;
         if (!updated.base_is_current || updated.base_state_version == null) throw new Error("候选基线已变化，请重新核对。");
-        onAskAgent?.(note, { candidateRevisionId: updated.candidate_revision_id,
+        onAskAgent?.(note, intent === "base" ? undefined : { candidateRevisionId: updated.candidate_revision_id,
           baseRevisionId: updated.base_revision_id, baseStateVersion: updated.base_state_version });
       } catch (reason) {
         if (generation.current === actionGeneration) setError(reason instanceof TypeError || reason instanceof DOMException
@@ -409,15 +408,25 @@ export default function ChangeSetDialog({
           <button className="workspace-button" onClick={onClose} type="button">关闭</button>
           {detail?.status === "pending_review" && detail.can_review ?
             <button className="workspace-button" type="button" disabled={restoring || noteTooLong || !reviewNote.trim()}
-              onClick={() => void runAction(() => requestModification(true))}>仅保存意见</button> : null}
-          {detail?.status === "changes_requested" && onAskAgent && detail.review_note && detail.can_review ?
-            <button className="workspace-button workspace-button--primary" type="button" disabled={restoring}
-              onClick={() => void runAction(requestModification)}>同步后继续修改</button> : null}
+              onClick={() => void runAction(() => requestModification("note"))}>仅保存意见</button> : null}
+          {detail?.can_review && detail.base_is_current && onAskAgent &&
+            ["pending_review", "changes_requested"].includes(detail.status) ?
+            <button className="workspace-button" type="button" disabled={restoring || noteTooLong || !reviewNote.trim()}
+              onClick={() => void runAction(() => requestModification("base"))}>
+              {detail.status === "pending_review" ? "结束审阅，从已提交版修改" : "从已提交版修改"}
+            </button> : null}
+          {detail?.status === "changes_requested" && detail.review_note && detail.can_review ?
+            <button className="workspace-button workspace-button--primary" type="button" disabled={restoring || !detail.base_is_current}
+              onClick={() => void runAction(() => requestModification(onAskAgent ? "candidate" : "base"))}>
+              {onAskAgent ? "同步后继续修改" : "重新同步审阅结果"}
+            </button> : null}
           {changeSet && (changeSet.source !== "durable" || changeSet.reviewStatus === "pending_review") &&
             <button className="workspace-button" type="button"
-              disabled={restoring || noteTooLong || (!onAskAgent || (changeSet.source === "durable" && (!detail?.can_review || !detail.base_is_current)))}
-              onClick={() => void runAction(requestModification)}>
-              {busy === "modify" ? "正在提交修改意见…" : "请求修改"}
+              disabled={restoring || noteTooLong || (changeSet.source === "durable"
+                ? !detail?.can_review || !detail.base_is_current
+                : !onAskAgent)}
+              onClick={() => void runAction(() => requestModification(onAskAgent ? "candidate" : "base"))}>
+              {busy === "modify" ? "正在提交修改意见…" : onAskAgent ? "请求修改" : "请求修改并结束审阅"}
             </button>}
           <button
             className="workspace-button"
@@ -552,6 +561,8 @@ export default function ChangeSetDialog({
 
             {changeSet.source === "durable" ? (
               <label className="block type-control text-[var(--muted)]">
+                {detail?.status === "pending_review" && detail.review_note &&
+                  <span className="block">已暂存意见（不作为本次风险确认）{detail.review_note}</span>}
                 审查意见
                 <textarea
                   className="mt-2 min-h-20 w-full resize-y rounded-lg border border-[var(--line)] bg-white px-3 py-2 type-control text-[var(--ink)] outline-none focus:border-[var(--accent)]"

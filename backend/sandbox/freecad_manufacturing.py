@@ -13,6 +13,7 @@ from xml.sax.saxutils import escape
 import FreeCAD as App
 import TechDraw
 
+from freecad_state_projector import precise_bounds
 from freecad_engineering import EngineeringError
 
 
@@ -45,7 +46,7 @@ def _run(args, directory):
 def machining_draft(shape, stem, directory, source, material, stock):
     from tempfile import TemporaryDirectory
 
-    box = shape.BoundBox
+    box = precise_bounds(shape)
     # The table describes measured full cylindrical faces. Holes fractured at
     # seams or counterbores require review along with threads and tolerances.
     cylinders = []
@@ -127,7 +128,7 @@ def machining_draft(shape, stem, directory, source, material, stock):
     ):
         view = shape.copy()
         view.rotate(App.Vector(), App.Vector(*axis), angle)
-        b = view.BoundBox
+        b = precise_bounds(view)
         scale = min(81 / b.XLength, 54 / b.YLength)
         cx, cy = b.Center.x, b.Center.y
         x = 49 + index * 91

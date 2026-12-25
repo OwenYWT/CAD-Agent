@@ -28,7 +28,7 @@ function ReleaseDetails({document,releaseId}:{document:CloudDocument;releaseId:s
   return <div className="mt-3" data-testid="release-result" data-release={releaseId}>
     <p className="type-section-heading">{result.report.release_name}</p>
     <p className="my-2 type-caption">修订 {result.source_revision_id} · {result.source_revision_id===document.head_revision_id ? '当前修订' : '历史修订'} · {bom.instance_count} 个实例 / {bom.definition_count} 个定义</p>
-    <p className="type-caption">STEP、STL、BOM 与尺寸交接说明采用同一发布范围。FCStd 保留完整原生文档。隐藏状态不改变发布范围。</p>
+    <p className="type-caption">STEP、STL、BOM 与尺寸交接说明采用同一发布范围。{result.report.files.some(file => file.role === "fcstd") ? "包内含完整原生文档。" : "包内不含完整原生文档。"}隐藏状态不改变发布范围。</p>
     {!result.report.delivery && <p className="type-caption">此发布未关联交付工单。</p>}
     {result.report.delivery && <div className="type-caption"><p>工单 {result.report.delivery.work_order} · 必需文件自动核验通过 · 下游接收待确认</p>
       <p>采购属性 {Object.entries(result.report.delivery.fields).map(([key,val])=>key+' '+val).join(' / ') || '本单未要求'}</p>
@@ -83,7 +83,7 @@ export default function DocumentReleases({document}:{document:CloudDocument}) {
     if (submitting.current || stale || !document.can_commit || !name.trim()) return;
     submitting.current=true;
     setPending(true);setError('');
-    try {const response=await submitDocumentRelease(base,name.trim(),evidence,key,options,order ? await toWorkOrder(base,order,options.component_names) : undefined);setSelected(response.release_id);setReload(v=>v+1);}
+    try {const response=await submitDocumentRelease(document,name.trim(),evidence,key,options,order ? await toWorkOrder(document,order,options.component_names) : undefined);setSelected(response.release_id);setReload(v=>v+1);}
     catch(e) {setError(e instanceof Error ? e.message : '发布提交失败');}
     finally {submitting.current=false;setPending(false);}
   };

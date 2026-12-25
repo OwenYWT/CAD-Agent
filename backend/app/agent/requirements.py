@@ -19,7 +19,7 @@ from app.contracts.acceptance_v2 import (
     MEASUREMENT_SCOPE_REFERENCE, MeasurementKind, MeasurementScopeV2, RequirementBindingError, SourceContextV1,
 )
 from app.domain.design_state import DesignChoices, DesignState, Input, Key, Record, Requirement, Text, validate_coverage
-from app.domain.design_state import ReviewIssue, ReviewRound
+from app.domain.design_state import DrawingPurpose, ReviewIssue, ReviewRound
 from app.execution.canonical import canonical_sha256
 from app.models.schemas import CADPlan, DesignBrief, DesignQuestion, ManufacturingProfile, ModificationPlan
 from app.validation.acceptance_preflight import validate_measurement_geometry
@@ -38,6 +38,7 @@ class AttributionCorrection(AttributedRequirements):
 
 
 class Design(DesignChoices, AttributedRequirements):
+    drawing_purpose: DrawingPurpose | None = None
     description: Text
     part_type: Text = Field(description='Use assembly for independent parts, profile_2d for drawings only.')
     features: tuple[Text, ...] = ()
@@ -71,6 +72,14 @@ class Measurement(Record):
 GapPurpose = Literal['local_distance', 'mating_fit', 'component_fit']
 
 
+# The tool and its receiver must agree on which evidence fields can coexist.
+_EVIDENCE_FIELDS = {
+    "drawing_keys": ("drawing",),
+    "formats": ("file",),
+    "measurements": ("geometry", "solid_count"),
+}
+
+
 class Obligation(Record):
     id: Key
     source_id: Key
@@ -86,8 +95,34 @@ class Obligation(Record):
     verification_notice: Text | None = Field(default=None, description=(
         'For a measured geometry condition only, explain a separate physical limitation outside the requested '
         'CAD scope. Explicitly requested performance must have its own unverified obligation.'))
-    drawing_keys: tuple[Text, ...] = ()
-    formats: tuple[Literal['step', 'stl', 'dxf', 'svg'], ...] = ()
+    drawing_keys: tuple[Text, ...] = Field(default=(), description=(
+        "For drawing evidence only. Bind the measured geometry once for both DXF and SVG. "
+        "Put file delivery in a separate obligation."))
+    formats: tuple[Literal['step', 'stl', 'dxf', 'svg'], ...] = Field(default=(), description=(
+        "For file evidence only. Omit on drawing or other geometric obligations."))
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, core_schema, handler):
+        schema = handler.resolve_ref_schema(super().__get_pydantic_json_schema__(core_schema, handler))
+        schema.setdefault("allOf", []).extend(
+            {
+                "if": {"properties": {"evidence": {"enum": list(kinds)}}},
+                "then": {"required": [field], "properties": {field: {"minItems": 1}}},
+                "else": {"properties": {field: {"maxItems": 0}}},
+            }
+            for field, kinds in _EVIDENCE_FIELDS.items()
+        )
+        # Optional fields may be omitted or explicitly null. A category can
+        # stand alone only when the obligation itself is unverified.
+        schema["allOf"].append({"anyOf": [
+            {"properties": {"verification_notice": {"type": "null"}, "limitation_category": {"type": "null"}}},
+            {"properties": {"evidence": {"const": "unverified"}, "verification_notice": {"type": "null"}}},
+            {"required": ["verification_notice", "limitation_category"], "properties": {
+                "evidence": {"const": "geometry"}, "verification_notice": {"type": "string"},
+                "limitation_category": {"type": "string"},
+            }},
+        ]})
+        return schema
 
     @model_validator(mode='after')
     def evidence_type(self):
@@ -95,11 +130,11 @@ class Obligation(Record):
             if self.evidence != 'geometry' or not self.limitation_category:
                 raise ValueError('Only measured geometry can carry a separate categorized verification notice')
         elif self.limitation_category and self.evidence != 'unverified':
-            raise ValueError('Unverified conditions require an explicit limitation or notice')
-        if bool(self.drawing_keys) != (self.evidence == 'drawing') or bool(self.formats) != (self.evidence == 'file'):
-            raise ValueError('Bind drawing evidence to drawing_keys and file evidence to formats')
-        if bool(self.measurements) != (self.evidence in {'geometry', 'solid_count'}):
-            raise ValueError(f'{self.id}: geometry and counts require actual measurements')
+            raise ValueError('A limitation_category without a verification_notice is only valid for unverified evidence')
+        for field, kinds in _EVIDENCE_FIELDS.items():
+            if bool(getattr(self, field)) != (self.evidence in kinds):
+                action = "provide a non-empty" if self.evidence in kinds else "omit"
+                raise ValueError(f"{self.id}: for {self.evidence} evidence, {action} {field} list")
         if any((m.kind == 'solid_count') != (self.evidence == 'solid_count') for m in self.measurements):
             raise ValueError('A solid count can only verify the number of solids')
         gaps = [m.scope for m in self.measurements if m.kind == 'planar_gap']
@@ -120,8 +155,10 @@ class Obligation(Record):
 
 
 class Inspection(Record):
+    drawing_purpose: DrawingPurpose | None = None
     obligations: tuple[Obligation, ...] = Field(min_length=1)
-    drawing_dimensions: dict[str, float] = Field(default_factory=dict)
+    drawing_dimensions: dict[str, float] = Field(default_factory=dict, description=(
+        "One measurement set shared by DXF and SVG. Use the documented keys without format prefixes."))
     drawing_checks: tuple[Literal['door', 'window', 'room_labels', 'dimensions', 'cut_profile', 'rectangular_outline',
                                   'no_annotations', 'single_segment'], ...] = ()
 
@@ -156,7 +193,11 @@ class ReviewDraft(Record):
     catalog: tuple[dict, ...] = ()
 
 
-_COMMON = """Read the ordered inputs (user text, explicit basis fields, replies linked to their
+_COMMON = """For 2D output, design and inspection each classify drawing_purpose from the current inputs.
+Use cut_profile when a closed part for cutting is required, linework for ordinary drafting, and
+ask to clarify ambiguous process requirements. Do not claim cut readiness from dimensions alone.
+For 3D omit drawing_purpose.
+Read the ordered inputs (user text, explicit basis fields, replies linked to their
 questions, and saved parameter edits). Only user inputs authorize design requirements.
 Use input IDs and verbatim quotes from input.text, never quote the question. Resolve negation,
 references, relative changes, corrections, partial undo and restoration in context.
@@ -232,6 +273,30 @@ that no longer apply. A verbatim quote must support the condition and values att
 Keep the construction fixed. Move any designer choices recorded solely in active to moved_assumptions.
 Do not add dimensions, change geometry or supply inspection criteria. Call correct_attribution."""
 
+_DRAWING_MEASUREMENTS = """For a single planar cut part, bind cut_profile in drawing_checks to the outline requirement.
+It verifies a closed valid region with distinct, disjoint interior loops, using planar lines, polylines,
+arcs or circles. Add rectangular_outline for a four-sided rectangular outer loop. It requires
+cut_profile. Use side_long_mm and side_short_mm for physical rectangular edge lengths in any
+orientation. Use x and y only for explicit world-axis spans. For a closed plate, circle_count
+counts only circular interior holes, independent of edge splits. For cut_profile, inner_loop_count
+counts ALL interior loops including non-circular cutouts. Bind it when the complete set of
+openings must be preserved or specified, including zero for no interior cuts. Use both counts
+when both the total and the number of circular openings matter. Neither implies the other.
+Use no_annotations for absence of annotation entities. For one open straight segment use single_segment. Use min_x, min_y, max_x,
+max_y for absolute model-space bounds in mm (including negative values and zero). x and y
+are positive spans, never absolute coordinates. Extents alone do not prove the contour.
+Use these checks only if justified by the sources. Keep unsupported conditions unverified.
+DXF and SVG share the same measured geometry. Use unprefixed keys in drawing_dimensions and drawing_checks.
+Bind each drawing obligation to its own drawing_keys from that set. List formats in a separate file obligation.
+For drawing views use x,y extents or pairs front_x,front_y etc. Index circles left to right,
+then bottom to top. circle_1_diameter is a diameter in mm. circle_1_x and circle_1_y are
+signed offsets in mm from the measured geometry bounding box center in world axes, even when
+the user specifies absolute coordinates. Compare in a common frame: world coordinate = offset
++ (minimum + maximum) / 2 on that axis. Check the requested absolute placement separately
+with the appropriate bounds. Without a bound origin, offsets alone cannot prove absolute placement.
+For cut_profile the kernel measures complete circular inner loops, including split arcs. For
+linework circle checks it measures individual CIRCLE entities."""
+
 _MEASURE = """Create atomic obligations from mandatory final conditions, including preserved properties and layout.
 Optional modeling preferences belong only in construction strategy. Omit them from obligations,
 including unverified ones. Distinguish an explicit required driver or linkage from a preference.
@@ -303,18 +368,6 @@ Use visible only for qualitative shape verifiable in renders, file only for outp
 requested in the quoted inputs. Do not attribute default or API-supplied formats to user text.
 File obligations must list formats. Engineering tolerances require tolerance_source_refs as
 input IDs and tolerance_quotes mapping the same IDs to verbatim explicit tolerance text.
-For a single planar cut part, bind cut_profile in drawing_checks to the outline requirement.
-It verifies a closed valid region with distinct, disjoint interior loops, using planar lines, polylines,
-arcs or circles. Add rectangular_outline for a four-sided rectangular outer loop. It requires
-cut_profile. Use no_annotations for absence of annotation entities and layers. For an open
-drawing of one straight segment use single_segment, not cut_profile. Use min_x, min_y, max_x,
-max_y for absolute model-space bounds in mm (including negative values and zero). x and y
-are positive spans, never absolute coordinates. Extents alone do not prove the contour.
-Use these checks only if justified by the sources. Keep unsupported conditions unverified.
-For both DXF and SVG bind each drawing obligation to its own drawing_keys in drawing_dimensions or drawing_checks.
-Use x,y extents or pairs front_x,front_y etc. For circular profiles use circle_count and optional
-circle_1_diameter, circle_1_x, circle_1_y etc, indexed left to right then bottom to top, in mm
-relative to the drawing bounding box center. Use these probes only for actual CIRCLE entities.
 Use unverified for unsupported conditions. Never use drawing extents as proof of interior details.
 Required unsupported precision, performance, missing selectors and hidden features without a probe
 must be unverified. For a CAD design with a mating size, measure the actual working interface.
@@ -323,7 +376,7 @@ the requested function. State any additional real-world performance outside that
 verification_notice and limitation_category on the measurement. A functional description alone
 does not request a strength, reliability or force test. When the user requires physical
 performance or its verification, keep a separate unverified obligation, never just a notice.
-Do not invent evidence. Do not use another measurement as a proxy."""
+Do not invent evidence. Do not use another measurement as a proxy.""" + '\n' + _DRAWING_MEASUREMENTS
 
 _INSPECT = "Independently derive the complete final acceptance checklist before seeing any design.\n" + _MEASURE
 
@@ -448,6 +501,11 @@ def _check_sources(items, sources):
 def _validate_drawing(inspection):
     dims = inspection.drawing_dimensions
     required = set(inspection.drawing_checks)
+    drawing = any(item.evidence == "drawing" for item in inspection.obligations)
+    if drawing != bool(inspection.drawing_purpose):
+        raise ValueError("Specify drawing_purpose independently for drawing inspections only")
+    if (inspection.drawing_purpose == "cut_profile") != ("cut_profile" in required):
+        raise ValueError("cut_profile purpose requires a bound cut_profile check")
     bound = {key for item in inspection.obligations for key in item.drawing_keys}
     if bound != set(dims) | required:
         raise ValueError('Bind exactly the measured DXF dimensions and annotation checks')
@@ -463,6 +521,10 @@ def _validate_drawing(inspection):
             allowed.update(pair)
     else:
         allowed.update({'x', 'y', 'wall_thickness_mm', 'circle_count'})
+    if 'rectangular_outline' in required:
+        allowed.update({'side_long_mm', 'side_short_mm'})
+        if dims.get('side_long_mm', float('inf')) < dims.get('side_short_mm', 0):
+            raise ValueError('Physical long side must not be shorter than the short side')
     if 'rectangular_outline' in required and 'cut_profile' not in required:
         raise ValueError('rectangular_outline also needs cut_profile')
     if 'single_segment' in required and (views or required - {'single_segment', 'no_annotations'}):
@@ -473,20 +535,32 @@ def _validate_drawing(inspection):
         allowed.add('door_width_mm')
     if 'window' in required:
         allowed.add('window_width_mm')
+    if 'cut_profile' in required:
+        allowed.add('inner_loop_count')
     count = dims.get('circle_count', 0)
-    if not float(count).is_integer() or count < 0:
-        raise ValueError('Circle count must be a non-negative integer')
+    counts = {'circle_count', 'inner_loop_count'}
+    for key in counts.intersection(dims):
+        if not float(dims[key]).is_integer() or dims[key] < 0:
+            raise ValueError(f'{key} must be a non-negative integer')
+    if 'inner_loop_count' in dims and count > dims['inner_loop_count']:
+        raise ValueError('Circular openings cannot outnumber the interior loops')
+    invalid = []
     for key, value in dims.items():
         if not views and key in {'min_x', 'min_y', 'max_x', 'max_y'}:
             continue
-        if key in allowed and (key == 'circle_count' or value > 0):
+        if key in allowed and (key in counts or value > 0):
             continue
         parts = key.split('_')
         if (not views and len(parts) == 3 and parts[0] == 'circle' and parts[1].isdecimal()
                 and str(int(parts[1])) == parts[1] and 1 <= int(parts[1]) <= count
                 and (parts[2] in ('x', 'y') or (parts[2] == 'diameter' and value > 0))):
             continue
-        raise ValueError(f'Unsupported or invalid DXF measurement {key}. Do not substitute another extent.')
+        invalid.append(key)
+    if invalid:
+        raise ValueError(
+            f"Unsupported or invalid DXF measurements: {', '.join(invalid)}. "
+            "DXF and SVG share the same keys without format prefixes. Do not substitute another extent."
+        )
 
 
 def _validate_selection(scope, base_state):
@@ -664,6 +738,8 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
             raise ValueError('Respect the supplied formats or ask for clarification')
         if selected_formats & {'dxf', 'svg'} and selected_formats - {'dxf', 'svg'}:
             raise ValueError('Use DXF and/or SVG for drawings or ask about mixed deliverables')
+        if (proposal.part_type == 'profile_2d') != bool(proposal.drawing_purpose):
+            raise ValueError("Specify drawing_purpose for 2D designs only")
         if (proposal.part_type == 'profile_2d') != (selected_formats <= {'dxf', 'svg'}):
             raise ValueError('Design kind conflicts with explicit output formats')
 
@@ -711,7 +787,12 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
         if not session or draft.authority_digest not in (None, authority_digest):
             raise ValueError('Planning draft does not match this input and verified base')
         if draft.input_digest != input_digest:
-            if not draft.authority_digest or not base_state:
+            # A legacy digest proves only an exact match. On a verified retry
+            # discard all prior proposals, catalog entries and tool history.
+            candidate = request.operation_context.source_candidate_revision_id if request.operation_context else None
+            if (not base_state or (not draft.authority_digest and (
+                    not on_replan or request.expected_state_version is None
+                    or str(base_state.get("revision_id")) != str(candidate or request.expected_base_revision_id)))):
                 raise ValueError('Planning draft does not match this input and verified base')
             if on_replan:
                 await on_replan()
@@ -751,6 +832,8 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
                 return
             if session and review.issues:
                 raise ValueError('Resolve open issues before agreeing')
+            if design.drawing_purpose != inspection.drawing_purpose:
+                raise ValueError("Resolve drawing_purpose disagreement before authorizing modeling")
             validate_coverage(active, obligations, review.coverage)
             if review.gap_purposes != gap_purposes:
                 raise ValueError('Classify each planar_gap obligation in gap_purposes from the user inputs. '
@@ -782,8 +865,11 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
                     canonical_sha256([design, inspection, list(references.values())])):
                 # Preserve a changed pair even if the next review never returns.
                 await checkpoint('review')
+            review_prompt = _REVIEW + _AUDIT if session else _REVIEW
+            if drawing:
+                review_prompt += '\n' + _DRAWING_MEASUREMENTS
             review = await submit('review_design', EngineeringReview if session else Review,
-                                  _REVIEW + _AUDIT if session else _REVIEW, {
+                                  review_prompt, {
                 **proposal_input, 'coverage_keys_for_agreement': list(active),
                 'permitted_coverage_values': list(obligations),
                 'measurement_scope_definitions': scope_definitions,
@@ -872,7 +958,8 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
                                                 tolerance_quotes=tuple(m.tolerance_quotes for m in r.measurements
                                                                        if m.tolerance_quotes))
                                      for r in inspection.obligations},
-                        drawing_dimensions=inspection.drawing_dimensions, drawing_checks=inspection.drawing_checks)
+                        drawing_purpose=design.drawing_purpose, drawing_dimensions=inspection.drawing_dimensions,
+                        drawing_checks=inspection.drawing_checks)
     contract = None if drawing else compiled
     if request.operation == 'modify':
         choices = DesignChoices(dimensions=design.dimensions, strategy=design.strategy, assumptions=design.assumptions)

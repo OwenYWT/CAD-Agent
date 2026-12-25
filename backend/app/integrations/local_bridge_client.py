@@ -29,7 +29,8 @@ from uuid import UUID
 import zipfile
 
 MAX_BYTES=128*1024*1024
-VERSION='1.0.0'
+VERSION='1.1.0'
+CAPABILITIES=('verified_release_files','release_file_roles')
 NAME=re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,239}')
 
 
@@ -185,6 +186,11 @@ def read_config(path):
     return config
 
 
+def client_info(directory):
+    return {'protocol': 'cad-local-bridge.v1', 'version': VERSION, 'hostname': socket.gethostname(),
+            'target_label': directory.name or str(directory), 'capabilities': CAPABILITIES}
+
+
 def pair(args):
     server=validate_server(args.server)
     directory=Path(args.directory or input('输出目录（绝对路径）：').strip()).expanduser()
@@ -197,15 +203,14 @@ def pair(args):
     with tempfile.TemporaryFile(dir=directory) as test:test.write(b'CAD Bridge directory check');test.flush();os.fsync(test.fileno())
     code=getpass.getpass('配对码：')
     result=request({'server':server},'POST','/api/local-bridge/pair',{'pairing_code':code,
-        'client_info':{'protocol':'cad-local-bridge.v1','version':VERSION,'hostname':socket.gethostname(),
-            'target_label':directory.name or str(directory),'capabilities':['verified_release_files']}})
+        'client_info':client_info(directory)})
     config={**result,'server':server,'directory':str(directory)}
     _private_write(config_path,json.dumps(config).encode());_fsync_directory(config_path.parent)
     print(json.dumps({'paired':True,'bridge_id':result['bridge_id'],'project_id':result['project_id']},ensure_ascii=False),flush=True)
 
 
 def run_once(config):
-    delivery=request(config,'POST','/api/local-bridge/poll')['delivery']
+    delivery=request(config,'POST','/api/local-bridge/poll',client_info(Path(config['directory'])))['delivery']
     if delivery is None:return False
     prefix='/api/local-bridge/deliveries/'+delivery['delivery_id'];stop=threading.Event();renewal_errors=[]
     def renew():

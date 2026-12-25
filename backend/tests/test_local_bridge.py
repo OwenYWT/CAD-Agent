@@ -107,3 +107,22 @@ def test_release_resolves_exactly_one_model_role_and_verifies_source(roles):
     else:
         with pytest.raises(bridge.BridgeError):
             bridge.verified_archive(raw, delivery)
+
+
+def test_bridge_negotiates_partial_and_custom_name_before_delivery():
+    from app.services.local_bridge import require_release_support
+    info = dict(protocol="cad-local-bridge.v1", version="1.0.0", hostname="pc", target_label="CAD")
+    legacy = BridgeClientInfo(**info).model_dump(mode="json")
+    modern = BridgeClientInfo(**{**info, "version": bridge.VERSION},
+                              capabilities=bridge.CAPABILITIES).model_dump(mode="json")
+    whole = {"files": [{"path":"design.FCStd","role":"fcstd"}]}
+    named = {"files": [{"path":"A-01.FCStd","role":"fcstd"}]}
+    partial = {"files": [{"path":"bom-source.FCStd","role":"bom_source"}]}
+    for client in (legacy, modern):
+        require_release_support(client, whole)
+    for release in (partial, named):
+        with pytest.raises(ValueError, match="升级"):
+            require_release_support(legacy, release)
+        require_release_support(modern, release)
+    with pytest.raises(ValueError):
+        require_release_support({**modern, "capabilities": ["verified_release_files"]}, partial)

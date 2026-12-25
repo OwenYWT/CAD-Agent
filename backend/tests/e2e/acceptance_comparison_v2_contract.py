@@ -266,10 +266,15 @@ assert verify_feature_pattern(sleeve, dict(feature='outer_cylinder', diameter=30
 with tempfile.TemporaryDirectory() as folder:
     import ezdxf
     path = Path(folder) / 'bounds.dxf'
-    def check_drawing(doc, checks, dims):
+    def check_drawing(doc, checks, dims, *, svg=False, substitute=False):
+        from drawing_svg import render_svg
         doc.saveas(path)
+        context = {'drawing_checks': checks}
+        if svg:
+            rendered, _ = render_svg(ezdxf.readfile(path))
+            context['svg_sha256'] = hashlib.sha256(rendered + (b' ' if substitute else b'')).hexdigest()
         return validate_geometry_files([{'role':'drawing','format':'dxf','path':path}],
-            expected_dimensions=dims, measurement_context={'drawing_checks':checks})['outcome']
+            expected_dimensions=dims, measurement_context=context)['outcome']
 
     for defect in ('none', 'shifted', 'trapezoid', 'text'):
         doc = ezdxf.new(units=ezdxf.units.MM)
@@ -286,3 +291,72 @@ with tempfile.TemporaryDirectory() as folder:
         doc.modelspace().add_line((-5,0),endpoint)
         actual = check_drawing(doc, ['single_segment'], dict(min_x=-5,min_y=0,max_x=45,max_y=0))
         assert actual == ('passed' if endpoint == (45,0) else 'failed')
+
+
+    for fault in ('good', 'split', 'arcs', 'extra', 'hidden', 'guide', 'frozen', 'invisible', 'rotated'):
+        doc = ezdxf.new(units=ezdxf.units.MM)
+        model = doc.modelspace()
+        vertices = [(0,0), (48,0), (48,24), (0,24)]
+        if fault == 'split':
+            vertices.insert(1, (17,0))
+        model.add_lwpolyline(vertices, close=True)
+        model.add_circle((10,12), 2)
+        if fault != 'arcs':
+            model.add_circle((38,12), 2)
+        if fault in ('arcs', 'extra'):
+            center = (38,12) if fault == 'arcs' else (24,12)
+            for a,b in [(0,90),(90,270),(270,360)]:
+                model.add_arc(center, 2, a, b)
+        if fault in ('guide','hidden','frozen'):
+            layer = doc.layers.add('aux')
+            layer.freeze() if fault == 'frozen' else layer.off()
+            if fault == 'guide':
+                model.add_line((-1,12),(50,12),dxfattribs={'layer':'aux'})
+            else:
+                model.query('CIRCLE')[0].dxf.layer = 'aux'
+        if fault == 'invisible':
+            model.query('CIRCLE')[1].dxf.invisible = 1
+        if fault == 'rotated':
+            for entity in model:
+                entity.rotate_z(0.3)
+        checks = ['cut_profile','rectangular_outline']
+        dims = dict(side_long_mm=48, side_short_mm=24, circle_count=2, circle_1_diameter=4, circle_2_diameter=4)
+        result = check_drawing(doc, checks, dims)
+        assert result == ('passed' if fault in ('good','arcs','split','rotated','guide') else 'failed'), (fault,result)
+        assert check_drawing(doc, checks, dims, svg=True) == result, fault
+        assert check_drawing(doc, checks, dims, svg=True, substitute=True) == 'failed', fault
+        assert check_drawing(doc, checks, dict(dims,side_short_mm=25)) == 'failed', fault
+
+
+    # Counting circular bores alone must not certify an exact inventory of
+    # interior contours. A non-circular cutout may be intentional or spurious.
+    doc = ezdxf.new(units=ezdxf.units.MM)
+    model = doc.modelspace()
+    model.add_lwpolyline([(3, 4), (43, 4), (43, 28), (3, 28)], close=True)
+    checks = ['cut_profile', 'rectangular_outline']
+    dims = dict(inner_loop_count=0, circle_count=0)
+    assert check_drawing(doc, checks, dims, svg=True) == 'passed'
+    model.add_lwpolyline([(6, 6), (9, 6), (9, 19), (6, 19)], close=True)
+    assert check_drawing(doc, checks, dims, svg=True) == 'failed'
+    assert check_drawing(doc, checks, dict(dims, inner_loop_count=1)) == 'passed'
+    model.add_circle((32, 15), 2)
+    assert check_drawing(doc, checks, dict(inner_loop_count=1, circle_count=1)) == 'failed'
+    assert check_drawing(doc, checks, dict(inner_loop_count=2, circle_count=1)) == 'passed'
+    assert check_drawing(doc, checks, dict(circle_count=1)) == 'passed'
+
+
+# Identical analytic walls can have arbitrary STEP seams. A real opening
+# destroys the full wall even when arcs still have the requested radius.
+for count in (2, 3, 4):
+    sector = cq.Solid.makeCylinder(7, 12, angleDegrees=360/count)
+    sectors = [sector.rotate((0,0,0), (0,0,1), i*360/count) for i in range(count)]
+    split = sectors[0].fuse(*sectors[1:])
+    assert sum(f.geomType() == 'CYLINDER' for f in split.Faces()) == count
+    tube = split.cut(cq.Solid.makeCylinder(2, 12))
+    assert verify_feature_pattern(tube, dict(feature='outer_cylinder', diameter=14))
+    assert not verify_feature_pattern(tube, dict(feature='outer_cylinder', diameter=4))
+    boss = plate.fuse(split.translate((0, 0, 6)))
+    assert verify_feature_pattern(boss, dict(feature='projection', count=1, depth=12, diameter=14))
+    notched = tube.cut(cq.Solid.makeBox(6,2,12,cq.Vector(1.5,-1,0)))
+    assert not verify_feature_pattern(notched, dict(feature='outer_cylinder', diameter=14))
+print("CAD_EXTENDED_CONTOURS_OK")

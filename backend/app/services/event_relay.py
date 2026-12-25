@@ -771,7 +771,7 @@ async def get_task_snapshot(
             await connection.execute(
                 text(
                     """
-                    SELECT c.id, c.status, c.base_revision_id,
+                    SELECT c.id, c.status, c.base_revision_id, c.base_state_version,
                            c.candidate_revision_id, c.objective, c.risk_summary,
                            c.updated_at, b.head_revision_id
                     FROM change_sets c

@@ -62,7 +62,14 @@ def surface_inventory(shape, tolerance, *, radial=False):
     footprints = {}
     radii = defaultdict(int)
     cylinders, walls = [], []
-    for face in shape.Faces():
+    # Unify adjacent faces on the same analytic support independently in
+    # each solid. Disconnected arcs, cuts and internal walls must stay distinct.
+    solids = shape.Solids()
+    normalized = [solid.clean() for solid in solids]
+    if any(not solid.isValid() for solid in normalized):
+        raise ValueError("Invalid solid after unifying same-domain faces")
+    faces = (face for solid in normalized for face in solid.Faces()) if solids else shape.Faces()
+    for face in faces:
         kind = face.geomType()
         if kind == 'PLANE' and face.normalAt().z > 1 - 1e-8:
             # The outer boundary, unlike the area centroid, is independent of holes.

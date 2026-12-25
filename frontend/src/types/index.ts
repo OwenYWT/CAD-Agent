@@ -559,6 +559,7 @@ export interface DurableTaskSnapshot {
     id: string;
     status: string;
     base_revision_id: string;
+    base_state_version?: number | null;
     candidate_revision_id: string;
     head_revision_id?: string | null;
     objective: string;

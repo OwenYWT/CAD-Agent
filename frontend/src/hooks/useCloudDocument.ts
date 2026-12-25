@@ -16,6 +16,7 @@ export interface CloudDocumentConnection {
   syncStatus?: DocumentSyncStatus;
   selectionContext?: SelectionContext | null;
   selectionStale?: boolean;
+  inspectedFeatureId?: string | null;
   clearSelection?: () => void;
   selectTopology?: (id: string, selector: NonNullable<SelectionContext["topology_selector"]>) => void;
   refresh?: () => Promise<CloudDocument | null>;
@@ -56,9 +57,14 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
     return current.current;
   }, [documentId, connected]);
   const document = snapshot?.document_id === documentId ? snapshot : null;
-  const selectedId = document && selectedContext?.documentId === document.document_id &&
-    selectedContext.revision_id === document.head_revision_id && selectedContext.state_version === document.state_version &&
-    document.features.some(f => f.id === selectedContext.feature_ids[0]) ? selectedContext.feature_ids[0] : null;
+  // An existing property editor needs the new head to reconcile its
+  // submitted operation. Keeping that editor mounted grants no selection
+  // authority to the agent, and never carries an edge or face across heads.
+  const inspected = document && selectedContext?.documentId === document.document_id
+    ? document.features.find(f => f.id === selectedContext.feature_ids[0]) : undefined;
+  const selectedId = inspected && document && selectedContext &&
+    selectedContext.revision_id === document.head_revision_id && selectedContext.state_version === document.state_version
+    ? inspected.id : null;
   useEffect(() => { selection.current = selectedId; }, [selectedId]);
 
   useEffect(() => {
@@ -203,6 +209,7 @@ export function useCloudDocument(documentId: string | null): CloudDocumentConnec
   const selectionContext = selectedId && selectedContext
     ? { revision_id: selectedContext.revision_id, state_version: selectedContext.state_version, feature_ids: selectedContext.feature_ids, ...(selectedContext.topology_selector ? { topology_selector: selectedContext.topology_selector } : {}) } : null;
   return { document, collaboration: document ? collaboration : null,
+    inspectedFeatureId: !selectedContext?.topology_selector ? inspected?.id : null,
     selectedId, selectionStale: !!selectedContext && selectedContext.documentId === documentId && !selectedId,
     select, selectTopology, selectionContext, clearSelection: () => setSelectedContext(null), refresh, connected: Boolean(document && connected),
     syncStatus: sync.documentId === documentId ? sync.status : 'syncing', error };

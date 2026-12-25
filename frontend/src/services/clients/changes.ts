@@ -19,7 +19,7 @@ async function changeSetAction(
   changeSetId: string,
   action: "accept" | "reject" | "request-change" | "commit" | "rollback",
   note?: string,
-  noteOnly = false,
+  intent?: 'note' | 'candidate' | 'base',
 ): Promise<ChangeSetActionResult> {
   const response = await authFetch(
     `${API_BASE}/api/change-sets/${encodeURIComponent(changeSetId)}/${action}`,
@@ -27,7 +27,7 @@ async function changeSetAction(
       method: "POST",
       signal: AbortSignal.timeout(20000),
       headers: { "Content-Type": "application/json" },
-      body: action === "commit" ? undefined : JSON.stringify({ note: note || "", ...(noteOnly ? { note_only: true } : {}) }),
+      body: action === "commit" ? undefined : JSON.stringify({ note: note || "", ...(intent === 'note' ? { note_only: true } : {}), ...(intent === 'candidate' ? { continue_from_candidate: true } : {}) }),
     },
   );
   const result = await readJson<ChangeSetActionResult>(response, "变更操作失败");
@@ -41,8 +41,8 @@ export const acceptDurableChangeSet = (id: string, note = "") =>
 export const rejectDurableChangeSet = (id: string, note: string) =>
   changeSetAction(id, "reject", note);
 
-export const requestDurableChangeSetModification = (id: string, note: string, noteOnly = false) =>
-  changeSetAction(id, "request-change", note, noteOnly);
+export const requestDurableChangeSetModification = (id: string, note: string, intent: 'note' | 'candidate' | 'base') =>
+  changeSetAction(id, "request-change", note, intent);
 
 export const commitDurableChangeSet = (id: string) =>
   changeSetAction(id, "commit");

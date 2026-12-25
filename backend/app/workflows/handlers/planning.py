@@ -130,16 +130,28 @@ async def _save_review_draft(request, draft):
 
 async def _read_review_draft(request):
     async with tenant_transaction(request.tenant_id, request.principal_id) as conn:
-        event = await conn.scalar(text("""
-            SELECT e.payload FROM task_events e JOIN workflow_runs w ON w.id=e.workflow_run_id
+        source = (await conn.execute(text("""
+            SELECT e.payload, w.id, w.request_payload->>'expected_state_version' AS generation
+            FROM task_events e JOIN workflow_runs w ON w.id=e.workflow_run_id
             WHERE e.id=:event AND e.event_type='agent.requirements.draft'
               AND w.status IN ('failed','timed_out','cancelled')
               AND w.tenant_id=:tenant AND w.requested_by_principal_id=:principal
               AND w.project_id=:project AND w.request_payload->>'branch_id'=:branch
               AND w.request_payload->>'expected_base_revision_id'=:base
-        """), dict(event=request.review_draft_event_id, tenant=request.tenant_id,
+              AND (w.request_payload #>> '{operation_context,source_candidate_revision_id}')
+                  IS NOT DISTINCT FROM CAST(:candidate AS text)
+        """), dict(event=request.review_draft_event_id,
+                    candidate=(str(request.operation_context.source_candidate_revision_id)
+                               if request.operation_context and request.operation_context.source_candidate_revision_id else None), tenant=request.tenant_id,
                     principal=request.principal_id, project=request.project_id,
-                    branch=str(request.branch_id), base=str(request.expected_base_revision_id)))
+                    branch=str(request.branch_id), base=str(request.expected_base_revision_id)))).mappings().one_or_none()
+        event = source["payload"] if source else None
+        if source and request.expected_state_version is not None:
+            version = source["generation"]
+            if version is None:
+                version = await frozen_operation_version(conn, source["id"])
+            if version is None or int(version) != request.expected_state_version:
+                raise ValueError("Planning draft does not match the authorized document generation")
     if not event or 'draft' not in event or event.get('digest') != canonical_sha256(event['draft']):
         raise ValueError('Planning draft is unavailable or differs from the saved version')
     return event['draft']

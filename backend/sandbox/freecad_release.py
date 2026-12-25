@@ -13,6 +13,7 @@ import MeshPart
 import Part
 
 from freecad_bom import _cell, spreadsheet_literal
+from freecad_state_projector import precise_bounds
 from freecad_engineering import EngineeringError
 from freecad_scene import component_shapes, LOD
 
@@ -117,6 +118,7 @@ def run_release(task,input_root,output_root):
             raise EngineeringError('release_geometry_invalid','发布需要 1 至 1000 个有效实体部件/实例')
         export_names = [obj.Name for obj, _ in components]
         combined=Part.makeCompound([s for _,s in components])
+        component_bounds = [precise_bounds(shape) for _, shape in components]
         combined.exportStep(str(directory/f'{stem}.step'))
         mesh=MeshPart.meshFromShape(Shape=combined,LinearDeflection=LOD[precision][0],AngularDeflection=LOD[precision][1],Relative=False)
         if not 1<=mesh.CountFacets<=2000000:
@@ -125,8 +127,7 @@ def run_release(task,input_root,output_root):
         bom,bom_json,bom_csv=_native_bom(components,directory,source,selected_scope=bool(selected_names))
         volume=sum(s.Volume for _,s in components)
         dimensions = []
-        for obj, shape in components:
-            bounds = shape.BoundBox
+        for (obj, shape), bounds in zip(components, component_bounds):
             dimensions.append({'kernel_name': obj.Name, 'label': obj.Label, 'units': 'mm',
                 'bounds_min_mm': [bounds.XMin, bounds.YMin, bounds.ZMin],
                 'bounds_max_mm': [bounds.XMax, bounds.YMax, bounds.ZMax],
@@ -149,13 +150,13 @@ def run_release(task,input_root,output_root):
             attachments.append(_file(pdf, 'drawing_draft_pdf'))
         if options.get('include_slice_preview'):
             # PrusaSlicer places the combined mesh on the bed as a single object.
-            floor = combined.BoundBox.ZMin
+            floor = precise_bounds(combined).ZMin
             for obj, shape in components:
-                if any(solid.BoundBox.ZMin > floor + 1e-6 for solid in shape.Solids):
+                if any(precise_bounds(solid).ZMin > floor + 1e-6 for solid in shape.Solids):
                     raise EngineeringError('release_slice_placement',
                         f'{obj.Name} 含未落在打印平台上的实体，请分别平放或分件切片')
             from freecad_manufacturing import slice_preview
-            slicing, gcode = slice_preview(directory/f'{stem}.stl', directory, profile, source, combined.BoundBox)
+            slicing, gcode = slice_preview(directory/f'{stem}.stl', directory, profile, source, precise_bounds(combined))
             attachments.extend([_file(slicing, 'slicing_report'), _file(gcode, 'reference_gcode')])
         (directory/'engineering-handoff.json').write_text(json.dumps(handoff, ensure_ascii=False, allow_nan=False))
     finally:

@@ -526,7 +526,7 @@ async def cancel_mcad_workflow(
         intent = await persist_cancellation(
             connection, tenant_id=tenant_id, workflow_id=workflow_run_id, reason=reason,
             temporal_id=(temporal_check_workflow_id(workflow_run_id)
-                         if workflow_kind in {"mcad.check", "mcad.engineering"}
+                         if workflow_kind in {"mcad.check", "mcad.engineering", "mcad.scene"}
                          else temporal_agent_v2_workflow_id(workflow_run_id) if agent
                          else temporal_workflow_id(workflow_run_id)),
             task_queue=settings.temporal_agent_v2_task_queue if agent else settings.temporal_task_queue,

@@ -177,6 +177,13 @@ def test_me_requires_token(client):
     assert r.json()["user"]["phone"] == "13800000012"
 
 
+def test_legacy_tab_cannot_delete_account_without_displayed_identity(client):
+    session = _register(client, "13800000013")
+    headers = {"Authorization": f"Bearer {session['token']}"}
+    assert client.delete("/api/auth/account", headers=headers).status_code == 409
+    assert client.get("/api/auth/me", headers=headers).status_code == 200
+
+
 def test_logout_revokes_token(client):
     sess = _register(client, "13800000013")
     headers = {"Authorization": f"Bearer {sess['token']}"}

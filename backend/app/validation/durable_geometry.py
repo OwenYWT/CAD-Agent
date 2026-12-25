@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator, model_serializer
 from app.contracts.acceptance import AcceptanceContract, AcceptanceMeasurements, acceptance_outcome
 from app.contracts.acceptance_v2 import VersionedAcceptance
-from app.contracts.geometry_request import is_fused_assembly_preview
+from app.contracts.geometry_request import is_fused_assembly_preview, verify_component_selection
 from app.contracts.material_certificates import verify_material_certificate
 
 
@@ -19,6 +19,21 @@ class GeometryBounds(BaseModel):
     y_max: float
     z_min: float
     z_max: float
+
+
+class CutMeasurements(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    side_long_mm: float | None = Field(default=None, gt=0)
+    side_short_mm: float | None = Field(default=None, gt=0)
+    holes: tuple[tuple[float, float, float], ...]
+    inner_loop_count: int | None = Field(default=None, ge=0, strict=True)
+
+    @model_validator(mode="after")
+    def validate_inventory(self):
+        if self.inner_loop_count is not None and len(self.holes) > self.inner_loop_count:
+            raise ValueError('Circular openings exceed the measured interior loops')
+        return self
 
 
 class GeometryArtifactEvidence(BaseModel):
@@ -39,6 +54,8 @@ class GeometryArtifactEvidence(BaseModel):
     dimensions_mm: tuple[float, ...] = ()
     drawing_dimensions_mm: tuple[float, float] | None = None
     view_dimensions_mm: dict[str, tuple[float, float]] = Field(default_factory=dict)
+    svg_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    cut_measurements: CutMeasurements | None = None
     max_dimension_error: float | None = Field(default=None, ge=0)
     issues: tuple[str, ...] = ()
     regenerated_preview: tuple[str, str] | None = None
@@ -69,7 +86,7 @@ class DurableGeometryReport(BaseModel):
     def preserve_legacy_wire(self, handler):
         result = handler(self)
         for artifact in result['artifacts']:
-            for name in ('regenerated_preview', 'drawing_dimensions_mm', 'view_dimensions_mm'):
+            for name in ('regenerated_preview', 'drawing_dimensions_mm', 'view_dimensions_mm', 'svg_sha256', 'cut_measurements'):
                 if not artifact.get(name):
                     artifact.pop(name, None)
         if self.acceptance is None:
@@ -103,10 +120,37 @@ class DurableGeometryReport(BaseModel):
         }
 
 
+def verify_drawing_evidence(artifacts, *, svg_sha256, checks, dimensions):
+    """Require the same measured drawing at validation and at candidate sealing."""
+    if not svg_sha256 and 'cut_profile' not in checks:
+        return
+    drawings = [a for a in artifacts if a['format'] == 'dxf']
+    if len(drawings) != 1:
+        raise ValueError('Expected one measured DXF for the drawing')
+    drawing = drawings[0]
+    if svg_sha256 and drawing.get('svg_sha256') != svg_sha256:
+        raise ValueError('SVG delivery differs from the visible geometry measured by the worker')
+    if 'cut_profile' in checks:
+        cut = CutMeasurements.model_validate(drawing.get('cut_measurements'))
+        if 'inner_loop_count' in dimensions and cut.inner_loop_count != dimensions['inner_loop_count']:
+            raise ValueError('Measured interior loop count differs from the cut profile')
+        if 'circle_count' in dimensions and len(cut.holes) != dimensions['circle_count']:
+            raise ValueError('Measured hole count differs from the cut profile')
+        if 'rectangular_outline' in checks and (cut.side_long_mm is None or cut.side_short_mm is None):
+            raise ValueError('Missing rectangular cut profile measurements')
+
+
 def verify_geometry_evidence(report, *, request_sha256, acceptance, expected_solid_count, measurement_context=None):
     """Reject stale workers and stale cached evidence before authorizing a gate."""
     if tuple((measurement_context or {}).get('drawing_checks', ())) != getattr(report, 'drawing_checks', ()):
         raise ValueError('drawing checks differ from the reviewed request')
+    svg = (measurement_context or {}).get("svg_sha256")
+    checks = (measurement_context or {}).get("drawing_checks", ())
+    if (svg or "cut_profile" in checks) and report.outcome == "passed":
+        verify_drawing_evidence(
+            (a.model_dump() for a in report.artifacts), svg_sha256=svg,
+            checks=checks, dimensions=report.expected_dimensions_mm,
+        )
     if report.request_sha256 != request_sha256:
         raise ValueError("geometry evidence belongs to a different measurement request")
     if measurement_context is not None:
@@ -125,6 +169,7 @@ def verify_geometry_evidence(report, *, request_sha256, acceptance, expected_sol
         # nor an old worker may authorize an incompletely enumerated inventory.
         for row in report.acceptance.evidence:
             check = checks[row.check_id].model_dump(mode='json')
+            verify_component_selection(check, row.model_dump(mode='json'))
             verify_material_certificate(check, row.model_dump(mode='json'))
             from app.contracts.assembly_measurements import verify_assembly_certificate
             verify_assembly_certificate(check, row.model_dump(mode='json'))

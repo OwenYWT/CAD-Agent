@@ -5,7 +5,7 @@ from fastapi import APIRouter,Depends,Request,Response,Query
 from app.api.auth import get_durable_principal,rate_limiter
 from app.api.documents import public_error
 from app.domain.identity import PrincipalContext
-from app.integrations.bridge_contracts import BridgePairRequest,BridgePairClaim,BridgeDeliveryRequest,BridgeLease,BridgeReceipt,BridgeFailure
+from app.integrations.bridge_contracts import BridgeClientInfo,BridgePairRequest,BridgePairClaim,BridgeDeliveryRequest,BridgeLease,BridgeReceipt,BridgeFailure
 from app.services import local_bridge as service
 
 router=APIRouter(tags=['local-bridge'])
@@ -58,8 +58,8 @@ async def claim_pair(body:BridgePairClaim,request:Request):
 
 
 @router.post('/api/local-bridge/poll')
-async def poll(token:str=Depends(credential)):
-    try:return await service.claim_delivery(token)
+async def poll(info:BridgeClientInfo | None = None, token:str=Depends(credential)):
+    try:return await service.claim_delivery(token, info)
     except Exception as exc:raise public_error(exc) from exc
 
 

@@ -515,3 +515,22 @@ async def test_stale_base_cannot_commit_an_already_accepted_change_set():
                 {"id": item["change_set_id"]},
             )
         ) == "accepted"
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_deleting_project_revokes_direct_artifact_and_file_listing(monkeypatch):
+    from app import principal_context
+    from app.storage.file_ownership import get_project_file, list_project_files, request_belongs_to
+    from app.config import settings
+
+    example = await _scenario(with_artifact=True, validation_status="passed")
+    owner, run = example["owner"], str(example["workflow_id"])
+    monkeypatch.setattr(settings, "durable_control_plane_enabled", True)
+    monkeypatch.setattr(principal_context, "current_principal", lambda: owner)
+    assert await request_belongs_to(run, None)
+    assert await get_project_file(run, "result.step")
+    assert len(await list_project_files(run)) == 1
+    async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+        await conn.execute(text("UPDATE projects SET status='deleted' WHERE id=:id"), {"id":example["project_id"]})
+    assert (await request_belongs_to(run, None), await get_project_file(run, "result.step"),
+            await list_project_files(run)) == (False, None, [])

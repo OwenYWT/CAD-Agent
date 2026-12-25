@@ -448,7 +448,7 @@ def _check_floor_annotations(entities, box, expected, required, issues):
             issues.append(f"overall_dimension_missing:{'xy'[i]}={box.size[i]:g}mm")
 
 
-def _cut_profile_issue(geometry, *, rectangular=False):
+def _cut_profile_issue(geometry, measurements, *, rectangular=False):
     """Validate one planar cutting region from the actual DXF edges, without closing gaps."""
     import cadquery as cq
     from OCP.Precision import Precision
@@ -498,21 +498,42 @@ def _cut_profile_issue(geometry, *, rectangular=False):
     outer = cq.Face.makeFromWires(loops[0])
     if not outer.isValid() or any(outer.distance(w.Vertices()[0]) > tolerance for w in loops[1:]):
         return 'outside_cut_contour'
-    if rectangular:
-        sides = loops[0].Edges()
-        if len(sides) != 4 or any(edge.geomType() != 'LINE' for edge in sides):
-            return 'not_rectangular_outline'
-        for vertex in loops[0].Vertices():
-            adjacent = [edge for edge in sides if any(v.isSame(vertex) for v in edge.Vertices())]
-            if len(adjacent) != 2 or abs(adjacent[0].tangentAt().dot(adjacent[1].tangentAt())) > Precision.Angular_s():
-                return 'not_rectangular_outline'
     face = cq.Face.makeFromWires(loops[0], loops[1:])
     if not face.isValid() or face.Area() <= tolerance**2 or len(face.Wires()) != len(loops):
         return 'invalid_cut_region'
+    # Fuse only tangent segments on the same underlying line or circle.
+    # Test validity and nesting before simplification, never heal an open profile.
+    planar = face.clean()
+    if not planar.isValid() or len(planar.Wires()) != len(loops):
+        return 'invalid_cut_region'
+    boundary = planar.outerWire()
+    if rectangular:
+        sides = boundary.Edges()
+        if len(sides) != 4 or any(edge.geomType() != 'LINE' for edge in sides):
+            return 'not_rectangular_outline'
+        for vertex in boundary.Vertices():
+            adjacent = [edge for edge in sides if any(v.isSame(vertex) for v in edge.Vertices())]
+            if len(adjacent) != 2 or abs(adjacent[0].tangentAt().dot(adjacent[1].tangentAt())) > Precision.Angular_s():
+                return 'not_rectangular_outline'
+        lengths = sorted(edge.Length() for edge in sides)
+        measurements.update(side_short_mm=lengths[0], side_long_mm=lengths[-1])
+    interiors = planar.innerWires()
+    measurements["inner_loop_count"] = len(interiors)
+    holes = []
+    for loop in interiors:
+        arcs = loop.Edges()
+        if not arcs or any(edge.geomType() != "CIRCLE" for edge in arcs):
+            continue
+        center, radius = arcs[0].arcCenter(), arcs[0].radius()
+        if (abs(loop.Length() - math.tau * radius) <= tolerance and
+                all((edge.arcCenter()-center).Length <= tolerance and
+                    abs(edge.radius()-radius) <= tolerance for edge in arcs)):
+            holes.append((center.x, center.y, 2 * radius))
+    measurements["holes"] = sorted(holes)
     return None
 
 
-def _validate_dxf(path: Path, *, role: str, expected: dict[str,float], required=()) -> dict[str, Any]:
+def _validate_dxf(path: Path, *, role: str, expected: dict[str,float], required=(), svg_sha256=None) -> dict[str, Any]:
     import ezdxf
     from ezdxf import bbox
 
@@ -521,14 +542,26 @@ def _validate_dxf(path: Path, *, role: str, expected: dict[str,float], required=
     if document.units != ezdxf.units.MM:
         result["issues"].append(f"dxf_units_not_millimetres:{document.units}")
         return result
-    entities = tuple(document.modelspace())
+    if __package__:
+        from .drawing_svg import render_svg, visible_entities
+    else:
+        from drawing_svg import render_svg, visible_entities
+    cut = 'cut_profile' in required
+    entities = visible_entities(document) if cut or svg_sha256 else tuple(document.modelspace())
+    if svg_sha256:
+        rendered, handles = render_svg(document)
+        result["svg_sha256"] = hashlib.sha256(rendered).hexdigest()
+        if result["svg_sha256"] != svg_sha256:
+            result["issues"].append("svg_output_mismatch")
     sheet = bbox.extents(entities, fast=False)
     if not sheet.has_data:
         result["issues"].append("empty_profile")
         return result
     result["drawing_dimensions_mm"] = (float(sheet.size.x),float(sheet.size.y))
     geometry = [e for e in entities if e.dxftype() not in ('TEXT','MTEXT','DIMENSION','LEADER','MULTILEADER')
-                and e.dxf.layer.upper() not in ('DIMENSIONS','ANNOTATIONS','标注')]
+                and (cut or e.dxf.layer.upper() not in ('DIMENSIONS','ANNOTATIONS','标注'))]
+    if svg_sha256 and any(e.dxf.handle not in handles for e in geometry):
+        result['issues'].append('svg_geometry_not_visible')
     walls = [e for e in geometry if e.dxf.layer.upper() in ('OUTLINE','WALL','WALLS','墙体')]
     required = set(required)
     if 'no_annotations' in required and len(entities) != len(geometry):
@@ -542,10 +575,18 @@ def _validate_dxf(path: Path, *, role: str, expected: dict[str,float], required=
                 or segments[0].dxf.start == segments[0].dxf.end):
             result['issues'].append('single_straight_segment_required')
     required -= {'single_segment', 'no_annotations'}
-    if 'cut_profile' in required:
-        issue = _cut_profile_issue(geometry, rectangular='rectangular_outline' in required)
+    measurements = {}
+    if cut:
+        issue = _cut_profile_issue(geometry, measurements, rectangular='rectangular_outline' in required)
         if issue:
             result['issues'].append(issue)
+        else:
+            result['cut_measurements'] = measurements
+            if 'inner_loop_count' in expected and measurements['inner_loop_count'] != expected['inner_loop_count']:
+                result['issues'].append(f"inner_loop_count_mismatch:{measurements['inner_loop_count']}")
+            for side in ('side_short_mm', 'side_long_mm'):
+                if side in expected and (side not in measurements or abs(measurements[side]-expected[side]) > .01):
+                    result['issues'].append(f'edge_length_mismatch:{side}')
         required -= {'cut_profile', 'rectangular_outline'}
     if required - {'door', 'window', 'room_labels', 'dimensions'}:
         raise ValueError('unsupported drawing checks')
@@ -570,7 +611,7 @@ def _validate_dxf(path: Path, *, role: str, expected: dict[str,float], required=
         _check_openings(geometry,walls,box,expected,result['issues'])
     if 'circle_count' in expected:
         # Actual drawing entities, in model-space millimetres. Labels cannot stand in for geometry.
-        circles = sorted((e.ocs().to_wcs(e.dxf.center).x, e.ocs().to_wcs(e.dxf.center).y, 2*float(e.dxf.radius))
+        circles = measurements.get('holes', []) if cut else sorted((e.ocs().to_wcs(e.dxf.center).x, e.ocs().to_wcs(e.dxf.center).y, 2*float(e.dxf.radius))
                          for e in geometry if e.dxftype() == 'CIRCLE' and abs(e.dxf.extrusion.z) == 1)
         if len(circles) != expected['circle_count']:
             result['issues'].append(f'circle_count_mismatch:{len(circles)}')
@@ -579,7 +620,8 @@ def _validate_dxf(path: Path, *, role: str, expected: dict[str,float], required=
                 key = f'circle_{index}_{prop}'
                 if key in expected and abs(actual-expected[key]) > .01:
                     result['issues'].append(f'circle_mismatch:{key}={actual:g}mm')
-    _drawing_views(geometry+list(document.modelspace().query('DIMENSION')),expected,result)
+    dims = [e for e in entities if e.dxftype() == 'DIMENSION']
+    _drawing_views(geometry+dims, expected, result)
     denominator = expected.get('scale_denominator',1)
     if denominator != 1:
         def covers(v):
@@ -590,7 +632,6 @@ def _validate_dxf(path: Path, *, role: str, expected: dict[str,float], required=
                         for p in (box.extmin,box.extmax) for i,span in enumerate((vp.width,vp.height))))
         if not any(covers(v) for layout in document.layouts if not layout.is_modelspace for v in layout.query('VIEWPORT')):
             result['issues'].append(f"plot_scale_missing:1:{denominator:g}")
-    dims = list(document.modelspace().query('DIMENSION'))
     if ('dimension_unit_mm' in expected and not dims) or any(
             abs(d.override().get('dimlfac',1)*expected.get('dimension_unit_mm',1)-1)>.0001 for d in dims):
         result['issues'].append('dimension_unit_mismatch')
@@ -670,7 +711,8 @@ def validate_geometry_files(
                 report = _validate_stl(path, role=role, expected_components=expected_solid_count)
             elif artifact_format == 'dxf':
                 report = _validate_dxf(path, role=role, expected=expected,
-                                       required=(measurement_context or {}).get('drawing_checks', ()))
+                                       required=(measurement_context or {}).get('drawing_checks', ()),
+                                       svg_sha256=(measurement_context or {}).get('svg_sha256'))
             else:
                 report = supported[artifact_format](path, role=role)
             if artifact_format == 'dxf' and report.get('view_dimensions_mm'):
@@ -744,7 +786,7 @@ def validate_geometry_files(
     }
     if (measurement_context or {}).get('drawing_checks'):
         result['drawing_checks'] = measurement_context['drawing_checks']
-    if acceptance is not None or expected_solid_count is not None or (measurement_context or {}).get('drawing_checks'):
+    if acceptance is not None or expected_solid_count is not None or (measurement_context or {}).get('drawing_checks') or (measurement_context or {}).get('svg_sha256'):
         try:
             from geometry_request import geometry_request_digest
         except ModuleNotFoundError:

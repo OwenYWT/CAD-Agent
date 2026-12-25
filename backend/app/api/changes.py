@@ -194,6 +194,7 @@ async def request_change(
         workflow_id = await change_set_workflow_id(principal, change_set_id)
         result = await request_change_set_modification(
             note_only=body.note_only,
+            require_continuation=body.continue_from_candidate,
             tenant_id=principal.tenant_id,
             reviewer_principal_id=principal.principal_id,
             change_set_id=change_set_id,

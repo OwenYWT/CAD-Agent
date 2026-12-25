@@ -3437,7 +3437,44 @@
       "tests/test_rectangular_assembly_requirements.py::test_realistic_comma_separated_enclosure_request_is_recognized_as_an_assembly",
       "tests/test_document_queue.py::test_pre_patch_revision_restore_replays_its_wait",
       "tests/test_document_queue.py::test_queue_and_input_deadlines_use_distinct_clocks",
-      "tests/integration/test_api_compatibility_matrix.py::test_native_worker_reports_the_installed_freecad_runtime"
+      "tests/integration/test_api_compatibility_matrix.py::test_native_worker_reports_the_installed_freecad_runtime",
+      "tests/integration/test_temporal_mcadd_workflow.py::test_reviewed_drawing_continues_from_candidate_and_reopens[dxf]",
+      "tests/integration/test_temporal_mcadd_workflow.py::test_legacy_component_evidence_requires_fresh_measurement",
+      "tests/integration/test_temporal_mcadd_workflow.py::test_reviewed_drawing_continues_from_candidate_and_reopens[svg]",
+      "tests/postgres/test_agent_candidate_builds.py::test_continue_verified_drawing_from_empty_head_without_trusting_browser_code[complete]",
+      "tests/postgres/test_agent_candidate_builds.py::test_continue_verified_drawing_from_empty_head_without_trusting_browser_code[invalid]",
+      "tests/postgres/test_agent_candidate_builds.py::test_continue_verified_drawing_from_empty_head_without_trusting_browser_code[missing]",
+      "tests/postgres/test_change_sets.py::test_deleting_project_revokes_direct_artifact_and_file_listing",
+      "tests/postgres/test_cloud_documents.py::test_deleted_project_revokes_document_snapshot_and_writes",
+      "tests/postgres/test_cloud_documents.py::test_source_less_review_cannot_be_stranded_and_can_keep_note",
+      "tests/postgres/test_cloud_documents.py::test_scene_lookup_needs_matching_revision_project_and_actual_digest",
+      "tests/postgres/test_cloud_documents.py::test_idle_polls_recheck_access_after_removal",
+      "tests/postgres/test_workflow_dispatch.py::test_failed_cancel_delivery_survives_client_loss_and_is_acknowledged",
+      "tests/test_auth_local.py::test_legacy_tab_cannot_delete_account_without_displayed_identity",
+      "tests/test_auth_local.py::test_account_operation_must_match_displayed_subject[logout]",
+      "tests/test_auth_local.py::test_account_operation_must_match_displayed_subject[account]",
+      "tests/test_candidate_continuation.py::test_verified_candidate_can_continue_with_same_base[agent_generated_source]",
+      "tests/test_candidate_continuation.py::test_verified_candidate_can_continue_with_same_base[fcstd_artifact]",
+      "tests/test_review_measurement.py::test_local_solid_count_is_never_a_file_count[selector0]",
+      "tests/test_review_measurement.py::test_local_solid_count_is_never_a_file_count[selector1]",
+      "tests/test_review_measurement.py::test_local_solid_count_is_never_a_file_count[selector2]",
+      "tests/test_review_measurement.py::test_repair_compares_readings_paired_with_passages",
+      "tests/test_review_measurement.py::test_relative_pitch_and_positions_share_the_same_frame",
+      "tests/test_review_measurement.py::test_merge_base_ignores_shortcuts_to_older_ancestors_and_refuses_criss_cross",
+      "tests/test_review_measurement.py::test_component_selection_certificate_binds_the_local_region_and_measurement_method",
+      "tests/test_review_runtime.py::test_svg_render_preserves_source_and_visible_geometry[closed-profile]",
+      "tests/test_review_runtime.py::test_svg_render_preserves_source_and_visible_geometry[horizontal]",
+      "tests/test_versioned_design.py::test_new_annotations_replan_without_reusing_unapproved_draft",
+      "tests/test_versioned_design.py::test_cut_inventory_distinguishes_total_openings_from_circular_holes",
+      "tests/test_versioned_design.py::test_inspection_tool_and_runtime_agree_on_evidence_payloads",
+      "tests/test_versioned_design.py::test_seal_requires_the_reviewed_dxf_even_when_only_svg_is_published[formats0]",
+      "tests/test_versioned_design.py::test_seal_requires_the_reviewed_dxf_even_when_only_svg_is_published[formats1]",
+      "tests/test_versioned_design.py::test_seal_requires_the_reviewed_dxf_even_when_only_svg_is_published[formats2]",
+      "tests/test_versioned_design.py::test_cut_intent_requires_independent_agreement_and_bound_topology[\\u4e0b\\u6599\\u7528\\u7684\\u677f\\u5bbd\\u4e94\\u5341\\u6beb\\u7c73]",
+      "tests/test_versioned_design.py::test_cut_intent_requires_independent_agreement_and_bound_topology[\\u6309 50 mm \\u5bbd\\u7684\\u5916\\u6846\\u5207\\u51fa\\u8fd9\\u5757\\u677f]",
+      "tests/test_work_order_delivery.py::test_bounds_measurements_require_comparable_evidence_and_account_for_roundoff[X]",
+      "tests/test_work_order_delivery.py::test_bounds_measurements_require_comparable_evidence_and_account_for_roundoff[Y]",
+      "tests/test_work_order_delivery.py::test_bounds_measurements_require_comparable_evidence_and_account_for_roundoff[Z]"
     ],
     "allowed_skips": {
       "tests/integration/test_agent_candidate_seal.py::test_seal_rechecks_explicit_formats_even_when_the_plan_omits_one": "real PostgreSQL and MinIO are required",
@@ -3898,7 +3935,21 @@
       "tests/integration/test_temporal_mcadd_workflow.py::test_native_engineering_acceptance_gates_commit[api_named_document-7]": "real PostgreSQL, MinIO, Temporal, and Podman are required",
       "tests/integration/test_temporal_mcadd_workflow.py::test_profile_replan_full_chain_preserves_acceptance_and_checkpoints[constraint-handoff]": "real PostgreSQL, MinIO, Temporal, and Podman are required",
       "tests/integration/test_websocket_replay.py::test_shared_task_membership_disconnect_and_revocation": "real PostgreSQL, MinIO, Temporal, and Podman are required",
-      "tests/integration/test_api_compatibility_matrix.py::test_native_worker_reports_the_installed_freecad_runtime": "real PostgreSQL, MinIO, Temporal, and Podman are required"
+      "tests/integration/test_api_compatibility_matrix.py::test_native_worker_reports_the_installed_freecad_runtime": "real PostgreSQL, MinIO, Temporal, and Podman are required",
+      "tests/integration/test_temporal_mcadd_workflow.py::test_reviewed_drawing_continues_from_candidate_and_reopens[dxf]": "real PostgreSQL, MinIO, Temporal, and Podman are required",
+      "tests/integration/test_temporal_mcadd_workflow.py::test_legacy_component_evidence_requires_fresh_measurement": "real PostgreSQL, MinIO, Temporal, and Podman are required",
+      "tests/integration/test_temporal_mcadd_workflow.py::test_reviewed_drawing_continues_from_candidate_and_reopens[svg]": "real PostgreSQL, MinIO, Temporal, and Podman are required",
+      "tests/postgres/test_agent_candidate_builds.py::test_continue_verified_drawing_from_empty_head_without_trusting_browser_code[complete]": "CAD_AGENT_TEST_DATABASE_URL is required for real PostgreSQL tests",
+      "tests/postgres/test_agent_candidate_builds.py::test_continue_verified_drawing_from_empty_head_without_trusting_browser_code[invalid]": "CAD_AGENT_TEST_DATABASE_URL is required for real PostgreSQL tests",
+      "tests/postgres/test_agent_candidate_builds.py::test_continue_verified_drawing_from_empty_head_without_trusting_browser_code[missing]": "CAD_AGENT_TEST_DATABASE_URL is required for real PostgreSQL tests",
+      "tests/postgres/test_change_sets.py::test_deleting_project_revokes_direct_artifact_and_file_listing": "real PostgreSQL and MinIO test configuration is required",
+      "tests/postgres/test_cloud_documents.py::test_deleted_project_revokes_document_snapshot_and_writes": "requires isolated CAD_AGENT_TEST_DATABASE_URL",
+      "tests/postgres/test_cloud_documents.py::test_source_less_review_cannot_be_stranded_and_can_keep_note": "requires isolated CAD_AGENT_TEST_DATABASE_URL",
+      "tests/postgres/test_cloud_documents.py::test_scene_lookup_needs_matching_revision_project_and_actual_digest": "requires isolated CAD_AGENT_TEST_DATABASE_URL",
+      "tests/postgres/test_cloud_documents.py::test_idle_polls_recheck_access_after_removal": "requires isolated CAD_AGENT_TEST_DATABASE_URL",
+      "tests/postgres/test_workflow_dispatch.py::test_failed_cancel_delivery_survives_client_loss_and_is_acknowledged": "requires isolated PostgreSQL",
+      "tests/test_review_runtime.py::test_svg_render_preserves_source_and_visible_geometry[closed-profile]": "requires locked sandbox",
+      "tests/test_review_runtime.py::test_svg_render_preserves_source_and_visible_geometry[horizontal]": "requires locked sandbox"
     }
   },
   "durable-core": {
@@ -4136,7 +4187,10 @@
       "tests/integration/test_temporal_mcadd_workflow.py::test_required_visual_resume_reuses_native_manifest_and_geometry[quota]",
       "tests/integration/test_temporal_mcadd_workflow.py::test_corrected_attribution_survives_native_delivery_and_reload",
       "tests/integration/test_temporal_mcadd_workflow.py::test_freecad_parameter_trials_restore_checkpoint_and_commit_original",
-      "tests/integration/test_temporal_mcadd_workflow.py::test_failed_diameter_repairs_on_original_base_and_rechecks_preserved_dimensions"
+      "tests/integration/test_temporal_mcadd_workflow.py::test_failed_diameter_repairs_on_original_base_and_rechecks_preserved_dimensions",
+      "tests/integration/test_temporal_mcadd_workflow.py::test_reviewed_drawing_continues_from_candidate_and_reopens[dxf]",
+      "tests/integration/test_temporal_mcadd_workflow.py::test_legacy_component_evidence_requires_fresh_measurement",
+      "tests/integration/test_temporal_mcadd_workflow.py::test_reviewed_drawing_continues_from_candidate_and_reopens[svg]"
     ]
   },
   "frontend": {
@@ -4567,7 +4621,16 @@
       "tests/postgres/test_provider_transport_failures.py::test_tcp_refused_without_any_http_send_can_retry",
       "tests/postgres/test_provider_transport_failures.py::test_tls_error_after_redirect_cannot_release_original_send",
       "tests/postgres/test_provider_transport_failures.py::test_tls_failure_before_http_releases_only_money_and_preserves_diagnostics",
-      "tests/postgres/test_provider_transport_failures.py::test_transport_evidence_cannot_rewrite_unknown_history"
+      "tests/postgres/test_provider_transport_failures.py::test_transport_evidence_cannot_rewrite_unknown_history",
+      "tests/postgres/test_agent_candidate_builds.py::test_continue_verified_drawing_from_empty_head_without_trusting_browser_code[complete]",
+      "tests/postgres/test_agent_candidate_builds.py::test_continue_verified_drawing_from_empty_head_without_trusting_browser_code[invalid]",
+      "tests/postgres/test_agent_candidate_builds.py::test_continue_verified_drawing_from_empty_head_without_trusting_browser_code[missing]",
+      "tests/postgres/test_change_sets.py::test_deleting_project_revokes_direct_artifact_and_file_listing",
+      "tests/postgres/test_cloud_documents.py::test_deleted_project_revokes_document_snapshot_and_writes",
+      "tests/postgres/test_cloud_documents.py::test_source_less_review_cannot_be_stranded_and_can_keep_note",
+      "tests/postgres/test_cloud_documents.py::test_scene_lookup_needs_matching_revision_project_and_actual_digest",
+      "tests/postgres/test_cloud_documents.py::test_idle_polls_recheck_access_after_removal",
+      "tests/postgres/test_workflow_dispatch.py::test_failed_cancel_delivery_survives_client_loss_and_is_acknowledged"
     ]
   },
   "ci-contracts": {
@@ -4659,7 +4722,9 @@
       "tests/test_runtime_manifest.py::test_real_sandbox_blocks_file_network_and_process_access[open('/etc/passwd').read()\\n-open]",
       "tests/test_runtime_manifest.py::test_real_sandbox_blocks_file_network_and_process_access[import socket\\nsocket.socket()\\n-not allowed]",
       "tests/test_runtime_manifest.py::test_real_sandbox_blocks_file_network_and_process_access[import subprocess\\nsubprocess.run(['true'])\\n-not allowed]",
-      "tests/test_runtime_manifest.py::test_real_execution_failures_are_normalized_and_bounded"
+      "tests/test_runtime_manifest.py::test_real_execution_failures_are_normalized_and_bounded",
+      "tests/test_review_runtime.py::test_svg_render_preserves_source_and_visible_geometry[closed-profile]",
+      "tests/test_review_runtime.py::test_svg_render_preserves_source_and_visible_geometry[horizontal]"
     ]
   }
 }

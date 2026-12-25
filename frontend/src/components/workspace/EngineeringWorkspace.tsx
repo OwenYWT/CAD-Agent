@@ -91,7 +91,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
   const scope = [panel.id,task.taskId || task.status || "legacy"].join(":");
   const documentView = useDocumentView(cloud.document, cloud.connected, hydratedPanel.result, task.changeStatus,scope,
     {taskId:task.taskId, status:task.status, changeSetId:task.changeSetId,
-      candidateRevisionId:task.snapshot?.change_set?.candidate_revision_id});
+      snapshot:task.snapshot,candidateRevisionId:task.snapshot?.change_set?.candidate_revision_id});
   const viewedResult = panel.durable?.branchId ? documentView.result : hydratedPanel.result;
   const viewedPanel = useMemo(() => ({ ...hydratedPanel, result: viewedResult }), [hydratedPanel, viewedResult]);
   const activeAnalysis = viewedResult?.request_id

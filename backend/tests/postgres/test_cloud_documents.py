@@ -552,6 +552,10 @@ async def test_source_less_review_cannot_be_stranded_and_can_keep_note():
         row = (await conn.execute(text("SELECT status, review_note FROM change_sets WHERE id=:id"),
                                   {"id": change.change_set_id})).one()
         assert tuple(row) == ("pending_review", args["review_note"])
+    manual = await request_change_set_modification(**args, require_continuation=False)
+    assert manual.status == "changes_requested"
+    with pytest.raises(ValueError, match="可编辑来源"):
+        await request_change_set_modification(**args, require_continuation=True)
 
 
 async def test_scene_lookup_needs_matching_revision_project_and_actual_digest():

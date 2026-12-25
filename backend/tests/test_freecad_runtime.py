@@ -278,11 +278,15 @@ async def _check_parameter_edits(seed: dict, parameter: str, feature: str) -> No
                 output_formats=("step", "stl"))
             assert not ids.intersection(op.op_id for op in plan.operations)
             ids.update(op.op_id for op in plan.operations)
+            base_hash = hashlib.sha256(current.execution.files["fcstd"].read_bytes()).hexdigest()
             current = await _execute(adapter, plan.model_dump(mode="json"),
                 request_id=f"parameter-edit-{index}", base=current.execution.files["fcstd"])
             assert current.execution.result.status is ExecutionStatus.SUCCEEDED, current.execution.result.error
             work_dirs.append(current.execution.work_dir)
             actual = json.loads(current.execution.files["state"].read_text())
+            assert actual["bounds_method"] == state["bounds_method"]
+            assert actual["base_bounds"]["fcstd_sha256"] == base_hash
+            assert actual["base_bounds"]["bounds_method"] == actual["bounds_method"]
             assert next(p for p in actual["parameters"] if p["id"] == parameter)["value"] == value
             bounds = next(o for o in actual["objects"] if o["name"] == feature)["shape"]["bounds_mm"]
             assert bounds["max"][2] - bounds["min"][2] == pytest.approx(value)

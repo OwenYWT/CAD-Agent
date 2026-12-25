@@ -42,7 +42,7 @@ def main():
             backend["/app/" + path] = digest
     sandbox = {"/opt/cad-agent/default_knowledge.json": sources["backend/app/dfm/default_knowledge.json"]}
     names = (
-        "executor_entry.py", "capability_entry.py", "freecad_entry.py", "step_import_normalization.py", "freecad_api.py", "freecad_catalog.py", "freecad_cut_diagnostics.py",
+        "executor_entry.py", "drawing_svg.py", "capability_entry.py", "freecad_entry.py", "step_import_normalization.py", "freecad_api.py", "freecad_catalog.py", "freecad_cut_diagnostics.py",
         "freecad_edge_scope.py", "freecad_bom.py", "freecad_constraint_validation.py", "freecad_parameter_probe.py",
         "freecad_scene.py", "freecad_engineering.py", "freecad_cam.py", "freecad_release.py", "freecad_manufacturing.py", "freecad_result_channel.py",
         "geometry_validation.py", "feature_verification.py", "surface_inventory.py", "machined_features.py", "material_measurements.py", "rectangular_assembly.py", "measurement_source.py", "mesh_normalization.py", "visual_render.py", "dfm_brep.py", "dfm_validation.py",

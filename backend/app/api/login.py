@@ -226,7 +226,7 @@ ExpectedSubject = Annotated[str | None, Header(alias="X-Expected-User-Id")]
 
 def _check_account_target(expected: str | None, actual: str | None) -> None:
     # The displayed account can veto a stale action. Only the token authenticates it.
-    if expected is not None and expected != actual:
+    if not expected or expected != actual:
         raise HTTPException(status_code=409, detail="当前账号已变化，请重新登录并核对账号。")
 
 

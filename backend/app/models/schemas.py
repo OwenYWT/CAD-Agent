@@ -601,6 +601,7 @@ class DurableArtifactSnapshot(BaseModel):
 
 
 class DurableChangeSetSummary(BaseModel):
+    base_state_version: int | None = None
     id: UUID
     status: str
     base_revision_id: UUID
@@ -658,6 +659,7 @@ class ChangeSetRequiredNoteRequest(BaseModel):
 
 class ChangeSetModificationRequest(ChangeSetRequiredNoteRequest):
     note_only: bool = False
+    continue_from_candidate: bool = False
 
 
 class ChangeSetActionResponse(BaseModel):

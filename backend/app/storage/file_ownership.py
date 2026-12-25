@@ -106,45 +106,7 @@ def claim_request_owner(
 async def request_belongs_to(request_id: str, principal: str | None) -> bool:
     """Auth-off development remains compatible; authenticated mode is fail-closed."""
     if settings.durable_control_plane_enabled:
-        from app.db import tenant_transaction
-        from app.principal_context import current_principal
-        from sqlalchemy import text
-
-        context = current_principal()
-        async with tenant_transaction(
-            context.tenant_id,
-            context.principal_id,
-        ) as connection:
-            return bool(
-                await connection.scalar(
-                    text(
-                        """
-                        SELECT 1
-                        FROM (
-                            SELECT project_id
-                            FROM project_files
-                            WHERE tenant_id=:tenant
-                              AND request_id=:request
-                            UNION ALL
-                            SELECT project_id
-                            FROM artifacts
-                            WHERE tenant_id=:tenant
-                              AND workflow_run_id::text=:request
-                        ) owned
-                        JOIN project_memberships membership
-                          ON membership.tenant_id=:tenant
-                         AND membership.project_id=owned.project_id
-                         AND membership.principal_id=:principal
-                        LIMIT 1
-                        """
-                    ),
-                    {
-                        "tenant": context.tenant_id,
-                        "request": request_id,
-                        "principal": context.principal_id,
-                    },
-                )
-            )
+        return bool(await _visible_request_files(request_id, exists_only=True))
     if not isinstance(principal, str):
         principal = None
     if principal is None:
@@ -157,68 +119,8 @@ async def request_belongs_to(request_id: str, principal: str | None) -> bool:
     return hmac.compare_digest(actual, _fingerprint(principal))
 
 
-async def get_project_file(request_id: str, filename: str) -> dict | None:
-    """Return tenant-scoped immutable file metadata for downloads/analysis."""
-    if not settings.durable_control_plane_enabled:
-        return None
-    from app.db import tenant_transaction
-    from app.principal_context import current_principal
-    from sqlalchemy import text
-
-    context = current_principal()
-    async with tenant_transaction(
-        context.tenant_id,
-        context.principal_id,
-    ) as connection:
-        row = (
-            await connection.execute(
-                text(
-                    """
-                    SELECT id, project_id, revision_id, request_id, filename,
-                           content_type, size_bytes, sha256, object_key
-                    FROM project_files
-                    WHERE tenant_id=:tenant AND request_id=:request
-                      AND filename=:filename
-                    """
-                ),
-                {
-                    "tenant": context.tenant_id,
-                    "request": request_id,
-                    "filename": filename,
-                },
-            )
-        ).mappings().one_or_none()
-        if row is None:
-            row = (
-                await connection.execute(
-                    text(
-                        """
-                        SELECT a.id, a.project_id, a.revision_id,
-                               a.workflow_run_id::text AS request_id,
-                               a.filename, a.content_type, a.size_bytes,
-                               a.sha256, a.object_key
-                        FROM artifacts a
-                        JOIN project_memberships membership
-                          ON membership.tenant_id=a.tenant_id
-                         AND membership.project_id=a.project_id
-                         AND membership.principal_id=:principal
-                        WHERE a.tenant_id=:tenant
-                          AND a.workflow_run_id::text=:request
-                          AND a.filename=:filename
-                        """
-                    ),
-                    {
-                        "tenant": context.tenant_id,
-                        "principal": context.principal_id,
-                        "request": request_id,
-                        "filename": filename,
-                    },
-                )
-            ).mappings().one_or_none()
-    return dict(row) if row else None
-
-
-async def list_project_files(request_id: str) -> list[dict]:
+async def _visible_request_files(request_id: str, filename: str | None = None, *, exists_only=False) -> list[dict]:
+    """Apply the same live project and membership checks at every file access."""
     if not settings.durable_control_plane_enabled:
         return []
     from app.db import tenant_transaction
@@ -226,51 +128,50 @@ async def list_project_files(request_id: str) -> list[dict]:
     from sqlalchemy import text
 
     context = current_principal()
-    async with tenant_transaction(
-        context.tenant_id,
-        context.principal_id,
-    ) as connection:
-        rows = (
-            await connection.execute(
-                text(
-                    """
-                    SELECT id, project_id, revision_id, request_id, filename,
-                           content_type, size_bytes, sha256, object_key
-                    FROM project_files
-                    WHERE tenant_id=:tenant AND request_id=:request
-                    ORDER BY filename
-                    """
-                ),
-                {"tenant": context.tenant_id, "request": request_id},
-            )
-        ).mappings().all()
-        if not rows:
-            rows = (
-                await connection.execute(
-                    text(
-                        """
-                        SELECT a.id, a.project_id, a.revision_id,
-                               a.workflow_run_id::text AS request_id,
-                               a.filename, a.content_type, a.size_bytes,
-                               a.sha256, a.object_key
-                        FROM artifacts a
-                        JOIN project_memberships membership
-                          ON membership.tenant_id=a.tenant_id
-                         AND membership.project_id=a.project_id
-                         AND membership.principal_id=:principal
-                        WHERE a.tenant_id=:tenant
-                          AND a.workflow_run_id::text=:request
-                        ORDER BY a.filename
-                        """
-                    ),
-                    {
-                        "tenant": context.tenant_id,
-                        "principal": context.principal_id,
-                        "request": request_id,
-                    },
-                )
-            ).mappings().all()
-    return [dict(row) for row in rows]
+    # Explicitly registered project files take precedence over generated artifacts.
+    # Filter by name before choosing the source, as for legacy individual downloads.
+    statement = """
+        WITH files AS (
+            SELECT id, project_id, revision_id, request_id, filename, content_type,
+                   size_bytes, sha256, object_key, 0 AS priority
+            FROM project_files WHERE tenant_id=:tenant AND request_id=:request
+            UNION ALL
+            SELECT id, project_id, revision_id, workflow_run_id::text, filename, content_type,
+                   size_bytes, sha256, object_key, 1 AS priority
+            FROM artifacts WHERE tenant_id=:tenant AND workflow_run_id::text=:request
+        ), visible AS (
+            SELECT f.* FROM files f
+            JOIN projects p ON p.id=f.project_id AND p.tenant_id=:tenant AND p.status='active'
+            JOIN project_memberships m ON m.tenant_id=p.tenant_id AND m.project_id=p.id
+                AND m.principal_id=:principal
+            WHERE CAST(:filename AS text) IS NULL OR f.filename=:filename
+        )
+    """
+    if exists_only:
+        statement += "SELECT 1 FROM visible LIMIT 1"
+    else:
+        statement += """
+            SELECT id, project_id, revision_id, request_id, filename, content_type,
+                   size_bytes, sha256, object_key FROM visible
+            WHERE priority=(SELECT min(priority) FROM visible) ORDER BY filename
+        """
+    async with tenant_transaction(context.tenant_id, context.principal_id) as connection:
+        rows = (await connection.execute(text(statement), {
+            "tenant": context.tenant_id, "principal": context.principal_id,
+            "request": request_id, "filename": filename,
+        })).mappings().all()
+        return [dict(row) for row in rows]
+
+
+async def get_project_file(request_id: str, filename: str) -> dict | None:
+    rows = await _visible_request_files(request_id, filename)
+    if len(rows) > 1:
+        raise ValueError("ambiguous project file identity")
+    return rows[0] if rows else None
+
+
+async def list_project_files(request_id: str) -> list[dict]:
+    return await _visible_request_files(request_id)
 
 
 async def hydrate_project_files(

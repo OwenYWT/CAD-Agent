@@ -103,13 +103,16 @@ async def persist_cancellation(connection, *, tenant_id, workflow_id, temporal_i
     """Record the first reason alongside the durable cancellation transition."""
     await connection.execute(text("""
         INSERT INTO workflow_cancel_signals(workflow_id,tenant_id,temporal_id,task_queue,reason)
-        VALUES(:id,:tenant,:temporal,COALESCE((SELECT task_queue FROM workflow_dispatches
+        VALUES(:id,:tenant,COALESCE((SELECT temporal_id FROM workflow_dispatches
+            WHERE workflow_id=:id AND tenant_id=:tenant),:temporal),COALESCE((SELECT task_queue FROM workflow_dispatches
             WHERE workflow_id=:id AND tenant_id=:tenant),:queue),:reason)
         ON CONFLICT(workflow_id) DO NOTHING
     """), {"id": workflow_id, "tenant": tenant_id, "temporal": temporal_id,
            "queue": task_queue, "reason": reason[:4000]})
     return (await connection.execute(text("""
-        SELECT temporal_id,reason FROM workflow_cancel_signals WHERE workflow_id=:id AND resolved_at IS NULL
+        SELECT COALESCE(d.temporal_id, c.temporal_id) AS temporal_id, c.reason
+        FROM workflow_cancel_signals c LEFT JOIN workflow_dispatches d USING (tenant_id, workflow_id)
+        WHERE c.workflow_id=:id AND c.resolved_at IS NULL
     """), {"id": workflow_id})).mappings().one_or_none()
 
 
@@ -128,7 +131,10 @@ async def _dispatch_cancellation(client, task_queues):
             WHERE workflow_id=(SELECT workflow_id FROM workflow_cancel_signals
                 WHERE resolved_at IS NULL AND task_queue=ANY(:queues) AND next_attempt_at<=CURRENT_TIMESTAMP
                 ORDER BY next_attempt_at FOR UPDATE SKIP LOCKED LIMIT 1)
-            RETURNING *
+            RETURNING workflow_id, reason, lease_token, attempts, COALESCE((
+                SELECT d.temporal_id FROM workflow_dispatches d
+                WHERE d.tenant_id=workflow_cancel_signals.tenant_id AND d.workflow_id=workflow_cancel_signals.workflow_id
+            ), temporal_id) AS temporal_id
         """), {"token": uuid4(), "queues": list(task_queues)})).mappings().one_or_none()
     if row is None:
         return False

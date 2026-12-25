@@ -5729,15 +5729,17 @@ async def _native_source_semantics_candidate_contract(objective, depth, diameter
         await Replayer(workflows=[McadAgentWorkflowV2]).replay_workflow(await handle.fetch_history())
 
 
+COMPONENT_OBJECTIVE = ('盒体外部长方体坐标范围为 X=0 至 80 mm、Y=0 至 55 mm、Z=0 至 32 mm。'
+        '4个直径4.5mm的通孔。'
+        '上盖坐标范围为 X=90 至 170 mm、Y=0 至 55 mm、Z=0 至 3 mm。'
+        '4个直径3.4mm的通孔。两个独立实体。')
+
+
 @pytest.mark.asyncio(loop_scope='module')
 @pytest.mark.parametrize('lid_diameter', [3.4, 4.0])
 @pytest.mark.usefixtures("pre_design_state_history")
 async def test_component_source_scopes_gate_review_and_commit(lid_diameter):
-    objective = ('盒体外部长方体坐标范围为 X=0 至 80 mm、Y=0 至 55 mm、Z=0 至 32 mm。'
-        '4个直径4.5mm的通孔。'
-        '上盖坐标范围为 X=90 至 170 mm、Y=0 至 55 mm、Z=0 至 3 mm。'
-        '4个直径3.4mm的通孔。两个独立实体。')
-    await _component_source_candidate_contract(objective, 4, 4, 4.5, lid_diameter, lid_diameter == 3.4)
+    await _component_source_candidate_contract(COMPONENT_OBJECTIVE, 4, 4, 4.5, lid_diameter, lid_diameter == 3.4)
 
 
 @pytest.mark.asyncio(loop_scope='module')
@@ -5836,7 +5838,8 @@ async def _component_source_candidate_contract(objective, box_count, lid_count, 
     async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
         assert await conn.scalar(text('SELECT head_revision_id FROM project_branches WHERE id=:id'),
                                  {'id': initial.branch_id}) == initial.revision_id
-        report = await conn.scalar(text("SELECT evidence FROM agent_validation_evidence WHERE workflow_run_id=:id AND gate='geometry'"),
+        report = await conn.scalar(text("SELECT evidence FROM agent_validation_evidence WHERE workflow_run_id=:id "
+                                        "AND gate='geometry' ORDER BY created_at DESC LIMIT 1"),
                                    {'id': created.workflow_id})
         criteria = {c['check_id']: c for c in report['acceptance_contract']['checks']}
         rows = report['acceptance']['evidence']
@@ -6443,7 +6446,8 @@ async def test_reviewed_drawing_continues_from_candidate_and_reopens(format_name
                     call(
                         "submit_inspection",
                         dict(
-                            drawing_dimensions=dict(x=100, y=height),
+                            drawing_purpose="cut_profile",
+                            drawing_dimensions=dict(x=100, y=height, side_long_mm=100, side_short_mm=height),
                             drawing_checks=["cut_profile", "rectangular_outline"],
                             obligations=[
                                 dict(
@@ -6452,6 +6456,8 @@ async def test_reviewed_drawing_continues_from_candidate_and_reopens(format_name
                                     drawing_keys=[
                                         "x",
                                         "y",
+                                        "side_long_mm",
+                                        "side_short_mm",
                                         "cut_profile",
                                         "rectangular_outline",
                                     ],
@@ -6466,6 +6472,7 @@ async def test_reviewed_drawing_continues_from_candidate_and_reopens(format_name
                         dict(
                             description=objective,
                             part_type="profile_2d",
+                            drawing_purpose="cut_profile",
                             output_formats=[format_name],
                             dimensions=dict(x=100, y=height),
                             active=[
@@ -6619,3 +6626,45 @@ async def test_reviewed_drawing_continues_from_candidate_and_reopens(format_name
     )
     assert snapshot and snapshot["files"]
     assert await get_object(output) != await get_object(original_file)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+@pytest.mark.usefixtures("pre_design_state_history")
+async def test_legacy_component_evidence_requires_fresh_measurement(monkeypatch):
+    """A terminal validation step and pre-upgrade evidence survive a worker restart."""
+    from copy import deepcopy
+    from app.workflows.handlers import geometry_validation as handler
+
+    validate = handler.agent_validate_geometry
+    record = handler._record_agent_validation_outcome
+    stored = []
+    resumed = []
+
+    async def record_first_as_legacy(payload, **kwargs):
+        # Persist the first real measurement in the legacy wire shape. Keep
+        # its terminal step, evidence hash and database constraints intact.
+        if not stored:
+            old = deepcopy(kwargs["evidence"])
+            old.pop("request_sha256")
+            for reading in old["acceptance"]["evidence"]:
+                reading["details"].pop("component_selection", None)
+            kwargs["evidence"] = old
+        recorded = await record(payload, **kwargs)
+        stored.append(str(recorded.evidence_id))
+        return recorded
+
+    async def redeliver(payload, **kwargs):
+        await validate(payload, **kwargs)
+        fresh = await validate(payload, **kwargs)
+        replay = await validate(payload, **kwargs)
+        resumed.extend([fresh, replay])
+        return fresh
+
+    monkeypatch.setattr(handler, "_record_agent_validation_outcome", record_first_as_legacy)
+    monkeypatch.setattr(handler, "agent_validate_geometry", redeliver)
+    await _component_source_candidate_contract(COMPONENT_OBJECTIVE, 4, 4, 4.5, 3.4, True)
+    fresh, replay = resumed
+    assert len(stored) == 2 and stored[0] != stored[1]
+    assert not fresh["replayed"] and replay["replayed"]
+    assert fresh["evidence_id"] == replay["evidence_id"] == stored[1]
+    assert any(r["details"].get("component_selection") for r in fresh["report"]["acceptance"]["evidence"])

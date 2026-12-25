@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, "/opt/cad-agent")
@@ -186,29 +187,43 @@ if os.environ.get("CAD_USECASE_ONLY") != "vase":
     }
     out = root / "bracket-release"
     out.mkdir(exist_ok=True)
-    receipt = run_release(
-        {
-            "params": {
-                "kind": "release_package",
-                "source": source,
-                "release_name": "Bracket",
-                "options": {"component_names": ["Bracket"]},
-                "manufacturing_profile": {"process": "cnc", "material": "6061-T6"},
-                "delivery": {
-                    "filename_stem": "bracket",
-                    "reviewed_revision_id": revision,
-                    "reviewed_fcstd_sha256": source["fcstd_sha256"],
-                    "reviewed_component_names": ["Bracket"],
-                    "required_formats": ["fcstd", "step", "bom_csv"],
-                    "required_fields": ["material", "stock"],
-                    "fields": {"material": "6061-T6", "stock": "100 x 65 x 65 mm"},
-                },
+    task = {
+        "params": {
+            "kind": "release_package",
+            "source": source,
+            "release_name": "Bracket",
+            "options": {"component_names": ["Bracket"]},
+            "manufacturing_profile": {"process": "cnc", "material": "6061-T6"},
+            "delivery": {
+                "filename_stem": "bracket",
+                "reviewed_revision_id": revision,
+                "reviewed_fcstd_sha256": source["fcstd_sha256"],
+                "reviewed_component_names": ["Bracket"],
+                "required_formats": ["fcstd", "step", "bom_csv"],
+                "required_fields": ["material", "stock"],
+                "fields": {"material": "6061-T6", "stock": "100 x 65 x 65 mm"},
             },
-            "inputs": {"base": base},
         },
-        runner.INPUT_ROOT,
-        out,
-    )
+        "inputs": {"base": base},
+    }
+    # Requiring a native file on a work order does not authorize disclosure
+    # of the rest of an assembly. Keep this negative case before opting in.
+    with tempfile.TemporaryDirectory() as denied:
+        try:
+            run_release(task, runner.INPUT_ROOT, Path(denied))
+        except EngineeringError as exc:
+            assert exc.code == "release_work_order_incomplete", exc
+        else:
+            raise AssertionError("Partial release silently included the full source")
+        assert not (Path(denied) / "engineering-release.zip").exists()
+        assert not (Path(denied) / "release/bracket.FCStd").exists()
+    task["params"]["options"]["include_full_source"] = True
+    receipt = run_release(task, runner.INPUT_ROOT, out)
+    with zipfile.ZipFile(receipt["files"]["engineering_bundle"]) as package:
+        manifest = json.loads(package.read("manifest.json"))
+        assert manifest["fcstd_scope"] == "complete immutable source document"
+        assert hashlib.sha256(package.read("bracket.FCStd")).hexdigest() == source["fcstd_sha256"]
+        assert {"bracket.step", "bom.csv"} <= set(package.namelist())
     bom = json.loads(Path(receipt["files"]["release_bom_json"]).read_text())
     assert [row["kernel_name"] for row in bom["rows"]] == ["Bracket"]
     delivered = solid(receipt["files"]["release_step"])

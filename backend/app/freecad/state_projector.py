@@ -116,6 +116,26 @@ def final_solid_objects(document, *, export_scope=True):
     return result
 
 
+BOUNDS_METHOD = "occt-optimal-brep.v1"
+
+
+def measured_base_bounds(document, fcstd_sha256):
+    """Read the immutable checkpoint before applying any operation."""
+    objects = []
+    for obj in document.Objects:
+        if obj.TypeId in REFERENCE_KINDS or not obj.isValid():
+            continue
+        shape = world_shape(obj, getattr(obj, "Shape", None))
+        if shape is None or shape.isNull() or not shape.Solids:
+            continue
+        bounds = precise_bounds(shape)
+        objects.append({"name": obj.Name, "type_id": obj.TypeId, "is_valid": True,
+                        "shape": {"solids": len(shape.Solids), "bounds_mm": {
+                            end.lower(): [float(getattr(bounds, axis + end)) for axis in "XYZ"]
+                            for end in ("Min", "Max")}}})
+    return {"bounds_method": BOUNDS_METHOD, "fcstd_sha256": fcstd_sha256, "objects": objects}
+
+
 def precise_bounds(shape):
     """Kernel extrema in the supplied shape frame, independent of display meshes."""
     return shape.optimalBoundingBox(False)
@@ -443,6 +463,7 @@ def project_document(document: Any) -> dict[str, Any]:
     ]
     return {
         "schema_version": "freecad-state.v2",
+        "bounds_method": BOUNDS_METHOD,
         "document": str(document.Name),
         "object_count": len(objects),
         "root_objects": [

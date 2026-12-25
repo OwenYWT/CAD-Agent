@@ -76,6 +76,7 @@ COPY backend/sandbox/runtime-lock.json /opt/cad-agent/runtime-lock.json
 COPY backend/sandbox/patch_build123d.py /opt/cad-agent/patch_build123d.py
 RUN python /opt/cad-agent/patch_build123d.py
 
+COPY backend/sandbox/drawing_svg.py /opt/cad-agent/drawing_svg.py
 COPY backend/sandbox/executor_entry.py /opt/cad-agent/executor_entry.py
 COPY backend/sandbox/capability_entry.py /opt/cad-agent/capability_entry.py
 COPY backend/sandbox/freecad_entry.py /opt/cad-agent/freecad_entry.py

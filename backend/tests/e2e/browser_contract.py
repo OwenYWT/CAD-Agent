@@ -80,6 +80,8 @@ with httpx.Client(base_url=os.environ['CAD_NATIVE_E2E_URL'], headers={'Authoriza
             expect(card.locator('.ww-saved-mark')).to_have_count(0)
             assert api.get(change_path).raise_for_status().json()['status'] == 'accepted'
             assert api.get('/api/documents/'+fixture['document_id']).raise_for_status().json()['state_version'] == 0
+            assert page.evaluate('window.__contractCanvas===document.querySelector("[data-testid=document-scene] canvas")')
+            expect(scene).to_have_attribute("data-revision", api.get(change_path).json()["candidate_revision_id"])
             page.screenshot(path=str(out/'accepted.png'))
             # A second tab must be able to resume after a reload without a second accept.
             reloaded = page.context.new_page()

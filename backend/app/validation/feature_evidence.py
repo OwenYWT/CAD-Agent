@@ -13,7 +13,7 @@ from app.validation.durable_geometry import DurableGeometryReport, GeometryBound
 from app.validation.verification.contracts import VerificationEvidence, VerificationTarget
 
 
-def observation_signature(observations: list) -> tuple[str, ...]:
+def observation_signature(observations: list, *, legacy=False) -> tuple[str, ...]:
     """Compare inventories without depending on kernel face traversal order."""
     def encode(value):
         return json.dumps(value, sort_keys=True, separators=(',', ':'))
@@ -23,7 +23,8 @@ def observation_signature(observations: list) -> tuple[str, ...]:
             # Surface inventories encode one entry per face in parallel arrays.
             # Keep each size and radial profile paired with its center, and
             # preserve the coordinate order within each vector.
-            keys = [key for key in ('centers', 'sizes', 'radial', 'cylinder_diameters') if key in item]
+            fields = ('centers', 'sizes', 'radial') + (() if legacy else ('cylinder_diameters',))
+            keys = [key for key in fields if key in item]
             if all(isinstance(item[key], list) for key in keys) and len({len(item[key]) for key in keys}) == 1:
                 faces = zip(*(item[key] for key in keys))
                 item = {**{key: val for key, val in item.items() if key not in keys},
@@ -33,7 +34,7 @@ def observation_signature(observations: list) -> tuple[str, ...]:
     return tuple(sorted(encode_row(item) for item in observations))
 
 
-def failed_measurement_signature(evidence: Sequence[Mapping[str, Any]]) -> str | None:
+def failed_measurement_signature(evidence: Sequence[Mapping[str, Any]], *, legacy=False) -> str | None:
     """Stable identity for both workflow progress and source repair decisions."""
     observed = []
     for row in evidence:
@@ -47,13 +48,13 @@ def failed_measurement_signature(evidence: Sequence[Mapping[str, Any]]) -> str |
                     for item in inventory.get('passages', ()) if isinstance(item, dict)]
         measured = row['measured']
         # Position residuals follow the requested points, not the passage order.
-        if (passages and len(passages) == len(measured) and row.get('method') in {
+        if (not legacy and passages and len(passages) == len(measured) and row.get('method') in {
                 'concave_cylindrical_passages', 'complete_shaft_and_exterior_connected_end_sections',
                 'certified_hole_inventory_quantified_partition'}):
             passages = [dict(passage, reading=value) for passage, value in zip(passages, measured)]
             measured = []
-        observed.append((row['check_id'], measured, observation_signature(details.get('observations') or []),
-                         observation_signature(passages)))
+        observed.append((row['check_id'], measured, observation_signature(details.get('observations') or [], legacy=legacy),
+                         observation_signature(passages, legacy=legacy)))
     if not observed:
         return None
     data = json.dumps(sorted(observed), sort_keys=True, separators=(',', ':'))

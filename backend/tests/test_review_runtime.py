@@ -28,6 +28,7 @@ from tests.native_runtime import native_backend
         "model.add_lwpolyline([(0,0),(100,0),(100,50),(0,50)], close=True)",
         "model.add_line((0,0),(100,0))",
     ],
+    ids=["closed-profile","horizontal"],
 )
 async def test_svg_render_preserves_source_and_visible_geometry(draw):
     source = f"""import ezdxf

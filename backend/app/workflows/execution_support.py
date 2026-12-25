@@ -386,7 +386,7 @@ async def _prepare_agent_validation_attempt(
     *,
     temporal_attempt: int,
     step_key: str,
-    step_index: int,
+    step_index: int | None,
     step_kind: str,
 ) -> tuple[UUID, UUID, str, int]:
     tenant_id = _uuid(payload, "tenant_id")

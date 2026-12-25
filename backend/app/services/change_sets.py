@@ -485,6 +485,7 @@ async def commit_change_set(
 async def request_change_set_modification(
     *,
     note_only: bool = False,
+    require_continuation: bool = True,
     tenant_id: UUID,
     reviewer_principal_id: UUID,
     change_set_id: UUID,
@@ -497,6 +498,7 @@ async def request_change_set_modification(
         tenant_id=tenant_id,
         reviewer_principal_id=reviewer_principal_id,
         change_set_id=change_set_id,
+        require_continuation=require_continuation and not note_only,
         target_status="pending_review" if note_only else "changes_requested",
         action="change_set.note_saved" if note_only else "change_set.changes_requested",
         review_note=review_note,
@@ -531,6 +533,7 @@ async def _record_review_action(
     reviewer_principal_id: UUID,
     change_set_id: UUID,
     target_status: str,
+    require_continuation: bool = False,
     action: str,
     review_note: str,
     now: datetime | None,
@@ -546,8 +549,16 @@ async def _record_review_action(
             reviewer_principal_id,
             Permission.REVIEW_CHANGE,
         )
+        if target_status == "changes_requested" and (
+            row["status"] == "pending_review" or (require_continuation and row["status"] == target_status)
+        ):
+            _require_current_base(row)
+            if require_continuation:
+                await _require_permission(connection, row, reviewer_principal_id, Permission.MODIFY_DESIGN)
+                await candidate_source(connection, tenant_id=tenant_id, project_id=row["project_id"],
+                                       revision_id=row["candidate_revision_id"])
         if row["status"] == target_status and (
-            target_status != "pending_review" or row["review_note"] == review_note
+            target_status == "rejected" or row["review_note"] == review_note
         ):
             return ChangeSetOperationResult(
                 change_set_id=change_set_id,
@@ -559,11 +570,6 @@ async def _record_review_action(
             raise ChangeSetStateConflict(
                 f"change set in {row['status']} cannot become {target_status}"
             )
-        if target_status == "changes_requested":
-            _require_current_base(row)
-            await _require_permission(connection, row, reviewer_principal_id, Permission.MODIFY_DESIGN)
-            await candidate_source(connection, tenant_id=tenant_id, project_id=row["project_id"],
-                                   revision_id=row["candidate_revision_id"])
         await connection.execute(
             text(
                 """

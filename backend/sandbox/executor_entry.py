@@ -182,26 +182,10 @@ def main():
                     )
                 files["result.dxf"] = dxf_path
                 if render_svg:
-                    from ezdxf.addons.drawing import Frontend, RenderContext, layout, svg
-                    backend = svg.SVGBackend()
-                    Frontend(RenderContext(document), backend).draw_layout(document.modelspace())
-                    # Auto-fit produces an empty SVG for horizontal/vertical
-                    # linework. Keep model-space scale and give the stroke a
-                    # viewport even on an axis with zero geometric span.
-                    settings = layout.Settings(fit_page=False)
-                    bounds = backend.player().bbox()
-                    if not bounds.has_data or max(bounds.size.x, bounds.size.y) <= 0:
-                        raise ValueError("SVG export has no visible drawing extent")
-                    minimum = max([settings.fixed_stroke_width] + [
-                        prop.lineweight for prop in backend.properties.values()
-                    ])
-                    page = layout.Page(bounds.size.x or minimum, bounds.size.y or minimum)
-                    rendered = backend.get_xml_root_element(page, settings=settings)
-                    if not any(node.tag == "path" and node.get("d") for node in rendered.iter()):
-                        raise ValueError("SVG export contains no drawable paths")
-                    from xml.etree import ElementTree
-                    ElementTree.ElementTree(rendered).write(
-                        "/sandbox/output/result.svg", encoding="utf-8", xml_declaration=True)
+                    from drawing_svg import render_svg as export_svg
+                    data, _ = export_svg(document)
+                    with open("/sandbox/output/result.svg", "wb") as output:
+                        output.write(data)
             else:
                 raise ValueError(
                     "2D mode: expected DXF output at /sandbox/output/result.dxf but file was not created. "
