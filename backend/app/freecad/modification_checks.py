@@ -19,8 +19,8 @@ def modification_checks(base, candidate, modification, *, base_fcstd_sha256=None
         if comparable:
             measured = observed_quantities(captured)
             for key, old in list(before.items()):
-                if old[3] == "shape.bounds_mm":
-                    if key in measured and old[1:] == measured[key][1:]:
+                if old.property_type == "shape.bounds_mm":
+                    if key in measured and old.signature == measured[key].signature:
                         before[key] = measured[key]
                     else:
                         del before[key]
@@ -29,30 +29,28 @@ def modification_checks(base, candidate, modification, *, base_fcstd_sha256=None
         for item in modification.get(group, []):
             key = item if group == "preserve" else item["parameter_id"]
             a, b = before.get(key), after.get(key)
-            expected = (a[0] if a else None) if group == "preserve" else item["value"]
+            expected = (a.value if a else None) if group == "preserve" else item["value"]
             status = "unverified"
-            if a and b and a[1:] == b[1:] and (a[3] != "shape.bounds_mm" or comparable):
-                # FreeCAD stores lengths in mm and angles in degrees. Integers are exact.
-                tolerance = 0 if "Integer" in a[3] else 1e-7
-                if a[3] == 'shape.bounds_mm':
-                    # Each extremum carries OCCT linear precision. A length
-                    # subtracts two extrema; preservation compares two states.
-                    tolerance *= (2 if key.endswith('Length') else 1) * (2 if group == 'preserve' else 1)
-                    # Account for the representable endpoint of the interval.
-                    tolerance += math.ulp(b[0]) + math.ulp(expected)
-                status = (
-                    "passed"
-                    if math.isclose(b[0], expected, rel_tol=0, abs_tol=tolerance)
-                    else "failed"
-                )
+            if (a and b and a.signature == b.signature
+                    and (a.property_type != "shape.bounds_mm" or comparable)):
+                if "Integer" in a.property_type:
+                    passed = b.value == expected
+                else:
+                    tolerance = 1e-7
+                    if a.property_type == 'shape.bounds_mm':
+                        # A preserved extent is a second independent measurement.
+                        target_error = a.bounds_error_mm if group == 'preserve' else math.ulp(expected) / 2
+                        tolerance = b.bounds_error_mm + target_error
+                    passed = math.isclose(b.value, expected, rel_tol=0, abs_tol=tolerance)
+                status = "passed" if passed else "failed"
             checks.append(
                 dict(
                     kind=group,
                     quantity=key,
-                    before=a[0] if a else None,
-                    after=b[0] if b else None,
+                    before=a.value if a else None,
+                    after=b.value if b else None,
                     expected=expected,
-                    unit=a[1] if a else None,
+                    unit=a.unit if a else None,
                     status=status,
                 )
             )

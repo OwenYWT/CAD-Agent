@@ -223,3 +223,24 @@ def test_bounds_measurements_require_comparable_evidence_and_account_for_roundof
     assert check_saved(original)["status"] == "passed"
     candidate["base_bounds"]["objects"] = []
     assert check_saved(original)["status"] == "unverified"
+
+
+@pytest.mark.parametrize("axis", list("XYZ"))
+def test_linkage_precision_follows_measured_endpoints(axis):
+    def located(center, pad):
+        return dict(bounds_method="occt-optimal-brep.v1", objects=[dict(
+            name="Flange", type_id="Part::Feature", is_valid=True, shape=dict(solids=1, bounds_mm={
+                "min": [center - 16 - pad]*3, "max": [center + 16 + pad]*3}))])
+
+    key = "Flange." + axis
+    for offset in (0, -0.125, 19.5, -1500, 2000, -10000, 100000):
+        measured = located(offset, 1e-7)
+        base = located(offset, -1e-7)
+        linked = dict(expected_linkage=[dict(parameter_id=key+suffix, value=value)
+                                        for suffix, value in (("Length", 32), ("Min", offset-16), ("Max", offset+16))])
+        keep = dict(preserve=[key+"Length"])
+        assert [r['status'] for r in modification_checks(base, measured, linked)] == ['passed'] * 3
+        assert modification_checks(base, measured, keep)[0]['status'] == 'passed'
+        different = located(offset, 1.02e-7)
+        assert [r['status'] for r in modification_checks(base, different, linked)] == ['failed'] * 3
+        assert modification_checks(base, different, keep)[0]['status'] == 'failed'

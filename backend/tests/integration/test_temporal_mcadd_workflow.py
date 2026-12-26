@@ -6017,7 +6017,7 @@ async def test_native_reference_survives_checkpoint_commit_reload_and_selected_m
             self.calls+=1
             state=kwargs['base_state']
             if kwargs['plan'].operation=='modify':
-                assert state['selection_context']['topology_selector']==self.selected
+                assert state['selection_context']['topology_selector']==(None if edit=='resize' else self.selected)
                 reply=inspect_state(state,InspectionRequest(objects=['Hole0'],fields=['references'],offset=32,limit=32))
                 assert any(row['selector']==self.selected for row in reply['objects'][0]['references']['items'])
                 raw={'operations':[
@@ -6025,6 +6025,10 @@ async def test_native_reference_survives_checkpoint_commit_reload_and_selected_m
                     {'op_id':'rim','action':'feature.chamfer','args':{'name':'Chamfer','target':'Hole0','size_mm':.5,
                         'use_all_edges':False,'selector':self.selected}},
                     {'op_id':'final','action':'document.export','args':{'formats':['fcstd','step']}}]}
+                if edit=='resize':
+                    raw['operations']=[raw['operations'][0],raw['operations'][-1]]
+                elif edit=='chamfer':
+                    raw['operations']=raw['operations'][1:]
             elif state is None:
                 raw=compile_plan(cases()[0]);raw['execution_mode']='checkpoint'
                 circle=next(op for op in raw['operations'] if op['op_id']=='hole-0-profile')
@@ -6045,9 +6049,16 @@ async def test_native_reference_survives_checkpoint_commit_reload_and_selected_m
     owner,project_id,initial=await _seed_project('native-reference')
     client=await get_temporal_client();operations=Operations();base=initial.revision_id
     original=None
-    for operation in ('generate','modify'):
-        objective=('40x30x12 mm plate with six 6 mm through holes in two rows.' if operation=='generate'
-                   else 'Keep six holes; set Hole0 diameter to 8 mm and chamfer the selected top edge by 0.5 mm.')
+    # Exercise persisted source that bypassed generation-time selection validation.
+    # A frozen edge alone cannot authorize resizing all six holes. After that
+    # rejection, resize the selected feature, reload and select the same edge.
+    for edit, objective in (
+        ('generate', '40x30x12 mm plate with six 6 mm through holes in two rows.'),
+        ('edge-only', 'Keep six holes; set Hole0 diameter to 8 mm and chamfer the selected top edge by 0.5 mm.'),
+        ('resize', 'Keep six holes; set the selected Hole0 diameter to 8 mm.'),
+        ('chamfer', 'Keep six 8 mm holes and chamfer the selected top edge by 0.5 mm.'),
+    ):
+        operation = 'generate' if edit=='generate' else 'modify'
         payload={'objective':objective,'operation':operation,'modeling_backend':'freecad',
                  'branch_id':str(initial.branch_id),'expected_base_revision_id':str(base),'output_formats':['step']}
         if operation=='modify':
@@ -6060,12 +6071,12 @@ async def test_native_reference_survives_checkpoint_commit_reload_and_selected_m
                 resolved_operation='modify',requested_modeling_backend='freecad',submission_modeling_backend='freecad',
                 base_revision_id=base,base_source_kind='fcstd_artifact',base_source_id=artifact['id'],base_source_sha256=artifact['sha256'],
                 selection_context={'revision_id':base,'state_version':projection['state_version'],
-                    'feature_ids':[feature['id']],'topology_selector':operations.selected})
+                    'feature_ids':[feature['id']],'topology_selector':None if edit=='resize' else operations.selected})
             payload['operation_context']=context.model_dump(mode='json')
         async with tenant_transaction(owner.tenant_id,owner.principal_id) as conn:
             created=await create_document_workflow(conn,tenant_id=owner.tenant_id,project_id=project_id,
                 requested_by_principal_id=owner.principal_id,kind='mcad.agent.v2.'+operation,
-                idempotency_key=f'native-reference-{project_id}-{operation}',request_payload=payload)
+                idempotency_key=f'native-reference-{project_id}-{edit}',request_payload=payload)
         request=McadAgentWorkflowV2Request(**payload,workflow_run_id=created.workflow_id,tenant_id=owner.tenant_id,
             project_id=project_id,principal_id=owner.principal_id)
         async with build_agent_v2_workflow_worker(client,backend=get_execution_backend(),
@@ -6080,6 +6091,16 @@ async def test_native_reference_survives_checkpoint_commit_reload_and_selected_m
                 if phase in {'reviewable','failed','cancelled','timed_out'}:
                     break
                 await asyncio.sleep(.1)
+            if edit=='edge-only':
+                with pytest.raises(WorkflowFailureError) as failure:
+                    await asyncio.wait_for(handle.result(),timeout=30)
+                assert McadAgentWorkflowV2._root_application_error(failure.value).type=='selection_invalid'
+                async with tenant_transaction(owner.tenant_id,owner.principal_id) as conn:
+                    assert await conn.scalar(text('SELECT count(*) FROM change_sets WHERE source_workflow_run_id=:id'),
+                                             {'id':created.workflow_id})==0
+                assert (await document_snapshot(owner,initial.branch_id))['revision_id']==str(base)
+                await Replayer(workflows=[McadAgentWorkflowV2]).replay_workflow(await handle.fetch_history())
+                continue
             result=await asyncio.wait_for(handle.result(),timeout=30)
         assert result['status']=='succeeded'
         artifacts={a['artifact_kind']:a for a in result['artifacts']}
@@ -6093,8 +6114,11 @@ async def test_native_reference_survives_checkpoint_commit_reload_and_selected_m
         base=UUID(result['candidate_revision_id'])
         projection=await document_snapshot(owner,initial.branch_id)
         assert projection['revision_id']==str(base)
-        if operation=='generate':
-            original=catalog
+        if edit in ('generate','resize'):
+            if edit=='generate':
+                original=catalog
+            else:
+                assert catalog['objects']['Hole0']['incarnation']==original['objects']['Hole0']['incarnation']
             from app.api.documents import inspect_document, DocumentInspectionRequest
             reply=await inspect_document(initial.branch_id,DocumentInspectionRequest(revision_id=base,
                 query=InspectionRequest(objects=['Hole0'],fields=['references'],offset=32,limit=32)),principal=owner)
@@ -6103,6 +6127,9 @@ async def test_native_reference_survives_checkpoint_commit_reload_and_selected_m
                       if r['selector']['subelement_kind']=='edge' and r['geometry_type']=='Part::GeomCircle'
                       and r['center_mm']==pytest.approx([33,23,12])]
             assert len(selected)==1
+            if edit=='resize':
+                assert selected[0]['selector']['reference_id']==operations.selected['reference_id']
+                assert selected[0]['selector']['revision_id']==str(base)
             operations.selected=selected[0]['selector']
             feature=next(f for f in projection['features'] if f['kernel_name']=='Hole0')
             assert operations.selected not in feature['native_topology_bindings']
@@ -6137,7 +6164,7 @@ print('CAD_NATIVE_REFERENCE_SERVICE_READBACK=passed')
             output,_=await process.communicate()
             assert process.returncode==0 and b'CAD_NATIVE_REFERENCE_SERVICE_READBACK=passed' in output,output.decode()
         await Replayer(workflows=[McadAgentWorkflowV2]).replay_workflow(await handle.fetch_history())
-    assert operations.calls==3
+    assert operations.calls==5
 
 
 @pytest.mark.asyncio(loop_scope='module')
@@ -6493,6 +6520,10 @@ async def test_reviewed_drawing_continues_from_candidate_and_reopens(format_name
                             decision="agree",
                             explanation="核对当前尺寸和工艺要求",
                             coverage={"outline": ["outline"]},
+                            **({"drawing_changes": {
+                                key: dict(source_id=ref["source_id"], quote=objective, reason="短边高度按此次要求更新")
+                                for key in ("y", "side_short_mm")
+                            }} if index == 2 else {}),
                         ),
                     )
                 ],

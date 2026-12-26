@@ -98,6 +98,17 @@ def main():
     App.closeDocument(circle_doc.Name)
     fingerprint=make_fixture()
     original_hash=hashlib.sha256((INPUT/'baseline.FCStd').read_bytes()).hexdigest()
+    scoped=[dict(op_id='pocket', action='feature.pocket',
+                 args=dict(name='Cut',profile='Sketch',length_mm=1)), export('end','unauthorized')]
+    for writes in ({}, {'pocket':'Other'}, {'pocket':'Body','unknown':'Body'}):
+        try:
+            runner.run_task(plan_task(scoped, 'baseline.FCStd', selected_body_writes=writes))
+        except runner.FreeCADRunnerError as exc:
+            assert exc.code == 'body_scope_mismatch', exc
+        else:
+            raise AssertionError('An operation changed a body outside its authenticated scope')
+        assert not (OUTPUT/'unauthorized.FCStd').exists()
+        assert hashlib.sha256((INPUT/'baseline.FCStd').read_bytes()).hexdigest() == original_hash
     replacement={'sketch':'Sketch','kind':'coincident','first':{'geometry_index':1,'point_position':1},
         'second':{'geometry_index':0,'point_position':2}}
     args={'sketch':'Sketch','expected_constraints_sha256':fingerprint,

@@ -596,6 +596,7 @@
     "backend/app/contracts/acceptance.py": "P00",
     "backend/app/contracts/cad_tools.py": "P00",
     "backend/app/contracts/constraint_patch.py": "P00",
+    "backend/app/contracts/body_scope.py": "P00",
     "backend/app/contracts/geometry_request.py": "P00",
     "backend/app/contracts/model_operations.py": "P00",
     "backend/app/contracts/usage.py": "P00",

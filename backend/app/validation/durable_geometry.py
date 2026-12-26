@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator, model_serializer
 from app.contracts.acceptance import AcceptanceContract, AcceptanceMeasurements, acceptance_outcome
 from app.contracts.acceptance_v2 import VersionedAcceptance
-from app.contracts.geometry_request import is_fused_assembly_preview, verify_component_selection
+from app.contracts.geometry_request import CUT_PROFILE_VERSION, contour_dimension_issues, is_fused_assembly_preview, verify_component_selection
 from app.contracts.material_certificates import verify_material_certificate
 
 
@@ -24,6 +24,8 @@ class GeometryBounds(BaseModel):
 class CutMeasurements(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
+    profile_version: int | None = Field(default=None, ge=1, strict=True)
+    svg_contours: int | None = Field(default=None, ge=1, strict=True)
     side_long_mm: float | None = Field(default=None, gt=0)
     side_short_mm: float | None = Field(default=None, gt=0)
     holes: tuple[tuple[float, float, float], ...]
@@ -86,6 +88,11 @@ class DurableGeometryReport(BaseModel):
     def preserve_legacy_wire(self, handler):
         result = handler(self)
         for artifact in result['artifacts']:
+            cut = artifact.get('cut_measurements')
+            if cut:
+                for key in ('profile_version', 'svg_contours'):
+                    if cut.get(key) is None:
+                        cut.pop(key, None)
             for name in ('regenerated_preview', 'drawing_dimensions_mm', 'view_dimensions_mm', 'svg_sha256', 'cut_measurements'):
                 if not artifact.get(name):
                     artifact.pop(name, None)
@@ -132,10 +139,14 @@ def verify_drawing_evidence(artifacts, *, svg_sha256, checks, dimensions):
         raise ValueError('SVG delivery differs from the visible geometry measured by the worker')
     if 'cut_profile' in checks:
         cut = CutMeasurements.model_validate(drawing.get('cut_measurements'))
-        if 'inner_loop_count' in dimensions and cut.inner_loop_count != dimensions['inner_loop_count']:
-            raise ValueError('Measured interior loop count differs from the cut profile')
-        if 'circle_count' in dimensions and len(cut.holes) != dimensions['circle_count']:
-            raise ValueError('Measured hole count differs from the cut profile')
+        if cut.profile_version != CUT_PROFILE_VERSION or cut.inner_loop_count is None:
+            raise ValueError('Cut profile requires current contour measurements')
+        if svg_sha256 and cut.svg_contours != 1 + cut.inner_loop_count:
+            raise ValueError('Delivered SVG has no matching closed contour inventory')
+        bounds = GeometryBounds.model_validate(drawing['bounds_mm']).model_dump() if drawing.get('bounds_mm') else None
+        issues = list(contour_dimension_issues(cut.model_dump(), dimensions, bounds))
+        if issues:
+            raise ValueError(', '.join(issues))
         if 'rectangular_outline' in checks and (cut.side_long_mm is None or cut.side_short_mm is None):
             raise ValueError('Missing rectangular cut profile measurements')
 

@@ -21,6 +21,13 @@ from uuid import uuid4
 
 SCHEMA = 'native-oracle-case.v1'
 GENERATOR = 'perforated-plate.v1'
+RUNTIME_SOURCES = {
+    'backend/sandbox/freecad_entry.py': 'freecad_entry.py',
+    'backend/app/contracts/body_scope.py': 'freecad_body_scope.py',
+    'backend/app/freecad/native_references.py': 'freecad_native_references.py',
+    'backend/app/contracts/native_references.py': 'freecad_native_reference_contracts.py',
+    'backend/app/freecad/state_projector.py': 'freecad_state_projector.py',
+}
 
 
 def sha(value):
@@ -247,12 +254,7 @@ def execute_frozen(directory, *, runtime, image, timeout=120):
                 report = json.loads(report_path.read_text())
                 if report.get('input') != identity or report.get('invocation') != name:
                     raise ValueError('native report does not match this invocation and frozen inputs')
-                for source, target in (
-                    ('backend/sandbox/freecad_entry.py', 'freecad_entry.py'),
-                    ('backend/app/freecad/native_references.py', 'freecad_native_references.py'),
-                    ('backend/app/contracts/native_references.py', 'freecad_native_reference_contracts.py'),
-                    ('backend/app/freecad/state_projector.py', 'freecad_state_projector.py'),
-                ):
+                for source, target in RUNTIME_SOURCES.items():
                     if report.get('runtime_source_sha256', {}).get(target) != hashlib.sha256((root/source).read_bytes()).hexdigest():
                         raise ValueError('runtime source differs from this checkout: '+source)
                 if report.get('status') == 'passed':

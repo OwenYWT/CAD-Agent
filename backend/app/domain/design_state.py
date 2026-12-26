@@ -53,6 +53,7 @@ class ReviewRound(Record):
     decision: Literal['reconsider_inspection', 'reconsider_design', 'reconsider_attribution']
     explanation: Text
     issues: tuple[ReviewIssue, ...] = ()
+    proposal_version: Literal['proposal.v1', 'proposal.v2']
     proposal_digest: str = Field(pattern=r'^[0-9a-f]{64}$')
 
 

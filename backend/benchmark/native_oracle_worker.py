@@ -13,7 +13,7 @@ import FreeCAD as App
 import Part
 import freecad_entry as runner
 from freecad_scene import component_shapes
-from native_oracle import compare, read_frozen, write_json
+from native_oracle import RUNTIME_SOURCES, compare, read_frozen, write_json
 
 
 def measure(shape, axis):
@@ -43,7 +43,7 @@ report={'input':identity,'invocation':os.environ['CAD_ORACLE_INVOCATION'],
         'runtime':{'freecad':'.'.join(App.Version()[:3]),'occt':Part.OCC_VERSION},
         'execution_path':'typed_freecad_runner','model_calls':0,
         'runtime_source_sha256':{name:hashlib.sha256((Path('/opt/cad-agent')/name).read_bytes()).hexdigest()
-                                for name in ('freecad_entry.py','freecad_native_references.py','freecad_native_reference_contracts.py','freecad_state_projector.py')}}
+                                for name in RUNTIME_SOURCES.values()}}
 stage = 'execute'
 try:
     result = runner.run_task({'schema_version':'mcad-capability-task.v1','capability':'freecad',
