@@ -70,10 +70,12 @@ def validate_selected_operations(plan, base_state: dict) -> dict[str, str] | Non
     allowed = selected_targets(selection, objects)
     bodies = {name for name in allowed if objects[name].get("type_id") == "PartDesign::Body"}
     writes = {}
+    tips: dict[str, str | None] = {}
     owners: dict[str, set[str]] = {}
     for name, obj in objects.items():
         structure = obj.get("structure") or {}
         if obj.get("type_id") == "PartDesign::Body" and structure.get("status") == "measured":
+            tips[name] = structure.get("body_tip")
             for member in structure.get("members", ()):
                 if member in objects:
                     owners.setdefault(member, set()).add(name)
@@ -114,11 +116,21 @@ def validate_selected_operations(plan, base_state: dict) -> dict[str, str] | Non
             allow_created(args["name"])
             owners[args["name"]] = {body}
             writes[operation.op_id] = body
+            if action != "sketch.create":
+                tips[body] = args["name"]
         elif action in {"feature.fillet", "feature.chamfer"}:
             target = args["target"]
             require_target(target)
+            parents = {target} if target in bodies else owners.get(target, set())
+            if len(parents) != 1:
+                raise SelectionError("无法唯一确认修饰特征的所属 Body，请重新选择")
+            body, = parents
+            tip = tips.get(body)
+            if not tip or owners.get(tip) != {body} or target not in {body, tip}:
+                raise SelectionError("圆角或倒角只能作用于已确认的末端特征，请重新选择末端特征或其边")
             allow_created(args["name"])
-            owners[args["name"]] = {target} if target in bodies else owners.get(target, set())
+            owners[args["name"]] = {body}
+            tips[body] = args["name"]
         elif action == "assembly.instance":
             require_target(args["source"]); allow_created(args["object"])
         elif action in {"property.set", "assembly.place"}:

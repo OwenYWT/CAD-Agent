@@ -369,7 +369,7 @@ def verify_design_selection(brief, base_revision_id, manifests, evidence):
     """Bind the reviewed requirements to the exact final files before copying anything."""
     from app.contracts.acceptance_v2 import decode_acceptance
     from app.domain.design_state import DesignState
-    from app.validation.durable_geometry import verify_drawing_evidence
+    from app.validation.durable_geometry import verify_drawing_evidence, verify_pocket_evidence
 
     state = DesignState.model_validate(brief['design_state'])
     if state.base_revision_id != str(base_revision_id):
@@ -378,6 +378,9 @@ def verify_design_selection(brief, base_revision_id, manifests, evidence):
     formats = {o['format'] for o in outputs}
     if not set(state.output_formats) <= formats:
         raise CandidateSealVerificationError('missing reviewed output format')
+    if set(state.output_formats) <= {'dxf', 'svg'} and (
+            formats != set(state.output_formats) or len(outputs) != len(formats)):
+        raise CandidateSealVerificationError('unexpected or duplicate public drawing format')
     contract = decode_acceptance(brief['acceptance']) if brief.get('acceptance') else None
     by_id = {m['id']: m['manifest'] for m in manifests}
     audited, measured, previews = set(), set(), set()
@@ -407,6 +410,12 @@ def verify_design_selection(brief, base_revision_id, manifests, evidence):
                 raise CandidateSealVerificationError('invalid SVG or cut profile evidence') from exc
             if contract and (report.get('acceptance') or {}).get('contract_sha256') != contract.digest():
                 raise CandidateSealVerificationError('measurement does not match reviewed contract')
+            if contract and report.get('outcome') == 'passed':
+                try:
+                    verify_pocket_evidence(report, contract, revision_id=base_revision_id, manifest_id=manifest_id,
+                                           step_hashes=[o['sha256'] for o in files if o['format'] == 'step'])
+                except (ValueError, TypeError, KeyError, IndexError) as exc:
+                    raise CandidateSealVerificationError('invalid or obsolete pocket evidence') from exc
             if not contract and (report.get('expected_dimensions_mm') != state.drawing_dimensions
                     or tuple(report.get('drawing_checks', ())) != state.drawing_checks
                     or any(o.evidence == 'unverified' for o in state.obligations.values())):

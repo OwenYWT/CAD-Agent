@@ -6,11 +6,6 @@ import cadquery as cq
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 
 
-def _contains(outer, inner, tolerance):
-    return all(abs(a-b) + w/2 <= v/2 + tolerance for a, b, v, w in
-               zip(outer['center'], inner['center'], outer['size'], inner['size']))
-
-
 def _radial_ends(wire, origin, tolerance):
     """Polar angles of the inner and outer end edges of a radial profile."""
     chords = []
@@ -94,7 +89,7 @@ def surface_inventory(shape, tolerance, *, radial=False):
                         math.dist(cyl.Location().Coord()[:2], origin) <= tolerance):
                     cylinders.append(dict(outward=True, diameter=2*cyl.Radius(), depth=face.BoundingBox().zlen))
     heights = sorted(levels)
-    projections, pockets = [], []
+    projections = []
     for i, z in enumerate(heights):
         faces = levels[z]
         # A blind-hole floor is an intermediate Z level, not a support for the
@@ -111,12 +106,7 @@ def surface_inventory(shape, tolerance, *, radial=False):
                                                             for f in faces],
                                         sizes=[f['size'] for f in faces], origin=origin, base_thickness=base-bounds.zmin,
                                         **({'radial': [f['radial'] for f in faces]} if radial else {})))
-        for face in faces:
-            rim = next((h for h in heights[i+1:] if any(_contains(top, face, tolerance)
-                                                        for top in levels[h])), None)
-            if rim is not None:
-                pockets.append(dict(depth=rim-z, origin=origin, center=face['center'], size=face['size']))
-    return dict(outer_cylinder=cylinders, projection=projections, pocket=pockets, blend=[dict(surface=k, radius=r, count=n) for (k, r), n in sorted(radii.items())])
+    return dict(outer_cylinder=cylinders, projection=projections, blend=[dict(surface=k, radius=r, count=n) for (k, r), n in sorted(radii.items())])
 
 
 def bore_inventory(shape, passages, tolerance, exterior, through_passage, *, projections=None):

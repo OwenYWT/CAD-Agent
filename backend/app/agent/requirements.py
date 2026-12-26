@@ -188,6 +188,9 @@ class DrawingChange(Record):
 
 
 class DrawingRevisionReview(EngineeringReview):
+    format_changes: dict[Literal['svg', 'dxf'], DrawingChange] = Field(default_factory=dict, description=(
+        'On agreement cite the current input authorizing each added or removed public format. '
+        'Use the format as key. Internal measurement files grant no permission to deliver.'))
     drawing_changes: dict[str, DrawingChange] = Field(default_factory=dict, description=(
         'On agreement explain every changed_drawing_keys entry with an exact quote from a current_input_id.'))
 
@@ -459,7 +462,9 @@ Check the proposed drawing against these tests, then try to construct a wrong dr
 changed_drawing_keys lists earlier tests with altered values or missing measurements. For each, find
 the current input authorizing that change, including any replacement that preserves the same obligation.
 An unrelated edit or an earlier freedom of choice cannot justify losing a required measurement.
-If any change lacks support, reconsider_inspection or clarify. Never invent a change justification.
+Compare prior_formats with public deliverables. Every added_formats or removed_formats entry needs
+a format_changes citation from this turn and independent file obligations covering the complete new set.
+If any change lacks support, reconsider the responsible proposal or clarify. Never invent a change justification.
 Distinguish visible cut geometry from any explicit requirement about hidden construction geometry.
 Report all remaining issues together. Never approve to save budget."""
 
@@ -780,11 +785,12 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
     references = references if references is not None else {}
     formats = request.output_formats
     explicit = request.operation_context and request.operation_context.output_formats_explicit
-    source_formats = set(base_formats or (previous.output_formats if previous else ()))
+    # Stored artifacts may include private measurement inputs. An approved
+    # design owns the public list. Only legacy sources lack that declaration.
+    source_formats = set(previous.output_formats if previous and previous.output_formats else base_formats or ())
     inherit_drawing = (not explicit and request.operation == 'modify' and request.modeling_backend == 'cadquery'
             and source_formats.intersection({'dxf', 'svg'}) and not source_formats.intersection({'step', 'fcstd'})
-            and set(formats) == {'step', 'stl'}
-            and (not request.operation_context or request.operation_context.requested_modeling_backend in (None, 'auto')))
+            and set(formats) == {'step', 'stl'})
     if inherit_drawing:
         formats = tuple(fmt for fmt in ('dxf', 'svg') if fmt in source_formats)
     auto = (not explicit and request.operation == 'generate' and request.modeling_backend == 'auto'
@@ -870,11 +876,15 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
     # Derive the comparison from the authoritative revision on every attempt,
     # including resumed drafts. Never take these targets from a proposal.
     compare_drawing = bool(session and previous and (previous.drawing_dimensions or previous.drawing_checks))
+    if compare_drawing or inherit_drawing:
+        # Reconstructed user turns can follow previous.inputs. Only the final
+        # user turn, its basis and its answers can authorize a change now.
+        start = max(i for i, row in enumerate(inputs) if row.role == 'user')
+        current_sources = {row.id: row.text for row in inputs[start:]}
+        proposal_input['current_input_ids'] = list(current_sources)
     if compare_drawing:
-        current_sources = {row.id: row.text for row in inputs[len(previous.inputs):]}
         proposal_input['prior_drawing_targets'] = dict(dimensions=previous.drawing_dimensions,
                                                        checks=previous.drawing_checks)
-        proposal_input['current_input_ids'] = list(current_sources)
 
     # The source formats above stay bound to the frozen request. Present
     # them as prior deliverables, not as an explicit API override.
@@ -931,9 +941,11 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
         if isinstance(design, DesignQuestion):
             return design, formats
         drawing = design.part_type == 'profile_2d'
-        revision_review = drawing and compare_drawing
-        if revision_review:
-            changed_keys = _changed_drawing_keys(previous, inspection)
+        revision_review = drawing and (compare_drawing or inherit_drawing)
+        effective = set(proposed_formats(design))
+        added = effective - set(formats) if inherit_drawing else set()
+        removed = set(formats) - effective if inherit_drawing else set()
+        changed_keys = _changed_drawing_keys(previous, inspection) if drawing and compare_drawing else []
         active = {r.id: r for r in design.active}
         obligations = {item.id: item for item in inspection.obligations}
         gap_purposes = {o.id: o.gap_purpose for o in obligations.values() if o.gap_purpose}
@@ -952,14 +964,19 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
                 if set(review.drawing_changes) != set(changed_keys):
                     raise ValueError('On agreement supply drawing_changes for exactly changed_drawing_keys. '
                                      'For unsupported changes reconsider the inspection or clarify.')
-                for key, change in review.drawing_changes.items():
+                if set(review.format_changes) != added | removed:
+                    raise ValueError('Supply format_changes for exactly the added and removed public formats')
+                if added or removed:
+                    files = {fmt for item in obligations.values() if item.evidence == 'file' for fmt in item.formats}
+                    if files != effective:
+                        raise ValueError('A format change requires file obligations matching all public formats')
+                for key, change in {**review.drawing_changes, **review.format_changes}.items():
                     if change.quote not in current_sources.get(change.source_id, ''):
                         raise ValueError(f'{key}: cite an exact quote from a current input authorizing this change')
             validate_coverage(active, obligations, review.coverage)
             if review.gap_purposes != gap_purposes:
                 raise ValueError('Classify each planar_gap obligation in gap_purposes from the user inputs. '
                                  'If inspection does not establish that purpose, reconsider_inspection.')
-            effective = proposed_formats(design)
             for item in obligations.values():
                 if not set(item.formats).issubset(effective):
                     raise ValueError('Unfulfilled output format obligation')
@@ -995,7 +1012,8 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
             review = await submit('review_design', DrawingRevisionReview if revision_review else review_model,
                                   review_prompt, {
                 **proposal_input, 'coverage_keys_for_agreement': list(active),
-                **({'changed_drawing_keys': changed_keys} if revision_review else {}),
+                **({'changed_drawing_keys': changed_keys, 'added_formats': sorted(added),
+                    'removed_formats': sorted(removed)} if revision_review else {}),
                 'permitted_coverage_values': list(obligations),
                 'measurement_scope_definitions': scope_definitions,
                 'design': design.model_dump(exclude_defaults=True),

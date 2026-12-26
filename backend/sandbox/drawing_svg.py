@@ -107,13 +107,15 @@ def render_svg(document):
         raise ValueError("SVG export contains no drawable paths")
     # The backend records the originating DXF handle for every rendered
     # primitive. An entity on an off/frozen layer has no visible recording.
-    visible = {prop.handle for _, prop, *_ in backend.player().recordings()
-               if prop.color[:7].lower() != backend.background[:7].lower()
-               and (len(prop.color) == 7 or int(prop.color[7:], 16) > 0)}
+    # Keep the player's actual paint order (including SORTENTSTABLE). For a
+    # cut, one visible recording must correspond to exactly one source path.
+    visible = tuple(prop.handle for _, prop, *_ in backend.player().recordings()
+                    if prop.color[:7].lower() != backend.background[:7].lower()
+                    and (len(prop.color) == 7 or int(prop.color[7:], 16) > 0))
     return ElementTree.tostring(rendered, encoding="utf-8", xml_declaration=True), visible
 
 
-def check_svg_contours(data, geometry, expected_loops):
+def check_svg_contours(data, geometry, expected_loops, *, source_handles):
     """Read the bound SVG in mm. Match every stroke and test its actual path graph.
 
     Only the deterministic worker export enters this reader. The expected
@@ -146,7 +148,11 @@ def check_svg_contours(data, geometry, expected_loops):
     strokes = shapes[1:]
     if len(strokes) != len(geometry):
         return 'svg_cut_path_count_mismatch'
-    source = [_model_path(entity) for entity in geometry]
+    by_handle = {entity.dxf.handle: entity for entity in geometry}
+    if (len(by_handle) != len(geometry) or len(source_handles) != len(geometry)
+            or set(source_handles) != by_handle.keys()):
+        return 'svg_cut_source_mismatch'
+    source = [_model_path(by_handle[handle]) for handle in source_handles]
     center = path.bbox(source, fast=True).center
     graph = defaultdict(list)
     for expected, actual in zip(source, strokes):

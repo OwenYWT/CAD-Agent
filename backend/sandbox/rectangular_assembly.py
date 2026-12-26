@@ -26,6 +26,109 @@ def _rectangle(wire, tolerance):
     return all(abs(vectors[i].dot(vectors[(i+1)%4]))<=tolerance for i in range(4))
 
 
+def _upper_loop(wire, floor, neighbors, tolerance, *, island=False):
+    """Follow each complete wall from the floor to one common rim or island cap."""
+    import cadquery as cq
+    g = _geometry()
+    z = floor.Center().z
+    up = cq.Vector(0, 0, 1)
+    if not _rectangle(wire, tolerance):
+        return None
+    walls, top_edges, upper = set(), set(), None
+    for edge in wire.Edges():
+        others = neighbors[edge] - {floor}
+        if len(others) != 1:
+            return None
+        wall, = others
+        if (wall.geomType() != 'PLANE' or wall.innerWires()
+                or not _rectangle(wall.outerWire(), tolerance)
+                or abs(wall.normalAt().z) > tolerance or wall.Center().z <= z + tolerance):
+            return None
+        # Require an axis-aligned rectangle in the declared measurement frame.
+        vector = edge.endPoint() - edge.startPoint()
+        if min(abs(vector.x), abs(vector.y)) > tolerance:
+            return None
+        high = [e for e in wall.Edges() if min(e.startPoint().z, e.endPoint().z) > z + tolerance]
+        if len(high) != 1:
+            return None
+        opposite, = high
+        adjacent = neighbors[opposite] - {wall}
+        if len(adjacent) != 1:
+            return None
+        face, = adjacent
+        if (face.geomType() != 'PLANE' or (face.normalAt() - up).Length > tolerance
+                or (upper is not None and not face.isSame(upper))):
+            return None
+        upper = face
+        walls.add(wall)
+        top_edges.add(opposite)
+    if len(walls) != 4 or len(top_edges) != 4:
+        return None
+    loops = [upper.outerWire()] if island else upper.innerWires()
+    match = next((loop for loop in loops if set(loop.Edges()) == top_edges), None)
+    if match is None:
+        return None
+    if island and upper.innerWires():
+        return None
+    if not island:
+        # A step inside a larger well is not the exterior mouth. The outer
+        # perimeter of the supporting face must not be enclosed by taller walls.
+        rim = upper.Center().z
+        if all(any(other != upper and g._geometric_bounds(other)[5] > rim + tolerance
+                   for other in neighbors[e]) for e in upper.outerWire().Edges()):
+            return None
+    return upper if island else match
+
+
+def pocket_inventory(shape, tolerance, frame):
+    """Prove a rectangular recess from topology and the entire insertion path."""
+    from collections import defaultdict
+    import cadquery as cq
+    g = _geometry()
+    if frame:
+        plane = cq.Plane((0, 0, 0), xDir=tuple(frame['x_axis']), normal=tuple(frame['normal']))
+        shape = plane.toLocalCoords(shape)
+    bounds = g._geometric_bounds(shape)
+    origin = [(bounds[i] + bounds[i + 3]) / 2 for i in (0, 1)]
+    up = cq.Vector(0, 0, 1)
+    pockets = []
+    for raw in shape.Solids():
+        solid = raw.clean()
+        if not solid.isValid():
+            raise ValueError('Invalid solid after unifying pocket faces')
+        faces = solid.Faces()
+        neighbors = defaultdict(set)
+        for face in faces:
+            for edge in face.Edges():
+                neighbors[edge].add(face)
+        for floor in faces:
+            if floor.geomType() != 'PLANE' or (floor.normalAt() - up).Length > tolerance:
+                continue
+            rim = _upper_loop(floor.outerWire(), floor, neighbors, tolerance)
+            if rim is None:
+                continue
+            caps = [_upper_loop(wire, floor, neighbors, tolerance, island=True) for wire in floor.innerWires()]
+            if any(cap is None or cap.Center().z > rim.Center().z + tolerance for cap in caps):
+                continue
+            # The floor excludes proven islands. Sweep their cap faces too,
+            # so any roof, even on another solid, blocks insertion.
+            residual = 0.
+            for patch in [floor, *caps]:
+                height = bounds[5] - patch.Center().z + tolerance
+                if height <= tolerance:
+                    continue
+                prism = cq.Solid.extrudeLinear(patch.outerWire(), patch.innerWires(), up * height)
+                if not prism.isValid() or prism.Volume() <= 0:
+                    raise ValueError('Invalid pocket clearance prism')
+                material = g._measurement_common(prism, shape, 'pocket_clearance')
+                if material is not None:
+                    residual += sum(abs(piece.Volume()) for piece in material.Solids())
+            pockets.append(dict(floor=g._geometric_bounds(floor.outerWire()), mouth=g._geometric_bounds(rim),
+                                island_heights=[cap.Center().z - floor.Center().z for cap in caps],
+                                residual_mm3=residual))
+    return [dict(method='rectangular_pockets.v1', frame=frame, origin=origin, pockets=pockets)]
+
+
 def _find_cavity(solid,tolerance):
     import cadquery as cq
     g=_geometry();faces=solid.Faces();found=[]

@@ -128,8 +128,23 @@ def pattern_matches(pattern, observations, tolerance):
                     and (not pattern.get('surface') or pattern['surface'] == r['surface']))
         return found == count if count is not None else found > 0
     if feature == 'pocket':
-        return any(math.dist(row['size'], pattern['size']) <= tolerance and matches('depth', row['depth'])
-                   and centered(row) for row in observations)
+        if (len(observations) != 1 or observations[0].get('method') != 'rectangular_pockets.v1'
+                or observations[0].get('frame') != pattern.get('pocket_frame')):
+            return None
+        inventory, = observations
+        for row in inventory['pockets']:
+            floor, mouth = row['floor'], row['mouth']
+            depth = mouth[2] - floor[2]
+            center = [(floor[i] + floor[i+3])/2 for i in (0, 1)]
+            size = [floor[i+3] - floor[i] for i in (0, 1)]
+            if (row['residual_mm3'] == 0 and depth > tolerance and matches('depth', depth)
+                    and all(abs(floor[i] - mouth[i]) <= tolerance for i in (0, 1, 3, 4))
+                    and math.dist(size, pattern['size']) <= tolerance
+                    and len(row['island_heights']) == (pattern.get('island_count') or 0)
+                    and all(0 < h <= depth + tolerance for h in row['island_heights'])
+                    and (not pattern.get('centered') or math.dist(center, inventory['origin']) <= tolerance)):
+                return True
+        return False
     if feature == 'projection':
         def verify_projection(row):
             if pattern.get('diameter') is not None:

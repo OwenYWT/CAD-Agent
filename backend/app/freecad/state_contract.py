@@ -244,12 +244,14 @@ def observed_quantities(state):
             continue
         for i, axis in enumerate('XYZ'):
             lo, hi = bounds['min'][i], bounds['max'][i]
-            # One OCCT linear precision per extremum plus rounding at its
-            # own coordinate scale. Subtracting distant coordinates loses
-            # precision even when the resulting length is small.
-            low_error = 1e-7 + math.ulp(lo) / 2
-            high_error = 1e-7 + math.ulp(hi) / 2
             length = hi - lo
+            # Translation can cancel a rotated coordinate, leaving an endpoint
+            # near zero. Propagate three half spacings for the rotated
+            # coordinate at the part scale, then account for translation
+            # and the OCCT box expansion at their own coordinate scales.
+            transform_error = 3 * math.ulp(length) / 2
+            low_error = 1e-7 + transform_error + (math.ulp(lo + 1e-7) + math.ulp(lo)) / 2
+            high_error = 1e-7 + transform_error + (math.ulp(hi - 1e-7) + math.ulp(hi)) / 2
             for suffix, value, error in (
                 ('Min', lo, low_error), ('Max', hi, high_error),
                 ('Length', length, low_error + high_error + math.ulp(length) / 2),

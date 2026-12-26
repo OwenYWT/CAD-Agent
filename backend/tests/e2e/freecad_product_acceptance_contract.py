@@ -84,6 +84,33 @@ def selector(name,axis,extreme,**extra):
         'object_name':name,'subelement_kind':'face','geometry':'planar','axis':axis,'extreme':extreme,'tolerance_mm':1e-5,**extra}
 
 
+def check_dressup_scope():
+    for kind, dimension in [('fillet', 'radius_mm'), ('chamfer', 'size_mm')]:
+        for source in ('Drilled', 'Rebore'):
+            doc = App.openDocument(str(INPUT / 'baseline.FCStd'))
+            hole = doc.Body.newObject('PartDesign::SubtractiveCylinder', source)
+            hole.Radius = 1
+            hole.Height = 3
+            hole.Placement.Base = App.Vector(5, 4, 3)
+            doc.recompute()
+            before = doc.Body.Shape.Volume
+            assert abs(before - (400 - 2 * 3.141592653589793)) < 1e-6
+            dispatch = runner.DISPATCH['feature.' + kind]
+            args = dict(target='Pad', name='Finish', use_all_edges=True, **{dimension: .1})
+            try:
+                dispatch(doc, args)
+            except runner.FreeCADRunnerError as exc:
+                assert exc.code == 'stale_dressup_target', exc
+            else:
+                raise AssertionError('A previous Pad cannot authorize modifying the hole')
+            assert not doc.getObject('Finish') and doc.Body.Tip == hole and doc.Body.Shape.Volume == before
+            dispatch(doc, dict(args, target=source if source == 'Drilled' else 'Body'))
+            doc.recompute()
+            assert doc.Finish.Base[0] == hole and doc.Body.Tip == doc.Finish
+            assert doc.Finish.UseAllEdges and doc.Finish.Shape.isValid() and doc.Body.Shape.Volume < before
+            App.closeDocument(doc.Name)
+
+
 def main():
     circle_doc=App.newDocument('CircleCenterProof')
     circle=circle_doc.addObject('Sketcher::SketchObject','Circle')
@@ -97,6 +124,7 @@ def main():
     assert all(satisfies(row,circle_state['geometry']['items']) for row in relation_rows(circle_args,circle_state['geometry']['items']))
     App.closeDocument(circle_doc.Name)
     fingerprint=make_fixture()
+    check_dressup_scope()
     original_hash=hashlib.sha256((INPUT/'baseline.FCStd').read_bytes()).hexdigest()
     scoped=[dict(op_id='pocket', action='feature.pocket',
                  args=dict(name='Cut',profile='Sketch',length_mm=1)), export('end','unauthorized')]

@@ -12,6 +12,7 @@ from app.agent.planner import Planner
 from app.agent.requirements import Measurement, Obligation, plan_requirements
 from app.contracts.acceptance_v2 import AcceptanceCheckV2, AcceptanceContractV2, RequirementBindingError
 from app.contracts.feature_patterns import select_bores
+from app.contracts.geometry_request import CUT_PROFILE_VERSION
 from app.models.workflow_requests import McadAgentWorkflowV2Request
 from app.validation.durable_visual import verify_visual_coverage
 from app.workflows.handlers import planning
@@ -1137,7 +1138,7 @@ async def test_seal_requires_the_reviewed_dxf_even_when_only_svg_is_published(fo
     # continuity of a rendered SVG, even with an unchanged file hash.
     with pytest.raises(CandidateSealVerificationError, match="cut"):
         seal()
-    measurement["profile_version"] = 3
+    measurement["profile_version"] = CUT_PROFILE_VERSION
     if "svg" in formats:
         for count in (None, 0, 2):
             measurement["svg_contours"] = count
@@ -1145,6 +1146,12 @@ async def test_seal_requires_the_reviewed_dxf_even_when_only_svg_is_published(fo
                 seal()
         measurement["svg_contours"] = 1
     seal()
+    if "dxf" not in formats:
+        payload = manifest["manifest"]
+        payload["outputs"].append(payload["verification_outputs"].pop())
+        with pytest.raises(CandidateSealVerificationError, match="format"):
+            seal()
+        payload["verification_outputs"].append(payload["outputs"].pop())
     geometry["drawing_checks"] = []
     with pytest.raises(CandidateSealVerificationError):
         seal()
@@ -1208,7 +1215,7 @@ def test_cut_inventory_distinguishes_total_openings_from_circular_holes():
         with pytest.raises(ValueError):
             targets(*pair)
 
-    report = {"profile_version": 3, "holes": [[1, 2, 3], [4, 5, 6]]}
+    report = {"profile_version": CUT_PROFILE_VERSION, "holes": [[1, 2, 3], [4, 5, 6]]}
 
     def verify(**targets):
         verify_drawing_evidence([{"format": "dxf", "cut_measurements": report}],
@@ -1264,7 +1271,7 @@ def test_inspection_tool_and_runtime_agree_on_evidence_payloads():
 def test_sealing_recomputes_frozen_dimensions_from_the_cut_inventory():
     from app.validation.durable_geometry import verify_drawing_evidence
 
-    measurements = dict(profile_version=3, side_short_mm=36, side_long_mm=72, inner_loop_count=2,
+    measurements = dict(profile_version=CUT_PROFILE_VERSION, side_short_mm=36, side_long_mm=72, inner_loop_count=2,
                         holes=[[71, 11, 6], [71, 27, 8]])
     bounds = dict(x_min=35, x_max=107, y_min=1, y_max=37, z_min=0, z_max=0)
     dims = dict(side_long_mm=72, side_short_mm=36, circle_count=2, circle_1_diameter=6,
@@ -1275,6 +1282,13 @@ def test_sealing_recomputes_frozen_dimensions_from_the_cut_inventory():
                                 svg_sha256=None, checks=["cut_profile", "rectangular_outline"], dimensions=dims)
 
     seal(measurements)
+    # A semicircle inferred from a polyline can land on the opposite side
+    # of the exact axis by one representable spacing. Replaying must keep
+    # kernel-coincident centres in Y order even with just one frozen X.
+    from math import nextafter, inf
+    seal(dict(measurements, holes=[[71, 27, 8], [nextafter(71., inf), 11, 6]]))
+    with pytest.raises(ValueError, match='current contour measurements'):
+        seal(dict(measurements, profile_version=3))
     for wrong in (dict(side_long_mm=71), dict(side_short_mm=35), dict(holes=[[71, 11, 8], [71, 27, 6]]),
                   dict(holes=[[71, 11, 6], [72, 27, 8]]), dict(holes=[[71, 12, 6], [71, 27, 8]])):
         with pytest.raises(ValueError):
@@ -1356,13 +1370,64 @@ async def test_drawing_edit_can_replace_inherited_formats_but_never_explicit_one
     design[1].update(drawing_purpose='linework', output_formats=['svg'], part_type='profile_2d')
     agree[1]['coverage']['width'].append('deliver')
     task = request(text, operation='modify', modeling_backend='cadquery', existing_code='pass')
+    with pytest.raises(ValueError, match="format_changes"):
+        await plan_requirements(provider(inspect, design, agree, agree), task, [], base_formats=['dxf','svg'])
+    agree[1]['format_changes'] = dict(dxf=dict(source_id='t1', quote=text, reason='只交付 SVG'))
     planner = provider(inspect, design, agree)
     mod, formats = await plan_requirements(planner, task, [], base_formats=['dxf','svg'])
     assert formats == mod.design_state.output_formats == ('svg',)
+    assert json.loads(planner._client.requests[-1]['messages'][1]['content'])['removed_formats'] == ['dxf']
+    # Source t1 is a historical user edit and cannot grant authority now.
+    with pytest.raises(ValueError, match="current input"):
+        await plan_requirements(provider(inspect, design, agree, agree), task, [],
+                                prior_edits=[('user', text)], base_formats=['dxf','svg'])
     assert set(json.loads(planner._client.requests[0]['messages'][1]['content'])['prior_formats']) == {'dxf','svg'}
     explicit = task.model_copy(update={'output_formats':('dxf',)})
     with pytest.raises(ValueError, match='formats'):
         await plan_requirements(provider(inspect, design, design), explicit, [], base_formats=['dxf','svg'])
+
+
+@pytest.mark.asyncio
+async def test_inherited_public_formats_come_from_the_approved_design_not_stored_verification_files():
+    def drawing(text, source, outputs):
+        inspection, design, agree = proposals(text=text, source=source)
+        inspection[1].update(drawing_purpose='linework', drawing_dimensions={'circle_count': 1})
+        item = inspection[1]['obligations'][0]
+        item.pop('measurements')
+        item.update(evidence='drawing', drawing_keys=['circle_count'])
+        design[1].update(drawing_purpose='linework', output_formats=outputs, part_type='profile_2d')
+        return provider(inspection, design, agree)
+
+    original = '一个圆的线稿，只交付 SVG。'
+    initial, _ = await plan_requirements(drawing(original, 't1', ['svg']), request(original), [])
+    text = '把圆移到原点，其他不变。'
+    task = request(text, operation='modify', modeling_backend='cadquery', existing_code='pass')
+    plan, formats = await plan_requirements(drawing(text, 't2', []), task, [],
+        previous=initial.design_brief.design_state, base_formats=['dxf', 'svg'])
+    assert formats == plan.design_state.output_formats == ('svg',)
+
+
+@pytest.mark.asyncio
+async def test_added_public_source_requires_independent_file_coverage():
+    text = "保留矢量预览，另交可编辑图纸"
+    inspection, design, review = proposals(text=text)
+    inspection[1].update(drawing_purpose="linework", drawing_dimensions={"circle_count": 1})
+    item = inspection[1]["obligations"][0]
+    item.pop("measurements")
+    item.update(evidence="drawing", drawing_keys=["circle_count"])
+    delivery = dict(item, id="delivery", evidence="file", drawing_keys=[], formats=["svg"])
+    inspection[1]["obligations"].append(delivery)
+    design[1].update(drawing_purpose="linework", output_formats=["dxf", "svg"], part_type="profile_2d")
+    review[1]["coverage"]["width"].append("delivery")
+    review[1]["format_changes"] = dict(dxf=dict(source_id="t1", quote="另交可编辑图纸", reason="新增源图"))
+    task = request(text, operation="modify", modeling_backend="cadquery", existing_code="pass")
+    with pytest.raises(ValueError, match="file obligation"):
+        await plan_requirements(provider(inspection, design, review, review), task, [], base_formats=["svg"])
+    delivery["formats"].append("dxf")
+    for collaborative in (True, False):
+        plan, formats = await plan_requirements(provider(inspection, design, review), task, [],
+                                                base_formats=["svg"], collaborative=collaborative)
+        assert set(plan.design_state.output_formats) == set(formats) == {"svg", "dxf"}
 
 
 @pytest.mark.asyncio

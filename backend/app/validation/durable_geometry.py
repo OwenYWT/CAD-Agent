@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator, model_serializer
 from app.contracts.acceptance import AcceptanceContract, AcceptanceMeasurements, acceptance_outcome
 from app.contracts.acceptance_v2 import VersionedAcceptance
-from app.contracts.geometry_request import CUT_PROFILE_VERSION, contour_dimension_issues, is_fused_assembly_preview, verify_component_selection
+from app.contracts.geometry_request import CUT_PROFILE_VERSION, OCCT_CONFUSION_MM, contour_dimension_issues, is_fused_assembly_preview, verify_component_selection
 from app.contracts.material_certificates import verify_material_certificate
 
 
@@ -151,6 +151,48 @@ def verify_drawing_evidence(artifacts, *, svg_sha256, checks, dimensions):
             raise ValueError('Missing rectangular cut profile measurements')
 
 
+def _verify_pattern(check, row, *, bound):
+    from app.contracts.feature_patterns import pattern_matches
+    facts = row.details.get('observations')
+    if bound:
+        from app.contracts.measurement_binding import binding_digest
+        proof = row.details['measurement_binding']['proof']['selection']
+        if proof.get('observations_sha256') != binding_digest(facts):
+            raise ValueError('observed surfaces differ from the bound geometry evidence')
+    if not isinstance(facts, list):
+        raise ValueError('feature verification requires measured STEP surfaces')
+    if check['pattern']['feature'] == 'pocket' and row.details.get('numerical_tolerance_mm') != OCCT_CONFUSION_MM:
+        raise ValueError('Pocket comparison requires OCCT linear precision')
+    matched = pattern_matches(check['pattern'], facts, row.details['numerical_tolerance_mm'])
+    if ((matched is None) != (row.outcome == 'indeterminate')
+            or list(row.measured) != ([] if matched is None else [int(matched)])):
+        raise ValueError('feature verification differs from measured STEP surfaces')
+
+
+def verify_pocket_evidence(report, contract, *, revision_id, manifest_id, step_hashes):
+    """Recheck previously staged reports before authorizing a new release."""
+    from app.contracts.measurement_binding import verify_measurement_binding
+    pockets = {c.check_id: c for c in contract.checks
+               if c.kind == 'feature_pattern' and c.pattern.feature == 'pocket'}
+    if not pockets:
+        return
+    measurements = AcceptanceMeasurements.model_validate(report.get('acceptance'))
+    if acceptance_outcome(contract, measurements.evidence) != 'passed':
+        raise ValueError('Incomplete pocket acceptance')
+    context = dict(base_revision_id=str(revision_id), checkpoint_manifest_id=str(manifest_id),
+                   artifact_sha256s=step_hashes)
+    for row in measurements.evidence:
+        if row.check_id not in pockets or row.outcome == 'indeterminate':
+            continue
+        check = pockets[row.check_id].model_dump(mode='json')
+        binding = row.details.get('measurement_binding')
+        verify_measurement_binding(binding, check=check, acceptance_digest=contract.digest(),
+                                   context=context, artifact_sha256s=step_hashes)
+        if binding['status'] != 'bound' or (row.outcome == 'passed') != (row.measured == (1.,)):
+            raise ValueError('Unbound or inconsistent pocket evidence')
+        _verify_pattern(check, row, bound=True)
+
+
 def verify_geometry_evidence(report, *, request_sha256, acceptance, expected_solid_count, measurement_context=None):
     """Reject stale workers and stale cached evidence before authorizing a gate."""
     if tuple((measurement_context or {}).get('drawing_checks', ())) != getattr(report, 'drawing_checks', ()):
@@ -260,19 +302,7 @@ def verify_geometry_evidence(report, *, request_sha256, acceptance, expected_sol
                             raise ValueError('feature cardinality differs from its bound scope evidence')
                 check = checks[row.check_id].model_dump(mode='json')
                 if check['kind'] == 'feature_pattern' and (row.outcome != 'indeterminate' or 'observations' in row.details):
-                    from app.contracts.feature_patterns import pattern_matches
-                    facts = row.details.get('observations')
-                    if measurement_context is not None:
-                        from app.contracts.measurement_binding import binding_digest
-                        proof = row.details['measurement_binding']['proof']['selection']
-                        if proof.get('observations_sha256') != binding_digest(facts):
-                            raise ValueError('observed surfaces differ from the bound geometry evidence')
-                    if not isinstance(facts, list):
-                        raise ValueError('feature verification requires measured STEP surfaces')
-                    matched = pattern_matches(check['pattern'], facts, row.details['numerical_tolerance_mm'])
-                    if ((matched is None) != (row.outcome == 'indeterminate')
-                            or list(row.measured) != ([] if matched is None else [int(matched)])):
-                        raise ValueError('feature verification differs from measured STEP surfaces')
+                    _verify_pattern(check, row, bound=measurement_context is not None)
                 if row.outcome == 'indeterminate':
                     continue
                 comparison = checks[row.check_id].comparison.model_dump(mode='json')

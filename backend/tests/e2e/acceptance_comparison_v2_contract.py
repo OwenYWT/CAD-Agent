@@ -189,6 +189,32 @@ def verify_feature_pattern(shape, pattern):
         return result['outcome'] == 'passed'
 
 
+def check_open_pockets():
+    def prism(width, height, depth, bottom):
+        return cq.Solid.makeBox(width, height, depth, cq.Vector(-width/2, -height/2, bottom))
+
+    blank = prism(48, 32, 10, 0)
+    pocket = blank.cut(prism(18, 9, 5, 5))
+    target = dict(feature='pocket', size=[18, 9], depth=5, centered=True)
+    assert verify_feature_pattern(pocket, target)
+    capped = blank.cut(prism(18, 9, 4, 5))
+    for wrong in (capped, capped.cut(prism(3, 3, 2, 8)), pocket.cut(prism(20, 12, 2, 8)),
+                  pocket.cut(prism(2, 2, 6, 0)), pocket.cut(prism(4, 34, 2, 6))):
+        assert not verify_feature_pattern(wrong, target)
+    island = pocket.fuse(prism(4, 2, 3, 5))
+    assert not verify_feature_pattern(island, target)
+    assert verify_feature_pattern(island, dict(target, island_count=1))
+    assert not verify_feature_pattern(pocket, dict(target, island_count=1))
+    tilted = pocket.rotate((0, 0, 0), (1, 0, 0), 30).translate((13, -9, 8))
+    assert not verify_feature_pattern(tilted, target)
+    frame = dict(normal=[0., -.5, 3**.5/2], x_axis=[1., 0., 0.])
+    assert verify_feature_pattern(tilted, dict(target, pocket_frame=frame))
+    assert not verify_feature_pattern(tilted, dict(target, pocket_frame=frame, size=[9, 18]))
+
+
+check_open_pockets()
+
+
 # Other through holes and blind bores survive even if the intended group
 # disappears. Export every variant before applying the same frozen predicate.
 support = cq.Solid.makeBox(72, 52, 6, cq.Vector(-36, -26, 0))
@@ -420,6 +446,30 @@ with tempfile.TemporaryDirectory() as folder:
                 observed = check_drawing(doc, checks, dims, svg=svg)
                 if observed != ('failed' if swapped else 'passed'):
                     failures.append(('bulge', dx, swapped, svg, observed))
+
+    # The same physical drawing can describe a vertical column or two
+    # independent columns. A permitted offset must not exchange hole IDs.
+    for dx in (0.004, 0.009, -0.003):
+        for swap in (False, True):
+            doc = ezdxf.new(units=ezdxf.units.MM)
+            model = doc.modelspace()
+            outline = model.add_lwpolyline([(-38,-24),(38,-24),(38,24),(-38,24)], close=True)
+            a = model.add_circle((dx, -11), 5 if swap else 3)
+            b = model.add_circle((0, 13), 3 if swap else 5)
+            targets = dict(circle_count=2, circle_1_diameter=6, circle_2_diameter=10,
+                           circle_1_x=0, circle_2_x=0)
+            handles = [entity.dxf.handle for entity in (outline, a, b)]
+            for order in (handles, handles[::-1], handles[1:]+handles[:1], ['0']):
+                model.set_redraw_order(dict(zip(handles, order)))
+                for svg in (False, True):
+                    for separate in (False, True):
+                        dims = dict(targets)
+                        if separate:
+                            dims.update(circle_1_x=min(dx,0), circle_2_x=max(dx,0))
+                        expected = 'passed' if swap == (separate and dx>0) else 'failed'
+                        observed = check_drawing(doc, checks, dims, svg=svg)
+                        if observed != expected:
+                            failures.append(('column', dx, swap, order, svg, separate, observed))
 
     # Both entity and layer linetypes affect the actual path. Dashed linework
     # remains legitimate when no continuous cutting profile is requested.
