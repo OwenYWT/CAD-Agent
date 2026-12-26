@@ -124,3 +124,124 @@ def test_measured_face_does_not_grant_an_unexecutable_write_scope():
     selected = SelectionContextV1.model_validate({**selection.model_dump(), 'topology_selector': selector})
     with pytest.raises(SelectionError, match='测量'):
         freeze_selection(projection, selected, revision_id=selection.revision_id, state_version=2, objective='修改选区')
+
+
+def body_scope(*names):
+    def body(name, *children):
+        return dict(name=name, type_id='PartDesign::Body',
+                    structure=dict(status='measured', category='body', members=list(children)))
+
+    return dict(
+        objects=[body('Stock', 'Base'), body('Insert', 'Section', 'Tool', 'Pad'),
+                 dict(name='Base', type_id='Sketcher::SketchObject'),
+                 dict(name='Section', type_id='Sketcher::SketchObject'),
+                 dict(name='Tool', type_id='Sketcher::SketchObject'),
+                 dict(name='Pad', type_id='PartDesign::Pad')],
+        selection_context=dict(features=[dict(kernel_name=n) for n in names]))
+
+
+def feature_plan(*steps):
+    operations = [dict(op_id=f'op-{i}', action=action, args=args) for i, (action, args) in enumerate(steps)]
+    operations.append(dict(op_id='export', action='document.export', args={'formats':['fcstd', 'step']}))
+    return FreeCADOperationPlan(operations=operations)
+
+
+@pytest.mark.parametrize('action,args,targets', [
+    ('pad', dict(profile='Tool', length_mm=5), ['Tool']),
+    ('pocket', dict(profile='Tool', length_mm=3), ['Tool']),
+    ('hole', dict(profile='Tool', diameter_mm=2, depth_mm=3), ['Tool']),
+    ('revolve', dict(profile='Tool', axis='x', angle_deg=60), ['Tool']),
+    ('loft', dict(profiles=['Section', 'Tool']), ['Section', 'Tool']),
+    ('sweep', dict(profile='Tool', path='Section'), ['Section', 'Tool']),
+    ('linear_pattern', dict(originals=['Pad'], axis='x', occurrences=3, length_mm=12), ['Pad']),
+    ('polar_pattern', dict(originals=['Pad'], axis='z', occurrences=3, angle_deg=120), ['Pad']),
+])
+def test_real_owner_of_feature_must_be_authorized(action, args, targets):
+    from app.freecad.operation_identity import scope_plan_to_base
+    plan = feature_plan(('feature.' + action, dict(args, name='Result')))
+    for selected in (targets, ['Stock', *targets]):
+        with pytest.raises(SelectionError):
+            scope_plan_to_base(plan, body_scope(*selected))
+    for selected in (['Insert'], ['Insert', *targets], ['Stock', 'Insert']):
+        state = body_scope(*selected)
+        scoped = scope_plan_to_base(plan, state)
+        assert validate_selected_operations(scoped, state) == {scoped.operations[0].op_id: 'Insert'}
+
+
+def test_missing_ambiguous_and_mixed_owners_cannot_write():
+    state = body_scope('Stock', 'Insert', 'Tool')
+    with pytest.raises(SelectionError):
+        validate_selected_operations(feature_plan(
+            ('feature.loft', dict(name='Mixed', profiles=['Base', 'Section']))), state)
+    plan = feature_plan(('feature.pad', dict(name='Unbound', profile='Tool', length_mm=2)))
+    for members in ([], ['Tool']):
+        invalid = deepcopy(state)
+        if members:
+            invalid['objects'][0]['structure']['members'].extend(members)
+        else:
+            invalid['objects'][1]['structure']['status'] = 'unavailable'
+        with pytest.raises(SelectionError):
+            validate_selected_operations(plan, invalid)
+
+
+def test_selected_new_sketch_and_derived_pattern_inherit_only_their_actual_container():
+    plan = feature_plan(('sketch.create', dict(name='Profile', body='Insert')),
+                        ('feature.pocket', dict(name='Cut', profile='Profile', length_mm=4)),
+                        ('feature.linear_pattern', dict(name='Copies', originals=['Cut'], axis='y',
+                                                        occurrences=3, length_mm=18)))
+    with pytest.raises(SelectionError):
+        validate_selected_operations(plan, body_scope('Stock'))
+    assert validate_selected_operations(plan, body_scope('Stock','Insert')) == {
+        'op-0': 'Insert', 'op-1': 'Insert', 'op-2': 'Insert'}
+
+
+@pytest.mark.asyncio
+async def test_staged_result_cannot_replay_a_cross_body_pocket_or_substitute_authorized_source(monkeypatch):
+    import hashlib
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+    from temporalio.exceptions import ApplicationError
+    from temporalio.testing import ActivityEnvironment
+    from app.agent.durable_planner import DurableAgentPlanner
+    from app.models.schemas import ModificationPlan
+    from app.workflows.handlers import cad_execution
+    from app.workflows.temporal import McadAgentWorkflowV2Request
+
+    revision, source_id = uuid4(), uuid4()
+    ctx = OperationContextV1(rule='explicit_rest_operation', source_channel='rest', requested_operation='modify',
+        resolved_operation='modify', requested_modeling_backend='freecad', submission_modeling_backend='freecad',
+        base_revision_id=revision, base_source_kind='fcstd_artifact', base_source_id=uuid4(), base_source_sha256='a'*64,
+        selection_context=dict(revision_id=revision, state_version=1, feature_ids=[uuid4(), uuid4()]))
+    request = McadAgentWorkflowV2Request(workflow_run_id=uuid4(), tenant_id=uuid4(), project_id=uuid4(),
+        principal_id=uuid4(), branch_id=uuid4(), expected_base_revision_id=revision, expected_state_version=1,
+        objective='添加凹槽', operation='modify', modeling_backend='freecad', operation_context=ctx)
+    plan = DurableAgentPlanner().compose_modification(request.objective,
+        ModificationPlan(description=request.objective, modification_type='add_feature'),
+        expected_base_revision_id=revision)
+    code = feature_plan(('feature.pocket', dict(profile='Tool', name='Cut', length_mm=2))).model_dump_json()
+    digest = hashlib.sha256(code.encode()).hexdigest()
+    payload = dict(request.temporal_payload(), plan=plan.temporal_payload(), step=plan.steps[0].model_dump(mode='json'),
+        candidate_build_id=str(uuid4()), source_id=str(source_id), source_code=code, source_hash=digest)
+    manifest = dict(source_id=str(source_id), source_hash=digest, base_revision_id=str(revision))
+    staged = dict(id=uuid4(), result_payload={}, manifest_hash='f'*64, manifest=manifest)
+
+    @asynccontextmanager
+    async def transaction(*_):
+        yield AsyncMock()
+
+    state = AsyncMock(return_value=body_scope('Stock', 'Tool'))
+    monkeypatch.setattr(cad_execution, 'tenant_transaction', transaction)
+    monkeypatch.setattr(cad_execution, 'get_staging_manifest_for_step', AsyncMock(return_value=staged))
+    monkeypatch.setattr(cad_execution, 'freecad_revision_state', state)
+
+    async def execute():
+        return await cad_execution.agent_execute_freecad(payload, backend=None, state_changes=None,
+                                                        constraint_validation=None)
+
+    with pytest.raises(ApplicationError, match='Body'):
+        await ActivityEnvironment().run(execute)
+    state.return_value = body_scope('Insert', 'Tool')
+    assert (await ActivityEnvironment().run(execute))['replayed']
+    manifest['source_hash'] = 'a'*64
+    with pytest.raises(ApplicationError, match='source'):
+        await ActivityEnvironment().run(execute)

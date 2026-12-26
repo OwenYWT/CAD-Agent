@@ -4,6 +4,33 @@ import json
 import math
 
 
+# Ordered original circle centres and independent SVG contour readback.
+CUT_PROFILE_VERSION = 3
+
+
+def contour_dimension_issues(measured, expected, bounds):
+    """Compare numeric evidence identically in the worker and before sealing."""
+    for name in ('side_short_mm', 'side_long_mm'):
+        if name in expected and (measured.get(name) is None or abs(measured[name] - expected[name]) > .01):
+            yield f'edge_length_mismatch:{name}'
+    holes = measured.get('holes', ())
+    if 'circle_count' in expected and len(holes) != expected['circle_count']:
+        yield f'circle_count_mismatch:{len(holes)}'
+    if 'inner_loop_count' in expected and measured.get('inner_loop_count') != expected['inner_loop_count']:
+        yield f"inner_loop_count_mismatch:{measured.get('inner_loop_count')}"
+    for index, hole in enumerate(holes, 1):
+        for prop, actual in zip(('x', 'y', 'diameter'), hole):
+            key = f'circle_{index}_{prop}'
+            if key not in expected:
+                continue
+            if prop != 'diameter':
+                if not bounds:
+                    raise ValueError('Hole placement requires measured drawing bounds')
+                actual -= (bounds[prop + '_min'] + bounds[prop + '_max']) / 2
+            if abs(actual - expected[key]) > .01:
+                yield f'circle_mismatch:{key}={actual:g}mm'
+
+
 def is_whole_world_scope(scope):
     return (scope.get('frame', 'world') == 'world'
             and not any(scope.get(field) for field in ('object_ref', 'component_region', 'region_min_mm',
@@ -34,7 +61,7 @@ def geometry_request_digest(*, expected_dimensions_mm, dimension_tolerance,
     if any(requires_component_selection(c) or c["kind"] == "feature_pattern" for c in checks):
         request["solid_measurement_version"] = 2
     if "cut_profile" in (measurement_context or {}).get("drawing_checks", ()):
-        request["contour_measurement_version"] = 2
+        request["contour_measurement_version"] = CUT_PROFILE_VERSION
     if measurement_context is not None:
         request.update(schema_version='geometry-request.v2', measurement_context=measurement_context)
     return hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=False,

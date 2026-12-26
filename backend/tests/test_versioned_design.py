@@ -661,6 +661,7 @@ async def test_dxf_continuation_uses_source_artifact_and_real_circle_measurement
     mod, formats = await plan_requirements(p, req, [], base_formats={'dxf'})
     review = json.loads(p._client.requests[-1]['messages'][1]['content'])
     assert review['kernel_checks'] == [] and review['inspection']['drawing_dimensions'] == dims
+    assert review['drawing_kernel_checks'] == {'expected_dimensions_mm': dims, 'drawing_checks': []}
     assert formats == ('dxf',)
     assert DurableAgentPlanner().compose_modification(text, mod, expected_base_revision_id=req.expected_base_revision_id,
                                                        output_formats=formats).model_kind == 'profile_2d'
@@ -1052,7 +1053,12 @@ async def test_new_annotations_replan_without_reusing_unapproved_draft():
                             resume=saved[0])
     assert len(new._client.requests) == 3
     assert '支撑板' in new._client.requests[0]['messages'][1]['content']
-    legacy = dict(saved[0])
+    for missing in ({}, {'authority_digest': None}):
+        unauthenticated = {k: v for k, v in saved[0].items() if k != 'authority_digest'}
+        with pytest.raises(ValueError, match='authority'):
+            await plan_requirements(provider(proposals()[-1]), task, [], base_state=base,
+                                    resume={**unauthenticated, **missing})
+    legacy = dict(saved[0], schema_version='review-draft.v1')
     del legacy['authority_digest']
     original = provider(proposals()[-1])
     await plan_requirements(original, task, [], base_state=base, resume=legacy)
@@ -1089,7 +1095,11 @@ async def test_seal_requires_the_reviewed_dxf_even_when_only_svg_is_published(fo
     obligation.update(evidence="drawing", drawing_keys=["y", "inner_loop_count", "cut_profile"])
     design[1].update(part_type="profile_2d", drawing_purpose="cut_profile", output_formats=formats)
     req = request(text)
-    plan, effective = await plan_requirements(provider(inspection, design, review), req, [])
+    planner = provider(inspection, design, review)
+    plan, effective = await plan_requirements(planner, req, [])
+    audit = json.loads(planner._client.requests[-1]['messages'][1]['content'])
+    assert audit['drawing_kernel_checks'] == {
+        'expected_dimensions_mm': {'y': 50, 'inner_loop_count': 0}, 'drawing_checks': ['cut_profile']}
     assert effective == formats
     brief = plan.design_brief.model_dump(mode='json')
     files = dict(dxf=dict(format='dxf',sha256='a'*64), svg=dict(format='svg',sha256='b'*64))
@@ -1123,6 +1133,17 @@ async def test_seal_requires_the_reviewed_dxf_even_when_only_svg_is_published(fo
     with pytest.raises(CandidateSealVerificationError, match="cut"):
         seal()
     measurement["inner_loop_count"] = 0
+    # Old contour measurements cannot attest hole identity or the
+    # continuity of a rendered SVG, even with an unchanged file hash.
+    with pytest.raises(CandidateSealVerificationError, match="cut"):
+        seal()
+    measurement["profile_version"] = 3
+    if "svg" in formats:
+        for count in (None, 0, 2):
+            measurement["svg_contours"] = count
+            with pytest.raises(CandidateSealVerificationError, match="cut"):
+                seal()
+        measurement["svg_contours"] = 1
     seal()
     geometry["drawing_checks"] = []
     with pytest.raises(CandidateSealVerificationError):
@@ -1187,15 +1208,18 @@ def test_cut_inventory_distinguishes_total_openings_from_circular_holes():
         with pytest.raises(ValueError):
             targets(*pair)
 
-    report = {"holes": [[1, 2, 3], [4, 5, 6]]}
+    report = {"profile_version": 3, "holes": [[1, 2, 3], [4, 5, 6]]}
 
     def verify(**targets):
         verify_drawing_evidence([{"format": "dxf", "cut_measurements": report}],
                                 svg_sha256=None, checks=["cut_profile"], dimensions=targets)
 
-    verify(circle_count=2)
+    with pytest.raises(ValueError):
+        verify(circle_count=2)
     with pytest.raises(ValueError):
         verify(inner_loop_count=3)
+    report["inner_loop_count"] = 2
+    verify(circle_count=2)
     report["inner_loop_count"] = 3
     verify(inner_loop_count=3, circle_count=2)
     with pytest.raises(ValueError):
@@ -1235,3 +1259,163 @@ def test_inspection_tool_and_runtime_agree_on_evidence_payloads():
         with pytest.raises(ValueError):
             Inspection.model_validate(proposal(row))
         assert not validator.is_valid(proposal(row)), row
+
+
+def test_sealing_recomputes_frozen_dimensions_from_the_cut_inventory():
+    from app.validation.durable_geometry import verify_drawing_evidence
+
+    measurements = dict(profile_version=3, side_short_mm=36, side_long_mm=72, inner_loop_count=2,
+                        holes=[[71, 11, 6], [71, 27, 8]])
+    bounds = dict(x_min=35, x_max=107, y_min=1, y_max=37, z_min=0, z_max=0)
+    dims = dict(side_long_mm=72, side_short_mm=36, circle_count=2, circle_1_diameter=6,
+                circle_2_diameter=8, circle_2_x=0, circle_1_y=-8)
+
+    def seal(values, box=bounds):
+        verify_drawing_evidence([dict(format="dxf", cut_measurements=values, bounds_mm=box)],
+                                svg_sha256=None, checks=["cut_profile", "rectangular_outline"], dimensions=dims)
+
+    seal(measurements)
+    for wrong in (dict(side_long_mm=71), dict(side_short_mm=35), dict(holes=[[71, 11, 8], [71, 27, 6]]),
+                  dict(holes=[[71, 11, 6], [72, 27, 8]]), dict(holes=[[71, 12, 6], [71, 27, 8]])):
+        with pytest.raises(ValueError):
+            seal(dict(measurements, **wrong))
+    with pytest.raises(ValueError):
+        seal(measurements, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("drawing", [False, True])
+@pytest.mark.parametrize("phase", ["review", "revise"])
+async def test_signed_old_review_rounds_resume_or_require_fresh_drawing_purpose(drawing, phase):
+    from copy import deepcopy
+    from unittest.mock import AsyncMock
+    from app.execution.canonical import canonical_sha256
+
+    inspect, design, agree = proposals()
+    if drawing:
+        inspect[1].update(drawing_purpose='linework', drawing_dimensions={'y':50})
+        obligation = inspect[1]['obligations'][0]
+        obligation.pop('measurements')
+        obligation.update(evidence='drawing', drawing_keys=['y'])
+        design[1].update(part_type='profile_2d', drawing_purpose='linework', output_formats=['dxf'])
+    task = request(expected_state_version=7)
+    objection = ('review_design', dict(decision='reconsider_inspection', explanation='复核基准'))
+    saved = []
+
+    async def keep(draft):
+        saved.append(draft.model_dump(mode='json'))
+
+    await plan_requirements(provider(inspect, design, objection, inspect, agree), task, [], save_draft=keep)
+    row = next(item for item in saved if item["next_action"] == phase)
+    # The two v1 wire shapes differ by presence of drawing_purpose on both records.
+    merged = deepcopy(row)
+    merged['schema_version'] = 'review-draft.v1'
+    for issue in merged['history']:
+        issue.pop('proposal_version', None)
+    current = provider(*([inspect] if phase == 'revise' else []), agree)
+    await plan_requirements(current, task, [], resume=merged)
+    assert len(current._client.requests) == (2 if phase == 'revise' else 1)
+
+    old = deepcopy(merged)
+    old.pop('authority_digest')
+    for role in ('design', 'inspection'):
+        old[role].pop('drawing_purpose')
+    if phase == 'revise':
+        old['history'][-1]['proposal_digest'] = canonical_sha256([old['design'], old['inspection'], old['catalog']])
+        changed = deepcopy(old)
+        changed['design']['description'] = '不在审核内的修改'
+        with pytest.raises(ValueError, match='differ from their review'):
+            await plan_requirements(provider(), task, [], resume=changed, on_replan=AsyncMock())
+    notice = AsyncMock()
+    turns = [inspect, design, agree] if drawing else ([inspect, agree] if phase == 'revise' else [agree])
+    fresh = provider(*turns)
+    saved.clear()
+    plan, _ = await plan_requirements(fresh, task, [], resume=old, on_replan=notice, save_draft=keep)
+    assert plan.design_brief.design_state.coverage == {'width': ('measure',)}
+    assert len(fresh._client.requests) == len(turns)
+    if drawing:
+        notice.assert_awaited_once_with('drawing_purpose_required')
+        assert saved[0]['history'] == [] and saved[0]['design']['drawing_purpose'] == 'linework'
+    else:
+        notice.assert_not_awaited()
+        if phase == 'revise':
+            with pytest.raises(RequirementBindingError, match='同一方案'):
+                await plan_requirements(provider(inspect, objection), task, [], resume=old)
+    assert row['schema_version'] == 'review-draft.v2'
+
+
+@pytest.mark.asyncio
+async def test_drawing_edit_can_replace_inherited_formats_but_never_explicit_ones():
+    text = "中心圆不动，改成仅交付矢量 SVG"
+    inspect, design, agree = proposals(text=text)
+    inspect[1].update(drawing_purpose='linework', drawing_dimensions={'circle_count':1})
+    item = inspect[1]['obligations'][0]
+    item.pop('measurements')
+    item.update(evidence='drawing', drawing_keys=['circle_count'])
+    inspect[1]['obligations'].append(dict(item, id='deliver', evidence='file', drawing_keys=[], formats=['svg']))
+    design[1].update(drawing_purpose='linework', output_formats=['svg'], part_type='profile_2d')
+    agree[1]['coverage']['width'].append('deliver')
+    task = request(text, operation='modify', modeling_backend='cadquery', existing_code='pass')
+    planner = provider(inspect, design, agree)
+    mod, formats = await plan_requirements(planner, task, [], base_formats=['dxf','svg'])
+    assert formats == mod.design_state.output_formats == ('svg',)
+    assert set(json.loads(planner._client.requests[0]['messages'][1]['content'])['prior_formats']) == {'dxf','svg'}
+    explicit = task.model_copy(update={'output_formats':('dxf',)})
+    with pytest.raises(ValueError, match='formats'):
+        await plan_requirements(provider(inspect, design, design), explicit, [], base_formats=['dxf','svg'])
+
+
+@pytest.mark.asyncio
+async def test_drawing_revision_audits_lost_and_changed_checks_against_current_sources():
+    def drawing(text, source, dimensions, checks):
+        inspection, design, agree = proposals(text=text, source=source)
+        inspection[1].update(drawing_purpose='cut_profile', drawing_dimensions=dimensions, drawing_checks=checks)
+        obligation = inspection[1]['obligations'][0]
+        obligation.pop('measurements')
+        obligation.update(evidence='drawing', condition=text, drawing_keys=[*dimensions, *checks])
+        design[1].update(part_type='profile_2d', drawing_purpose='cut_profile', output_formats=['dxf'])
+        design[1]['active'][0].update(condition=text, values_mm={})
+        return inspection, design, agree
+
+    initial = '切割图中一个直径 7 的孔，圆心比中心高 12，不标注。'
+    dims = dict(circle_count=1, circle_1_y=12, circle_1_diameter=7)
+    checks = ['cut_profile', 'no_annotations']
+    plan, _ = await plan_requirements(provider(*drawing(initial, 't1', dims, checks)), request(initial), [])
+    base = plan.design_brief.design_state
+
+    async def edit(text, targets, rules, decisions):
+        inspect, design, agree = drawing(text, 't2', targets, rules)
+        if decisions is not None:
+            agree[1]['drawing_changes'] = decisions
+        task = request(text, operation='modify', modeling_backend='cadquery', existing_code='pass')
+        planner = provider(inspect, design, agree, agree)
+        mod, _ = await plan_requirements(planner, task, [], previous=base)
+        messages = [json.loads(x['messages'][1]['content']) for x in planner._client.requests]
+        return mod.design_state, messages
+
+    resize = '孔缩到直径 5，其他保持原样'
+    changed = dict(circle_count=1, circle_1_diameter=5)
+    approval = dict(source_id='t2', quote='孔缩到直径 5', reason='根据此次要求修改孔径')
+    with pytest.raises(ValueError, match='drawing_changes'):
+        await edit(resize, changed, checks, None)
+    with pytest.raises(ValueError, match='drawing_changes'):
+        await edit(resize, changed, checks, {'circle_1_diameter':approval})
+    for invalid in [dict(approval, source_id='t1', quote=initial), dict(approval, quote='删除全部孔')]:
+        with pytest.raises(ValueError, match='current input'):
+            await edit(resize, {**dims, **changed}, checks, {'circle_1_diameter':invalid})
+
+    current, messages = await edit(resize, {**dims, **changed}, checks, {'circle_1_diameter':approval})
+    assert current.drawing_dimensions['circle_1_y'] == 12
+    assert all(x['prior_drawing_targets']['dimensions'] == dims for x in messages)
+    assert messages[2]['prior_drawing_targets']['checks'] == checks
+    assert messages[2]['changed_drawing_keys'] == ['circle_1_diameter']
+    for text, targets, keys in [
+        ('改为允许标注并把孔移到中线', dict(dims, circle_1_y=0), ['circle_1_y','no_annotations']),
+        ('取消孔和禁止标注的要求', dict(circle_count=0), [*dims,'no_annotations']),
+    ]:
+        changes = {k:dict(source_id='t2', quote=text, reason='本轮明确更改该约束') for k in keys}
+        current, audited = await edit(text, targets, ['cut_profile'], changes)
+        assert current.drawing_dimensions == targets and set(audited[2]['changed_drawing_keys']) == set(keys)
+    current, audited = await edit('保留图形', dims, checks, None)
+    assert current.drawing_dimensions == dims and audited[2]['changed_drawing_keys'] == []
+    assert base.drawing_dimensions == dims

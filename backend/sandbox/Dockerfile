@@ -96,6 +96,7 @@ COPY backend/sandbox/freecad_manufacturing.py /opt/cad-agent/freecad_manufacturi
 COPY backend/sandbox/freecad_release.py /opt/cad-agent/freecad_release.py
 COPY backend/app/freecad/capabilities.json /opt/cad-agent/freecad-capabilities.json
 COPY backend/app/freecad/state_projector.py /opt/cad-agent/freecad_state_projector.py
+COPY backend/app/contracts/body_scope.py /opt/cad-agent/freecad_body_scope.py
 COPY backend/app/freecad/sketch_diagnostics.py /opt/cad-agent/freecad_sketch_diagnostics.py
 COPY backend/app/freecad/failure_snapshot.py /opt/cad-agent/freecad_failure_snapshot.py
 COPY backend/app/freecad/constraint_relationships.py /opt/cad-agent/freecad_constraint_relationships.py

@@ -12,7 +12,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from app.agent.design_brief import apply_manufacturing_profile_to_brief
-from app.agent.review_session import ReviewSession
+from app.agent.review_session import ReviewSession, same_proposal
 from app.config import settings
 from app.contracts.acceptance_v2 import (
     AcceptanceCheckV2, AcceptanceContractV2, Comparison, FeaturePattern,
@@ -181,9 +181,20 @@ class EngineeringReview(Review):
         'For a disagreement list the distinct problems, affected current IDs and evidence needed.'))
 
 
+class DrawingChange(Record):
+    source_id: Key
+    quote: Text
+    reason: Text = Field(description='How this input authorizes the new value, replacement test or withdrawal.')
+
+
+class DrawingRevisionReview(EngineeringReview):
+    drawing_changes: dict[str, DrawingChange] = Field(default_factory=dict, description=(
+        'On agreement explain every changed_drawing_keys entry with an exact quote from a current_input_id.'))
+
+
 class ReviewDraft(Record):
     """Only an internal retry can supply this draft. It never carries approval."""
-    schema_version: Literal['review-draft.v1'] = 'review-draft.v1'
+    schema_version: Literal['review-draft.v2'] = 'review-draft.v2'
     input_digest: str = Field(pattern=r'^[0-9a-f]{64}$')
     authority_digest: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
     design: Design
@@ -192,8 +203,50 @@ class ReviewDraft(Record):
     next_action: Literal['review', 'revise']
     catalog: tuple[dict, ...] = ()
 
+    @classmethod
+    def restore(cls, raw):
+        """Decode only authenticated draft events. No historical proposal grants approval."""
+        if isinstance(raw, cls):
+            raw = raw.model_dump(mode='json')
+        if not isinstance(raw, dict) or raw.get('schema_version') not in ('review-draft.v1', 'review-draft.v2'):
+            raise ValueError('Unsupported planning draft version')
+        legacy = raw['schema_version'] == 'review-draft.v1'
+        if not legacy and raw.get('authority_digest') is None:
+            raise ValueError('Missing planning draft authority digest')
+        records = [raw.get(key) for key in ('design', 'inspection')]
+        if not all(isinstance(record, dict) for record in records):
+            raise ValueError('Missing planning draft proposals')
+        purposes = ['drawing_purpose' in record for record in records]
+        if purposes[0] != purposes[1] or (not legacy and not all(purposes)):
+            raise ValueError('Inconsistent planning draft representation')
+        pre_purpose = not any(purposes)
+        if legacy:
+            # v1 existed both before and after nullable purposes were added.
+            # Check the actual bytes' canonical content before model defaults.
+            history = raw.get('history')
+            if not isinstance(history, list) or any(
+                    not isinstance(r, dict) or 'proposal_version' in r for r in history):
+                raise ValueError('Invalid historical review rounds')
+            if raw.get('next_action') == 'revise' and (
+                    not history or history[-1].get('proposal_digest') != canonical_sha256(
+                        [*records, raw.get('catalog', [])])):
+                raise ValueError('Draft proposals differ from their review')
+            version = 'proposal.v1' if pre_purpose else 'proposal.v2'
+            raw = dict(raw, schema_version='review-draft.v2',
+                       history=[dict(r, proposal_version=version) for r in history])
+        draft = cls.model_validate(raw)
+        if draft.next_action == 'revise' and (not draft.history or not same_proposal(
+                draft.history[-1], draft.design, draft.inspection, list(draft.catalog))):
+            raise ValueError('Draft proposals differ from their review')
+        needs_purpose = pre_purpose and (draft.design.part_type == 'profile_2d' or any(
+            item.evidence == 'drawing' for item in draft.inspection.obligations))
+        return draft, needs_purpose
+
 
 _COMMON = """For 2D output, design and inspection each classify drawing_purpose from the current inputs.
+When present, prior_drawing_targets describes the previously accepted tests, not measured facts.
+Reconcile them with the document and all edits. A choice left open in the initial design can become
+fixed by a later preservation request. A partial undo does not undo unrelated constraints.
 Use cut_profile when a closed part for cutting is required, linework for ordinary drafting, and
 ask to clarify ambiguous process requirements. Do not claim cut readiness from dimensions alone.
 For 3D omit drawing_purpose.
@@ -260,6 +313,8 @@ requested change. A different driver can recover a measurement while changing th
 Specify target_params only for changes to driving parameters. Return manufacturing_profile only for user changes to process
 or material. When supplied_formats is auto, set output_formats to explicit deliverables from
 the current request. Omit it for defaults. Use DXF and/or SVG for 2D, preserving the requested formats, and STEP and/or STL for 3D.
+On a drawing edit, prior_formats are the previous delivery. Preserve them unless the user
+changes the requested formats. If changed, specify the entire current delivery in output_formats.
 SVG is rendered from the measured DXF. Do not include DXF in output_formats for SVG-only delivery.
 Otherwise supplied_formats is a binding list, including every requested file. Omit output_formats
 or return this entire list. Ask for clarification if the user asks for incompatible deliverables.
@@ -274,8 +329,11 @@ Keep the construction fixed. Move any designer choices recorded solely in active
 Do not add dimensions, change geometry or supply inspection criteria. Call correct_attribution."""
 
 _DRAWING_MEASUREMENTS = """For a single planar cut part, bind cut_profile in drawing_checks to the outline requirement.
-It verifies a closed valid region with distinct, disjoint interior loops, using planar lines, polylines,
-arcs or circles. Add rectangular_outline for a four-sided rectangular outer loop. It requires
+It verifies ALL visible non-annotation geometry as one closed valid region with distinct, disjoint
+interior loops. Every line, polyline, arc and circle must belong to a boundary. Extra open paths,
+crossings and disconnected outlines fail. Bind inner_loop_count for the complete opening inventory
+and no_annotations to exclude text and dimension entities. Invisible construction layers are outside
+this visible geometry check. SVG delivery also requires continuous rendered paths matching those loops. Add rectangular_outline for a four-sided rectangular outer loop. It requires
 cut_profile. Use side_long_mm and side_short_mm for physical rectangular edge lengths in any
 orientation. Use x and y only for explicit world-axis spans. For a closed plate, circle_count
 counts only circular interior holes, independent of edge splits. For cut_profile, inner_loop_count
@@ -286,8 +344,11 @@ Use no_annotations for absence of annotation entities. For one open straight seg
 max_y for absolute model-space bounds in mm (including negative values and zero). x and y
 are positive spans, never absolute coordinates. Extents alone do not prove the contour.
 Use these checks only if justified by the sources. Keep unsupported conditions unverified.
-DXF and SVG share the same measured geometry. Use unprefixed keys in drawing_dimensions and drawing_checks.
-Bind each drawing obligation to its own drawing_keys from that set. List formats in a separate file obligation.
+DXF and SVG share the same measured geometry. Two independent sets of checks run together.
+Every entry in drawing_dimensions is an executable numeric comparison, including zero values and counts.
+drawing_checks is an additional list of named tests for geometry and annotations. It cannot contain
+numeric keys and does not enable or disable them. Bind each drawing obligation to its own drawing_keys
+from the union of both sets, without format prefixes. List formats in a separate file obligation.
 For drawing views use x,y extents or pairs front_x,front_y etc. Index circles left to right,
 then bottom to top. circle_1_diameter is a diameter in mm. circle_1_x and circle_1_y are
 signed offsets in mm from the measured geometry bounding box center in world axes, even when
@@ -389,6 +450,18 @@ Check whether unrelated geometry could still satisfy the test if the intended fe
 Retain independent checks for unaffected requirements. Verify every measurable part of a condition.
 Keep only the genuinely unsupported remainder unverified. Never weaken a target to fit a design.
 """ + _MEASURE
+
+_DRAWING_AUDIT = """
+Reassess the current proposals independently. Earlier objections are fallible history.
+Audit drawing_kernel_checks. expected_dimensions_mm contains all proposed numeric comparisons
+from drawing_dimensions. drawing_checks adds named predicates. Both run. kernel_checks is for STEP only.
+Check the proposed drawing against these tests, then try to construct a wrong drawing that would pass.
+changed_drawing_keys lists earlier tests with altered values or missing measurements. For each, find
+the current input authorizing that change, including any replacement that preserves the same obligation.
+An unrelated edit or an earlier freedom of choice cannot justify losing a required measurement.
+If any change lacks support, reconsider_inspection or clarify. Never invent a change justification.
+Distinguish visible cut geometry from any explicit requirement about hidden construction geometry.
+Report all remaining issues together. Never approve to save budget."""
 
 _AUDIT = """
 Reassess the current proposals independently. Earlier objections are fallible history.
@@ -631,6 +704,12 @@ def _contract(inspection, inputs, base_state, concept):
     return contract
 
 
+def _changed_drawing_keys(previous, inspection):
+    changed = {key for key, value in previous.drawing_dimensions.items()
+               if inspection.drawing_dimensions.get(key) != value}
+    return sorted(changed | (set(previous.drawing_checks) - set(inspection.drawing_checks)))
+
+
 def _review_inputs(inspection, contract, session):
     hidden = {'gap_purpose'}
     if session:
@@ -651,8 +730,14 @@ def _review_inputs(inspection, contract, session):
         quotes = [m.tolerance_quotes for m in source.measurements]
         if any(quotes):
             item['tolerance_quotes'] = quotes
-    return dict(session.context(), inspection=proposal, kernel_checks=checks,
-                measurement_definitions=Measurement.model_fields['kind'].description)
+    result = dict(session.context(), inspection=proposal, kernel_checks=checks,
+                  measurement_definitions=Measurement.model_fields['kind'].description)
+    if inspection.drawing_purpose:
+        result['drawing_kernel_checks'] = {
+            'expected_dimensions_mm': inspection.drawing_dimensions,
+            'drawing_checks': inspection.drawing_checks,
+        }
+    return result
 
 
 async def _submit(planner, name, model, prompt, data, references, validate, *, session=None):
@@ -696,10 +781,11 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
     formats = request.output_formats
     explicit = request.operation_context and request.operation_context.output_formats_explicit
     source_formats = set(base_formats or (previous.output_formats if previous else ()))
-    if (not explicit and request.operation == 'modify' and request.modeling_backend == 'cadquery'
+    inherit_drawing = (not explicit and request.operation == 'modify' and request.modeling_backend == 'cadquery'
             and source_formats.intersection({'dxf', 'svg'}) and not source_formats.intersection({'step', 'fcstd'})
             and set(formats) == {'step', 'stl'}
-            and (not request.operation_context or request.operation_context.requested_modeling_backend in (None, 'auto'))):
+            and (not request.operation_context or request.operation_context.requested_modeling_backend in (None, 'auto')))
+    if inherit_drawing:
         formats = tuple(fmt for fmt in ('dxf', 'svg') if fmt in source_formats)
     auto = (not explicit and request.operation == 'generate' and request.modeling_backend == 'auto'
             and set(formats) == {'step', 'stl'})
@@ -716,6 +802,8 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
     prior = {item.id: item for item in previous.active} if previous else {}
 
     def proposed_formats(proposal):
+        if inherit_drawing:
+            return proposal.output_formats or formats
         if not auto:
             return formats
         return proposal.output_formats or (('dxf',) if proposal.part_type == 'profile_2d' else formats)
@@ -734,6 +822,8 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
     def design_valid(proposal):
         attribution_valid(proposal)
         selected_formats = set(proposed_formats(proposal))
+        if inherit_drawing and not selected_formats <= {'dxf', 'svg'}:
+            raise ValueError('A drawing edit requires drawing output formats')
         if proposal.output_formats and set(proposal.output_formats) != selected_formats:
             raise ValueError('Respect the supplied formats or ask for clarification')
         if selected_formats & {'dxf', 'svg'} and selected_formats - {'dxf', 'svg'}:
@@ -777,13 +867,28 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
         proposal_input['measurement_reference'] = MEASUREMENT_SCOPE_REFERENCE
         context = proposal_input
 
+    # Derive the comparison from the authoritative revision on every attempt,
+    # including resumed drafts. Never take these targets from a proposal.
+    compare_drawing = bool(session and previous and (previous.drawing_dimensions or previous.drawing_checks))
+    if compare_drawing:
+        current_sources = {row.id: row.text for row in inputs[len(previous.inputs):]}
+        proposal_input['prior_drawing_targets'] = dict(dimensions=previous.drawing_dimensions,
+                                                       checks=previous.drawing_checks)
+        proposal_input['current_input_ids'] = list(current_sources)
+
+    # The source formats above stay bound to the frozen request. Present
+    # them as prior deliverables, not as an explicit API override.
+    if inherit_drawing:
+        proposal_input.update(supplied_formats='auto', prior_formats=formats)
+        context = proposal_input
+
     async def checkpoint(next_action):
         await save_draft(ReviewDraft(input_digest=input_digest, authority_digest=authority_digest, design=design, inspection=inspection,
                                      next_action=next_action, history=tuple(session.history),
                                      catalog=tuple(references.values())))
 
     if resume is not None:
-        draft = ReviewDraft.model_validate(resume)
+        draft, needs_purpose = ReviewDraft.restore(resume)
         if not session or draft.authority_digest not in (None, authority_digest):
             raise ValueError('Planning draft does not match this input and verified base')
         if draft.input_digest != input_digest:
@@ -795,7 +900,14 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
                     or str(base_state.get("revision_id")) != str(candidate or request.expected_base_revision_id)))):
                 raise ValueError('Planning draft does not match this input and verified base')
             if on_replan:
-                await on_replan()
+                await on_replan('context_changed')
+            resume = None
+        elif needs_purpose:
+            # Recover the intent from current design inputs, never infer
+            # cutting versus linework from old file suffixes or dimensions.
+            if not on_replan:
+                raise ValueError('A verified retry is required to replan a legacy drawing')
+            await on_replan('drawing_purpose_required')
             resume = None
     if resume is not None:
         design, inspection = draft.design, draft.inspection
@@ -804,8 +916,7 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
         references.update((item['designation'], item) for item in draft.catalog)
         session.history.extend(draft.history)
         if draft.next_action == 'revise':
-            if not draft.history or draft.history[-1].proposal_digest != canonical_sha256(
-                    [design, inspection, list(references.values())]):
+            if not same_proposal(draft.history[-1], design, inspection, list(references.values())):
                 raise ValueError('Draft proposals differ from their review')
             pending = draft.history[-1]
     else:
@@ -820,6 +931,9 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
         if isinstance(design, DesignQuestion):
             return design, formats
         drawing = design.part_type == 'profile_2d'
+        revision_review = drawing and compare_drawing
+        if revision_review:
+            changed_keys = _changed_drawing_keys(previous, inspection)
         active = {r.id: r for r in design.active}
         obligations = {item.id: item for item in inspection.obligations}
         gap_purposes = {o.id: o.gap_purpose for o in obligations.values() if o.gap_purpose}
@@ -834,6 +948,13 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
                 raise ValueError('Resolve open issues before agreeing')
             if design.drawing_purpose != inspection.drawing_purpose:
                 raise ValueError("Resolve drawing_purpose disagreement before authorizing modeling")
+            if revision_review:
+                if set(review.drawing_changes) != set(changed_keys):
+                    raise ValueError('On agreement supply drawing_changes for exactly changed_drawing_keys. '
+                                     'For unsupported changes reconsider the inspection or clarify.')
+                for key, change in review.drawing_changes.items():
+                    if change.quote not in current_sources.get(change.source_id, ''):
+                        raise ValueError(f'{key}: cite an exact quote from a current input authorizing this change')
             validate_coverage(active, obligations, review.coverage)
             if review.gap_purposes != gap_purposes:
                 raise ValueError('Classify each planar_gap obligation in gap_purposes from the user inputs. '
@@ -861,16 +982,20 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
             # independent review of the new pair can authorize modeling.
             review, pending = pending, None
         else:
-            if session and save_draft and (not session.history or session.history[-1].proposal_digest !=
-                    canonical_sha256([design, inspection, list(references.values())])):
+            if session and save_draft and (not session.history or not same_proposal(
+                    session.history[-1], design, inspection, list(references.values()))):
                 # Preserve a changed pair even if the next review never returns.
                 await checkpoint('review')
-            review_prompt = _REVIEW + _AUDIT if session else _REVIEW
+            review_prompt = _REVIEW
+            if session:
+                review_prompt += _DRAWING_AUDIT if drawing else _AUDIT
             if drawing:
                 review_prompt += '\n' + _DRAWING_MEASUREMENTS
-            review = await submit('review_design', EngineeringReview if session else Review,
+            review_model = EngineeringReview if session else Review
+            review = await submit('review_design', DrawingRevisionReview if revision_review else review_model,
                                   review_prompt, {
                 **proposal_input, 'coverage_keys_for_agreement': list(active),
+                **({'changed_drawing_keys': changed_keys} if revision_review else {}),
                 'permitted_coverage_values': list(obligations),
                 'measurement_scope_definitions': scope_definitions,
                 'design': design.model_dump(exclude_defaults=True),

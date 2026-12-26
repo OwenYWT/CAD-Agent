@@ -6,7 +6,7 @@ import hashlib
 import json
 import math
 import re
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -215,12 +215,25 @@ def project_state_parameters(state: dict[str, Any]) -> list[CADParameter]:
     return [parameter.to_cad_parameter() for parameter in validated.parameters]
 
 
+class ObservedQuantity(NamedTuple):
+    value: int | float
+    unit: str
+    object_type: str
+    property_type: str
+    bounds_error_mm: float = 0.0
+
+    @property
+    def signature(self):
+        return self.unit, self.object_type, self.property_type
+
+
 def observed_quantities(state):
     objects = {obj['name']: obj for obj in state.get('objects', []) if obj.get('is_valid') is True}
     quantities = {}
     for p in state.get('parameters', []):
         if p['object_name'] in objects:
-            quantities[p['id']] = (p['value'], p['unit'], objects[p['object_name']]['type_id'], p['property_type'])
+            quantities[p['id']] = ObservedQuantity(
+                p['value'], p['unit'], objects[p['object_name']]['type_id'], p['property_type'])
     for name, obj in objects.items():
         shape = obj.get('shape') or {}
         bounds = shape.get('bounds_mm')
@@ -231,8 +244,18 @@ def observed_quantities(state):
             continue
         for i, axis in enumerate('XYZ'):
             lo, hi = bounds['min'][i], bounds['max'][i]
-            for suffix, value in [('Min', lo), ('Max', hi), ('Length', hi - lo)]:
-                quantities[f'{name}.{axis}{suffix}'] = (value, 'mm', obj['type_id'], 'shape.bounds_mm')
+            # One OCCT linear precision per extremum plus rounding at its
+            # own coordinate scale. Subtracting distant coordinates loses
+            # precision even when the resulting length is small.
+            low_error = 1e-7 + math.ulp(lo) / 2
+            high_error = 1e-7 + math.ulp(hi) / 2
+            length = hi - lo
+            for suffix, value, error in (
+                ('Min', lo, low_error), ('Max', hi, high_error),
+                ('Length', length, low_error + high_error + math.ulp(length) / 2),
+            ):
+                quantities[f'{name}.{axis}{suffix}'] = ObservedQuantity(
+                    value, 'mm', obj['type_id'], 'shape.bounds_mm', error)
     return quantities
 
 

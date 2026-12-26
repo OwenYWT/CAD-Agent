@@ -48,6 +48,7 @@ from freecad_constraint_validation import (
 )
 from freecad_edge_scope import EdgeScopeError, resolve_edge_scope, verify_protected_faces
 from freecad_api import execute_program
+from freecad_body_scope import BODY_WRITES, body_inputs
 from step_import_normalization import StepNormalizationError, normalize_step_shape, step_length_unit, verify_saved_import
 
 
@@ -128,15 +129,29 @@ def _object(document: Any, value: object, label: str) -> Any:
 
 
 def _body_for(document: Any, obj: Any) -> Any:
-    for candidate in document.Objects:
-        if getattr(candidate, "TypeId", "") != "PartDesign::Body":
-            continue
-        if obj in getattr(candidate, "Group", ()):
-            return candidate
-    body = document.getObject("Body")
-    if body is None or getattr(body, "TypeId", "") != "PartDesign::Body":
-        raise FreeCADRunnerError("body_not_found", f"no PartDesign body contains {obj.Name}")
-    return body
+    owners = [candidate for candidate in document.Objects
+              if candidate.TypeId == "PartDesign::Body" and obj in candidate.Group]
+    if len(owners) != 1:
+        raise FreeCADRunnerError("body_not_found", f"expected one PartDesign body containing {obj.Name}")
+    return owners[0]
+
+
+def _verify_body_write(document, operation, expected):
+    """The authenticated plan names a container, the live document proves membership."""
+    action, args = operation["action"], operation["args"]
+    body = document.getObject(expected)
+    if body is None or body.TypeId != "PartDesign::Body":
+        raise FreeCADRunnerError("body_scope_mismatch", "Selected Body is unavailable")
+    if action == "sketch.create":
+        matches = args.get("body", "Body") == expected
+    else:
+        members = body_inputs(action, args)
+        matches = members and all(
+            _body_for(document, _object(document, name, "feature input")) == body for name in members
+        )
+    if not matches:
+        raise FreeCADRunnerError("body_scope_mismatch", "Operation targets a different PartDesign Body",
+                                 op_id=operation["op_id"], action=action)
 
 
 def _ledger(document: Any) -> Any:
@@ -1564,7 +1579,7 @@ def _validate_plan(task: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(params, dict) or not isinstance(inputs, dict):
         raise FreeCADRunnerError("invalid_task", "task params and inputs must be objects")
     if set(params) - {"plan", "expected_revision_id", "measurement_formats", "constraint_repair", "repair_acceptance_hash", "import_format",
-                      "profile_replan", "profile_acceptance_hash", "native_topology"} or not isinstance(
+                      "profile_replan", "profile_acceptance_hash", "native_topology", "selected_body_writes"} or not isinstance(
         params.get("plan"), dict
     ):
         raise FreeCADRunnerError(
@@ -1606,6 +1621,13 @@ def _validate_plan(task: dict[str, Any]) -> dict[str, Any]:
         if action not in DISPATCH or action not in ACTION_KEYS:
             raise FreeCADRunnerError("invalid_plan", f"unsupported FreeCAD action: {action}")
         _keys(action, operation["args"])
+    if "selected_body_writes" in params:
+        writes = params["selected_body_writes"]
+        required = {op["op_id"] for op in operations if op["action"] in BODY_WRITES}
+        if (not inputs.get("base") or not isinstance(writes, dict) or set(writes) != required
+                or any(not isinstance(name, str) or not name for name in writes.values())
+                or any(op["action"] == "api.execute" for op in operations)):
+            raise FreeCADRunnerError("body_scope_mismatch", "Incomplete or invalid selected body bindings")
     exports = [operation for operation in operations if operation["action"] == "document.export"]
     if len(exports) != 1 or operations[-1]["action"] != "document.export":
         raise FreeCADRunnerError("invalid_plan", "plan requires one final document.export")
@@ -1665,6 +1687,9 @@ def run_task(task: dict[str, Any]) -> dict[str, Any]:
         for index, operation in enumerate(plan["operations"]):
             op_id = str(operation["op_id"])
             action = str(operation["action"])
+            writes = task["params"].get("selected_body_writes")
+            if writes is not None and action in BODY_WRITES:
+                _verify_body_write(document, operation, writes[op_id])
             digest = _operation_digest(operation)
             existing = _ledger_records(ledger).get(op_id)
             if existing is not None:

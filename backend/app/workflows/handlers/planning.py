@@ -248,11 +248,15 @@ async def agent_requirements(payload: dict[str, Any], *, durable_planner: Durabl
                 # plan_requirements serializes this document with the other
                 # inputs. Passing JSON text would escape it a second time.
                 model_context = bounded_agent_context(base_state) if base_state is not None else request.existing_code
-            async def notify_replan():
+            async def notify_replan(reason):
+                message = {
+                    'context_changed': '标注或工程上下文已更新，已放弃未审批草稿，按最新资料重新规划。',
+                    'drawing_purpose_required': '历史草稿没有区分图纸用途，已从原始输入重新规划和独立验收。',
+                }[reason]
                 async with tenant_transaction(tenant_id, principal_id) as connection:
                     await append_workflow_event(connection, tenant_id=tenant_id, workflow_id=workflow_id,
                         event_type='agent.requirements.replanning',
-                        payload={'message': '标注或工程上下文已更新，已放弃未审批草稿，按最新资料重新规划。'})
+                        payload={'reason': reason, 'message': message})
 
             draft = await _read_review_draft(request) if request.review_draft_event_id else None
             requirements, formats = await plan_requirements(

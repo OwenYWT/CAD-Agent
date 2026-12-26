@@ -1,6 +1,7 @@
 """Real native FCStd -> STEP -> independent v2 predicate verification."""
 import hashlib
 import json
+import math
 from pathlib import Path
 import subprocess
 import tempfile
@@ -343,6 +344,104 @@ with tempfile.TemporaryDirectory() as folder:
     assert check_drawing(doc, checks, dict(inner_loop_count=1, circle_count=1)) == 'failed'
     assert check_drawing(doc, checks, dict(inner_loop_count=2, circle_count=1)) == 'passed'
     assert check_drawing(doc, checks, dict(circle_count=1)) == 'passed'
+
+
+    for layer in ('0', 'WALLS'):
+        doc = ezdxf.new(units=ezdxf.units.MM)
+        model = doc.modelspace()
+        model.add_lwpolyline([(0,0),(92,0),(92,48),(0,48)], close=True)
+        model.add_circle((59,24), 3, dxfattribs={'layer':layer})
+        for purpose in ([], checks):
+            assert check_drawing(doc, purpose, dict(circle_count=1, circle_1_x=0)) == 'failed'
+            assert check_drawing(doc, purpose, dict(circle_count=1, circle_1_x=13)) == 'passed'
+
+    # DXF defines a zero sweep independently of the OCCT circle factory.
+    for start, end, valid in ((0, 0, False), (90, 90, False), (0, 360, True)):
+        doc = ezdxf.new(units=ezdxf.units.MM)
+        model = doc.modelspace()
+        model.add_lwpolyline([(0,0),(32,0),(32,24),(0,24)], close=True)
+        model.add_arc((14, 11), 3, start, end)
+        for svg in (False, True):
+            observed = check_drawing(doc, checks, dict(circle_count=1), svg=svg)
+            assert observed == ('passed' if valid else 'failed'), (start, end, svg, observed)
+    model.query('LWPOLYLINE')[0].dxf.const_width = 1
+    assert check_drawing(doc, checks, dict(circle_count=1), svg=True) == 'failed'
+
+    # Axis spans come from exact arcs, not the display Beziers.
+    for radius, segments, valid in ((80, 1, True), (80, 5, True), (79.9945, 5, False)):
+        doc = ezdxf.new(units=ezdxf.units.MM)
+        model = doc.modelspace()
+        if segments == 1:
+            model.add_circle((0,0), radius)
+        else:
+            for i in range(segments):
+                model.add_arc((0,0), radius, 360*i/segments, 360*(i+1)/segments)
+        model.add_circle((0,0), 3)
+        for svg in (False, True):
+            result = check_drawing(doc, ['cut_profile'], dict(y=160, circle_count=1, circle_1_y=0), svg=svg)
+            assert result == ('passed' if valid else 'failed'), (radius, segments, svg, result)
+
+    # Measure the physical column before binding any diameters. The close
+    # second column is still distinct even inside a dimension tolerance.
+    failures = []
+    for segments, shift, dx, reverse in [(3, 0, 0, False), (5, -173, 0, True),
+                                         (4, 2301, 0.0002, True), (2, 2, -0.0002, False)]:
+        for swapped in (False, True):
+            doc = ezdxf.new(units=ezdxf.units.MM)
+            model = doc.modelspace()
+            model.add_lwpolyline([(shift+x,y) for x,y in ((-41,-18), (41,-18), (41,18), (-41,18))], close=True)
+            lower, upper = ((4, 3) if swapped else (3, 4))
+            rows = [(shift+dx, -9, lower, segments), (shift, 9, upper, 2)]
+            for x,y,r,n in (reversed(rows) if reverse else rows):
+                for i in range(n):
+                    model.add_arc((x, y), r, 360*i/n, 360*(i+1)/n)
+            dims = dict(circle_count=2, inner_loop_count=2, circle_1_x=min(0,dx), circle_2_x=max(0,dx),
+                        circle_1_diameter=8 if dx>0 else 6, circle_2_diameter=6 if dx>0 else 8)
+            for svg in (False, True):
+                observed = check_drawing(doc, checks, dims, svg=svg)
+                if observed != ('failed' if swapped else 'passed'):
+                    failures.append((segments, shift, dx, swapped, svg, observed))
+
+    # Semicircle bulges infer both centres from endpoints. Rotating a
+    # diameter may move both estimates together, hiding the error in their spread.
+    for dx in (0., 1e-6, -1e-6):
+        for swapped in (False, True):
+            doc = ezdxf.new(units=ezdxf.units.MM)
+            model = doc.modelspace()
+            model.add_lwpolyline([(-41,-18),(41,-18),(41,18),(-41,18)], close=True)
+            lower, upper = (4, 3) if swapped else (3, 4)
+            for x, y, r, phase in ((0, 10, upper, 310), (dx, -10, lower, 315)):
+                angles = (math.radians(phase), math.radians(phase) + math.pi)
+                vertices = [(x+r*math.cos(t), y+r*math.sin(t), math.tan(math.pi/4)) for t in angles]
+                model.add_lwpolyline(vertices, format='xyb', close=True)
+            dims = dict(circle_count=2, inner_loop_count=2, circle_1_diameter=8 if dx>0 else 6,
+                        circle_2_diameter=6 if dx>0 else 8)
+            for svg in (False, True):
+                observed = check_drawing(doc, checks, dims, svg=svg)
+                if observed != ('failed' if swapped else 'passed'):
+                    failures.append(('bulge', dx, swapped, svg, observed))
+
+    # Both entity and layer linetypes affect the actual path. Dashed linework
+    # remains legitimate when no continuous cutting profile is requested.
+    for style in ('continuous', 'layer', 'outline', 'inner', 'background'):
+        doc = ezdxf.new(units=ezdxf.units.MM)
+        doc.linetypes.add('Interrupted', pattern=[5.0, 3.0, -2.0])
+        doc.layers.add('Stock', linetype='Interrupted' if style=='layer' else 'Continuous')
+        model = doc.modelspace()
+        outline = model.add_lwpolyline([(0,0),(62,0),(62,28),(0,28)], close=True, dxfattribs={'layer':'Stock'})
+        hole = model.add_circle((12, 15), 4)
+        if style in ('outline', 'inner'):
+            (outline if style=='outline' else hole).dxf.linetype = 'Interrupted'
+        if style=='background':
+            hole.rgb = (33,40,48)
+        dims = dict(inner_loop_count=1, circle_count=1)
+        observed = check_drawing(doc, checks, dims, svg=True)
+        if observed != ('passed' if style=='continuous' else 'failed'):
+            failures.append((style, observed))
+        if style in ('outline', 'layer'):
+            assert check_drawing(doc, [], {'x':62}, svg=True) == 'passed'
+        assert check_drawing(doc, checks, dims) == 'passed'
+    assert not failures, failures
 
 
 # Identical analytic walls can have arbitrary STEP seams. A real opening

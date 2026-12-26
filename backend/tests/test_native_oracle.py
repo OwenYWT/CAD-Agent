@@ -65,3 +65,8 @@ def test_missing_nan_or_boolean_measurements_cannot_pass():
             assert key in compare(oracle,changed)
     missing = deepcopy(actual);del missing['bounds_max']
     assert 'bounds_max.0' in compare(oracle,missing)
+
+
+def test_native_oracle_fingerprints_the_worker_body_authorization_contract():
+    from benchmark import native_oracle
+    assert native_oracle.RUNTIME_SOURCES['backend/app/contracts/body_scope.py'] == 'freecad_body_scope.py'

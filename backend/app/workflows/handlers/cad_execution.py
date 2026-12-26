@@ -19,6 +19,7 @@ from app.domain.runs import StepStatus
 from app.execution.backend import ExecutionBackend, MaterializedExecutionOutcome
 from app.execution.contracts import ArtifactInput, ExecutionSource, ExecutionSpec, ExecutionStatus, OutputDeclaration, ResourceLimits, RuntimeRequirement
 from app.freecad.contracts import FreeCADOperationPlan
+from app.domain.selection import SelectionError, validate_selected_operations
 from app.contracts.cad_tools import execution_receipt
 from app.object_store import download_object, put_file
 from app.repositories.agent_candidates import accept_staging_manifest, get_staging_manifest_for_step
@@ -30,13 +31,24 @@ from app.workflows.execution_support import _prepare_agent_execution_attempt
 from app.workflows.execution_support import _heartbeat_loop
 from app.workflows.execution_support import maintain_attempt_lease
 from app.workflows.execution_support import _mark_execution_failure
-from app.workflows.revision_inputs import freecad_revision_artifact, review_base_projection, revision_projection
+from app.workflows.revision_inputs import freecad_revision_artifact, freecad_revision_state, review_base_projection, revision_projection
 from app.workflows.checkpoint_inputs import checkpoint_manifest, checkpoint_artifact, checkpoint_context
 from app.contracts.native_references import NativeReferenceError, validate_catalog, verify_transition
 from app.workflows.constraint_evidence import (persist_failure_snapshot, load_repair_contract, persist_repair_verification,
     load_profile_contract, persist_profile_verification)
 from app.contracts.constraint_patch import ConstraintRepairValidation
 from app.sandbox.code_analyzer import analyze_execution_code
+
+
+def _staged_result(replay):
+    return {
+        **dict(replay["result_payload"] or {}),
+        "staging_manifest_id": str(replay["id"]),
+        "manifest_hash": replay["manifest_hash"],
+        "manifest": dict(replay["manifest"]),
+        "replayed": True,
+    }
+
 
 async def agent_execute_model(payload: dict[str, Any], *, backend: ExecutionBackend) -> dict[str, Any]:
     info = execution_identity()
@@ -57,13 +69,7 @@ async def agent_execute_model(payload: dict[str, Any], *, backend: ExecutionBack
             step_key=run_step_key,
         )
         if replay is not None:
-            return {
-                **dict(replay["result_payload"] or {}),
-                "staging_manifest_id": str(replay["id"]),
-                "manifest_hash": replay["manifest_hash"],
-                "manifest": dict(replay["manifest"]),
-                "replayed": True,
-            }
+            return _staged_result(replay)
 
     attempt_id, step_id, lease_token, lease_generation = (
         await _prepare_agent_execution_attempt(
@@ -346,6 +352,30 @@ async def agent_execute_model(payload: dict[str, Any], *, backend: ExecutionBack
             shutil.rmtree(outcome.work_dir, ignore_errors=True)
 
 
+async def _selected_execution(request, payload, candidate_build_id, operation_plan, source_hash, replay):
+    # A cached result can predate scope enforcement. Verify its exact
+    # source, revision and checkpoint before applying current permissions.
+    if replay is not None:
+        staged = replay['manifest']
+        if (staged.get('source_hash') != source_hash
+                or staged.get('source_id') != str(payload['source_id'])
+                or staged.get('base_revision_id') != str(request.expected_base_revision_id)
+                or staged.get('predecessor_checkpoint_id') != payload.get('checkpoint_manifest_id')):
+            raise ApplicationError('Selected FreeCAD result does not match the requested source and base',
+                                   type='agent_source_hash_mismatch', non_retryable=True)
+    base_state = await freecad_revision_state(request)
+    if payload.get('checkpoint_manifest_id'):
+        base_state, _ = await checkpoint_context(
+            request, candidate_build_id, payload['checkpoint_manifest_id'], original_state=base_state)
+    try:
+        writes = validate_selected_operations(operation_plan, base_state)
+        if writes is None:
+            raise SelectionError("缺少当前任务冻结的选择，不能执行原生修改")
+    except SelectionError as exc:
+        raise ApplicationError(str(exc), type=exc.code, non_retryable=True) from exc
+    return base_state, writes
+
+
 async def agent_execute_freecad(payload: dict[str, Any], *, backend: ExecutionBackend,
                               state_changes: Callable[[dict, dict], dict],
                               constraint_validation: ConstraintRepairValidation) -> dict[str, Any]:
@@ -375,40 +405,37 @@ async def agent_execute_freecad(payload: dict[str, Any], *, backend: ExecutionBa
             workflow_id=request.workflow_run_id,
             step_key=run_step_key,
         )
-        if replay is not None:
-            return {
-                **dict(replay["result_payload"] or {}),
-                "staging_manifest_id": str(replay["id"]),
-                "manifest_hash": replay["manifest_hash"],
-                "manifest": dict(replay["manifest"]),
-                "replayed": True,
-            }
-        head_revision_id = await connection.scalar(
-            text(
-                """
-                SELECT head_revision_id FROM project_branches
-                WHERE tenant_id=:tenant_id AND project_id=:project_id
-                  AND id=:branch_id
-                """
-            ),
-            {
-                "tenant_id": request.tenant_id,
-                "project_id": request.project_id,
-                "branch_id": request.branch_id,
-            },
-        )
-    if head_revision_id is None:
-        raise ApplicationError(
-            "FreeCAD execution branch does not exist",
-            type="agent_freecad_branch_missing",
-            non_retryable=True,
-        )
-    if head_revision_id != request.expected_base_revision_id:
-        raise ApplicationError(
-            "expected base revision is no longer the branch head",
-            type="stale_base_revision",
-            non_retryable=True,
-        )
+        if replay is None:
+            head_revision_id = await connection.scalar(
+                text(
+                    """
+                    SELECT head_revision_id FROM project_branches
+                    WHERE tenant_id=:tenant_id AND project_id=:project_id
+                      AND id=:branch_id
+                    """
+                ),
+                {
+                    "tenant_id": request.tenant_id,
+                    "project_id": request.project_id,
+                    "branch_id": request.branch_id,
+                },
+            )
+            if head_revision_id is None:
+                raise ApplicationError(
+                    "FreeCAD execution branch does not exist",
+                    type="agent_freecad_branch_missing",
+                    non_retryable=True,
+                )
+            if head_revision_id != request.expected_base_revision_id:
+                raise ApplicationError(
+                    "expected base revision is no longer the branch head",
+                    type="stale_base_revision",
+                    non_retryable=True,
+                )
+
+    selected = request.operation_context and request.operation_context.selection_context
+    if replay is not None and not selected:
+        return _staged_result(replay)
 
     source_code = str(payload["source_code"])
     source_hash = hashlib.sha256(source_code.encode("utf-8")).hexdigest()
@@ -429,12 +456,18 @@ async def agent_execute_freecad(payload: dict[str, Any], *, backend: ExecutionBa
             non_retryable=True,
         ) from exc
 
+    base_state = writes = None
+    if selected:
+        base_state, writes = await _selected_execution(
+            request, payload, candidate_build_id, operation_plan, source_hash, replay)
+        if replay is not None:
+            return _staged_result(replay)
+
     temp_dir = Path(tempfile.mkdtemp(prefix="agent_freecad_"))
     declarations: list[ArtifactInput] = []
     materialized: dict[str, Path] = {}
     task_inputs: dict[str, str] = {}
     native_topology = None
-    base_state = None
     try:
         native_import = request.operation_context.native_import if request.operation_context else None
         if native_import and not payload.get('checkpoint_manifest_id'):
@@ -486,10 +519,11 @@ async def agent_execute_freecad(payload: dict[str, Any], *, backend: ExecutionBa
             materialized[artifact_id] = base_path
             task_inputs["base"] = base_path.name
 
-            if payload.get('checkpoint_manifest_id'):
-                base_state, _ = await checkpoint_context(request, candidate_build_id, payload['checkpoint_manifest_id'])
-            else:
-                base_state = await revision_projection(request)
+            if base_state is None:
+                if payload.get('checkpoint_manifest_id'):
+                    base_state, _ = await checkpoint_context(request, candidate_build_id, payload['checkpoint_manifest_id'])
+                else:
+                    base_state = await revision_projection(request)
             if base_state.get('native_topology') is not None:
                 try:
                     native_topology = validate_catalog(base_state['native_topology'], str(artifact['sha256']))
@@ -514,6 +548,8 @@ async def agent_execute_freecad(payload: dict[str, Any], *, backend: ExecutionBa
             },
             "inputs": task_inputs,
         }
+        if writes is not None:
+            task["params"]["selected_body_writes"] = writes
         if request.revision_restore is not None:
             task["params"]["expected_revision_id"] = str(request.revision_restore.source_revision_id)
         elif request.operation_context and request.operation_context.source_candidate_revision_id:

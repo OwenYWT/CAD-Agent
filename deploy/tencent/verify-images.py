@@ -63,6 +63,7 @@ def main():
         sandbox["/opt/cad-agent/" + target] = sources["backend/app/freecad/" + source]
     for name in ("geometry_request.py", "acceptance_comparison.py", "hole_populations.py", "measurement_binding.py", "feature_patterns.py", "assembly_measurements.py", "machined_feature_values.py"):
         sandbox["/opt/cad-agent/" + name] = sources["backend/app/contracts/" + name]
+    sandbox["/opt/cad-agent/freecad_body_scope.py"] = sources["backend/app/contracts/body_scope.py"]
     sandbox["/opt/cad-agent/freecad_native_reference_contracts.py"] = sources["backend/app/contracts/native_references.py"]
     report = {
         "backend": check_image(args.backend_image, backend),
