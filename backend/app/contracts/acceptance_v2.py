@@ -1,6 +1,7 @@
 """Versioned predicates; v1 contracts retain their exact serializer and semantics."""
 import hashlib
 import json
+import math
 from typing import Annotated, Literal, Union
 from uuid import UUID
 
@@ -235,12 +236,27 @@ class HoleGroupRef(AcceptanceModel):
         description='Server-owned counted hole phrase identity. Groups jointly partition ALL measured holes in the same scope; this is not a geometry selector.')
 
 
+class PocketFrame(AcceptanceModel):
+    """Directions in document coordinates. Local Y is normal cross X."""
+    normal: tuple[float, float, float]
+    x_axis: tuple[float, float, float]
+
+    @model_validator(mode='after')
+    def orthonormal(self):
+        if (abs(math.hypot(*self.normal) - 1) > 1e-7 or abs(math.hypot(*self.x_axis) - 1) > 1e-7
+                or abs(math.fsum(a*b for a, b in zip(self.normal, self.x_axis))) > 1e-7):
+            raise ValueError('Pocket frame requires perpendicular unit vectors')
+        return self
+
+
 class FeaturePattern(AcceptanceModel):
     """A server-bound group of analytic features on the final solid, in mm."""
     feature: Literal['bore', 'projection', 'blend', 'pocket', 'outer_cylinder'] = Field(description=(
         'bore checks cylindrical openings. projection requires count and measures horizontal top faces. '
         'blend counts curved faces by radius and surface (torus or partial cylinder), never flat bevels. '
-        'pocket requires size [x, y] and can check depth and centering. '
+        'pocket verifies an open, flat rectangular recess with straight walls, size [x, y], optional depth '
+        'and centering. Defaults to world +Z and no islands. Supply pocket_frame for local axes and '
+        'island_count for rectangular islands only. '
         'outer_cylinder measures a complete outward coaxial cylindrical wall. A projection diameter requires a circular rim and matching wall.'
     ))
     count: int | None = Field(default=None, ge=0)
@@ -253,6 +269,8 @@ class FeaturePattern(AcceptanceModel):
     centers: tuple[tuple[float, float], ...] = ()
     center_frame: Literal['world', 'bounds_center'] = 'world'
     size: tuple[Quantity, Quantity] | None = None
+    pocket_frame: PocketFrame | None = None
+    island_count: int | None = Field(default=None, ge=0, strict=True)
     radius: Quantity | None = None
     surface: Literal['torus', 'cylinder'] | None = None
     centered: bool | None = None
@@ -289,7 +307,7 @@ class FeaturePattern(AcceptanceModel):
         supported = {
             'blend': {'count', 'radius', 'surface'},
             'outer_cylinder': {'diameter'},
-            'pocket': {'size', 'depth', 'centered'},
+            'pocket': {'size', 'depth', 'centered', 'pocket_frame', 'island_count'},
             'projection': {'count', 'depth', 'base_thickness', 'centers', 'diameter',
                            'width', 'layout', 'equally_spaced', 'spacing'},
             'bore': {'count', 'diameter', 'depth', 'through', 'total_bores', 'centered',
@@ -319,8 +337,11 @@ class FeaturePattern(AcceptanceModel):
                     supported.add('spacing_axis')
                     if not self.spacing_axis:
                         raise ValueError('Corner spacing requires a spacing axis')
-        if self.feature == 'pocket' and self.size is None:
-            raise ValueError('Pocket measurement requires both footprint dimensions in size')
+        if self.feature == 'pocket':
+            if self.size is None:
+                raise ValueError('Pocket measurement requires both footprint dimensions in size')
+            if min(self.size) <= 0 or self.depth == 0:
+                raise ValueError('Pocket dimensions and depth must be positive')
         if self.centered is False or self.full_span is False or self.on_projection is False:
             raise ValueError('Only positive selectors are supported for centering, full span and projection location')
         fields = set(self.model_dump(exclude_defaults=True)) - {'feature'}
@@ -332,7 +353,7 @@ class FeaturePattern(AcceptanceModel):
         result = handler(self)
         if self.center_frame == 'world':
             result.pop('center_frame', None)
-        for name in ('surface', 'centered', 'entrance', 'total_bores', 'edge_offset', 'layout', 'limits', 'spacing',
+        for name in ('pocket_frame', 'island_count', 'surface', 'centered', 'entrance', 'total_bores', 'edge_offset', 'layout', 'limits', 'spacing',
                      'spacing_axis', 'full_span', 'on_projection', 'base_thickness', 'sweep_degrees', 'start_degrees'):
             if result.get(name) is None:
                 result.pop(name, None)

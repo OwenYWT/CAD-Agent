@@ -4,8 +4,55 @@ import json
 import math
 
 
-# Ordered original circle centres and independent SVG contour readback.
-CUT_PROFILE_VERSION = 3
+# Bind measured centres to the frozen column order before comparing sizes.
+CUT_PROFILE_VERSION = 4
+# Precision::Confusion in the locked OCCT build. Checked against the live
+# kernel before issuing a report, available without OCCT during replay.
+OCCT_CONFUSION_MM = 1e-7
+
+
+def ordered_cut_holes(circles):
+    """Canonical order for measured centres before applying design constraints."""
+    # A bulge infers its centre from both vertices. Even all arcs of one
+    # hole can share the same roundoff. Use the kernel's point coincidence
+    # tolerance, just as for centres within a loop. Bound the whole column
+    # from its leftmost centre to prevent chaining. Keep raw measurements.
+    ordered = []
+    column = []
+    for hole in sorted(circles, key=lambda row: row[0]):
+        if column and hole[0] - column[0][0] > OCCT_CONFUSION_MM:
+            ordered.extend(sorted(column, key=lambda row: row[1]))
+            column = []
+        column.append(hole)
+    return ordered + sorted(column, key=lambda hole: hole[1])
+
+
+def _bind_columns(holes, expected):
+    """Partition the physical order by declared column boundaries, never by size."""
+    # Equal frozen offsets also constrain every intervening ordinal. Without
+    # any such constraint keep the measured order (including unspecified X).
+    columns = {}
+    for index in range(len(holes)):
+        key = f'circle_{index+1}_x'
+        if key in expected:
+            columns.setdefault(expected[key], []).append(index)
+    ordered = ordered_cut_holes(holes)
+    right = None
+    last = -1
+    for x in sorted(columns):
+        first, end = columns[x][0], columns[x][-1] + 1
+        if first <= last:
+            return None
+        column = ordered[first:end]
+        if right is not None and min(h[0] for h in column) <= right:
+            return None
+        right = max(h[0] for h in column)
+        last = end - 1
+        if len(column) > 1:
+            ordered[first:end] = sorted(column, key=lambda h: h[1])
+            if any(ordered[i][1] == ordered[i-1][1] for i in range(first+1, end)):
+                return None
+    return ordered
 
 
 def contour_dimension_issues(measured, expected, bounds):
@@ -18,6 +65,11 @@ def contour_dimension_issues(measured, expected, bounds):
         yield f'circle_count_mismatch:{len(holes)}'
     if 'inner_loop_count' in expected and measured.get('inner_loop_count') != expected['inner_loop_count']:
         yield f"inner_loop_count_mismatch:{measured.get('inner_loop_count')}"
+    if measured.get('profile_version') == CUT_PROFILE_VERSION:
+        holes = _bind_columns(holes, expected)
+        if holes is None:
+            yield 'circle_column_order_mismatch'
+            return
     for index, hole in enumerate(holes, 1):
         for prop, actual in zip(('x', 'y', 'diameter'), hole):
             key = f'circle_{index}_{prop}'
@@ -60,6 +112,8 @@ def geometry_request_digest(*, expected_dimensions_mm, dimension_tolerance,
     checks = (acceptance or {}).get("checks", ())
     if any(requires_component_selection(c) or c["kind"] == "feature_pattern" for c in checks):
         request["solid_measurement_version"] = 2
+    if any((c.get("pattern") or {}).get("feature") == "pocket" for c in checks):
+        request["pocket_measurement_version"] = 1
     if "cut_profile" in (measurement_context or {}).get("drawing_checks", ()):
         request["contour_measurement_version"] = CUT_PROFILE_VERSION
     if measurement_context is not None:

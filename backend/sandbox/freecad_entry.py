@@ -818,7 +818,12 @@ def _feature_hole(document: Any, args: dict[str, Any]) -> dict[str, Any]:
 def _dressup_target(document: Any, args: dict[str, Any], label: str) -> tuple[Any, Any]:
     target = _object(document, args["target"], label)
     if getattr(target, "TypeId", "") != "PartDesign::Body":
-        return target, _body_for(document, target)
+        body = _body_for(document, target)
+        # Inserting a PartDesign dress-up can silently rebind Base to
+        # the Tip. An earlier feature does not authorize that substitution.
+        if body.Tip != target:
+            raise FreeCADRunnerError("stale_dressup_target", "Select the current Body Tip or its edges")
+        return target, body
     # A Body is a container whose Tip will change when the dress-up is added.
     # Linking the new feature to the Body itself would create a cyclic base.
     # Snapshot its actual Tip before insertion; never pick an object by name.
@@ -845,6 +850,29 @@ def _dressup_reference(document, args):
         except NativeReferenceError as exc:
             raise FreeCADRunnerError(exc.code, str(exc)) from exc
     return resolve_topology_selector(document, selector, expected_revision_id=revision)
+
+
+def _apply_dressup(body, feature, target, subelements, use_all_edges):
+    body.addObject(feature)
+    # A stable topology name can be read back as an indexed Edge/Face.
+    # Compare the actual subshapes on the frozen feature in that case.
+    feature.Base = (target, list(subelements))
+    feature.UseAllEdges = use_all_edges
+    body.Document.recompute()
+    base, selected = feature.Base
+    same_selection = sorted(selected) == sorted(subelements)
+    if not same_selection and len(selected) == len(subelements):
+        actual = [target.getSubObject(name) for name in selected]
+        expected = [target.getSubObject(name) for name in subelements]
+        for item in expected:
+            matches = [i for i, other in enumerate(actual)
+                       if item is not None and other is not None and item.isSame(other)]
+            if len(matches) != 1:
+                break
+            actual.pop(matches[0])
+        same_selection = not actual
+    if body.Tip != feature or base != target or feature.UseAllEdges != use_all_edges or not same_selection:
+        raise FreeCADRunnerError("dressup_scope_mismatch", "FreeCAD changed the requested feature or edges")
 
 
 def _feature_fillet(document: Any, args: dict[str, Any]) -> dict[str, Any]:
@@ -878,10 +906,8 @@ def _feature_fillet(document: Any, args: dict[str, Any]) -> dict[str, Any]:
     if not subelements:
         raise FreeCADRunnerError("fillet_target_empty", f"{target.Name} has no faces")
     feature = document.addObject("PartDesign::Fillet", name)
-    feature.Base = (target, subelements)
     feature.Radius = _number(args["radius_mm"], "radius_mm", positive=True)
-    body.addObject(feature)
-    feature.UseAllEdges = use_all_edges
+    _apply_dressup(body, feature, target, subelements, use_all_edges)
     return {"object": feature.Name, "type_id": feature.TypeId}
 
 
@@ -923,10 +949,8 @@ def _feature_chamfer(document: Any, args: dict[str, Any]) -> dict[str, Any]:
     if not subelements:
         raise FreeCADRunnerError("chamfer_target_empty", f"{target.Name} has no faces")
     feature = document.addObject("PartDesign::Chamfer", name)
-    feature.Base = (target, subelements)
     feature.Size = _number(args["size_mm"], "size_mm", positive=True)
-    body.addObject(feature)
-    feature.UseAllEdges = use_all_edges
+    _apply_dressup(body, feature, target, subelements, use_all_edges)
     if protected_faces:
         document.recompute()
         if feature.Shape.isNull() or not feature.Shape.isValid():
@@ -1700,6 +1724,13 @@ def run_task(task: dict[str, Any]) -> dict[str, Any]:
                         op_id=op_id,
                         action=action,
                     )
+                if action in {"feature.fillet", "feature.chamfer"}:
+                    args = operation["args"]
+                    feature = _object(document, args["name"], "replayed dress-up")
+                    target = _object(document, args["target"], "replayed target")
+                    base = feature.Base[0]
+                    if base != target and _body_for(document, base) != target:
+                        raise FreeCADRunnerError("dressup_scope_mismatch", "Replayed Base differs from the plan")
                 operation_results.append(
                     {"op_id": op_id, "action": action, "status": "replayed"}
                 )

@@ -925,7 +925,16 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                     from app.contracts.feature_patterns import pattern_matches
                 pattern = check['pattern']
                 feature = pattern['feature']
-                if (feature != 'bore' or on_projection) and 'projection' not in features:
+                if feature == 'pocket':
+                    try:
+                        from rectangular_assembly import pocket_inventory
+                    except ImportError:
+                        from sandbox.rectangular_assembly import pocket_inventory
+                    frame = pattern.get('pocket_frame')
+                    feature = ('pocket', tuple(frame['normal']), tuple(frame['x_axis'])) if frame else ('pocket',)
+                    if feature not in features:
+                        features[feature] = pocket_inventory(shape, tolerance, frame)
+                elif (feature != 'bore' or on_projection) and 'projection' not in features:
                     features.update(surface_inventory(shape, tolerance, radial=radial))
                 if feature == 'bore' and 'bore' not in features:
                     if passages is None:

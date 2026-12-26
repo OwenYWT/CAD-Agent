@@ -200,7 +200,15 @@ def test_bounds_measurements_require_comparable_evidence_and_account_for_roundof
     change = {"expected_linkage": [{"parameter_id": key + suffix, "value": v}
                                     for suffix, v in [("Length", 44), ("Min", -22), ("Max", 22)]]}
     assert [x["status"] for x in modification_checks(base, candidate, change)] == ["passed"]*3
+    # A transformed extremum rounds once before the bounding box expands.
+    from math import inf, nextafter, ulp
+    rotated = state(nextafter(22, inf) + 1e-7)
+    assert [x["status"] for x in modification_checks(base, rotated, change)] == ["passed"]*3
     assert [x["status"] for x in modification_checks(base, state(22 + 1.001e-7), change)] == ["failed"]*3
+    shifted = state(44 + 1e-7)
+    shifted["objects"][0]["shape"]["bounds_mm"]["min"] = [-1e-7 - 3 * ulp(22)] * 3
+    expected = {"expected_linkage": [{"parameter_id": key + "Min", "value": 0}]}
+    assert modification_checks(base, shifted, expected)[0]["status"] == "passed"
     legacy = state(22)
     del legacy["bounds_method"]
     preserve = {"preserve": [key + "Length"]}

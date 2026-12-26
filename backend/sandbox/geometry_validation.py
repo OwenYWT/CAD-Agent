@@ -448,7 +448,7 @@ def _check_floor_annotations(entities, box, expected, required, issues):
             issues.append(f"overall_dimension_missing:{'xy'[i]}={box.size[i]:g}mm")
 
 
-def _ordered_holes(loops, tolerance):
+def _circular_holes(loops, tolerance):
     # Use the original analytic arcs before same-domain simplification.
     # Unification can replace even identical centres with a fitted one.
     circles = []
@@ -467,18 +467,7 @@ def _ordered_holes(loops, tolerance):
         radius = math.fsum(radii) / len(arcs)
         circles.append((x, y, 2 * radius))
 
-    # A bulge infers its centre from both vertices. Even all arcs of one
-    # hole can share the same roundoff. Use the kernel's point coincidence
-    # tolerance, just as for centres within a loop. Bound the whole column
-    # from its leftmost centre to prevent chaining. Keep raw measurements.
-    ordered = []
-    column = []
-    for hole in sorted(circles, key=lambda row: row[0]):
-        if column and hole[0] - column[0][0] > tolerance:
-            ordered.extend(sorted(column, key=lambda row: row[1]))
-            column = []
-        column.append(hole)
-    return ordered + sorted(column, key=lambda hole: hole[1])
+    return circles
 
 
 def _cut_profile_issue(geometry, measurements, bounds, *, rectangular=False):
@@ -554,9 +543,11 @@ def _cut_profile_issue(geometry, measurements, bounds, *, rectangular=False):
         lengths = sorted(edge.Length() for edge in sides)
         measurements.update(side_short_mm=lengths[0], side_long_mm=lengths[-1])
     if __package__:
-        from app.contracts.geometry_request import CUT_PROFILE_VERSION
+        from app.contracts.geometry_request import CUT_PROFILE_VERSION, OCCT_CONFUSION_MM, ordered_cut_holes
     else:
-        from geometry_request import CUT_PROFILE_VERSION
+        from geometry_request import CUT_PROFILE_VERSION, OCCT_CONFUSION_MM, ordered_cut_holes
+    if tolerance != OCCT_CONFUSION_MM:
+        raise ValueError("Kernel precision differs from the versioned cut measurement contract")
     # DXF display bounds can be extrema of a cubic approximation. Measure
     # the original analytic outer wire in the same frame as the holes.
     from OCP.Bnd import Bnd_Box
@@ -566,7 +557,7 @@ def _cut_profile_issue(geometry, measurements, bounds, *, rectangular=False):
     limits = extents.Get()
     bounds.extend((limits[:3], limits[3:]))
     measurements.update(profile_version=CUT_PROFILE_VERSION, inner_loop_count=len(loops)-1,
-                        holes=_ordered_holes(loops[1:], tolerance))
+                        holes=ordered_cut_holes(_circular_holes(loops[1:], tolerance)))
     return None
 
 
@@ -597,7 +588,7 @@ def _validate_dxf(path: Path, *, role: str, expected: dict[str,float], required=
     result["drawing_dimensions_mm"] = (float(sheet.size.x),float(sheet.size.y))
     geometry = [e for e in entities if e.dxftype() not in ('TEXT','MTEXT','DIMENSION','LEADER','MULTILEADER')
                 and (cut or e.dxf.layer.upper() not in ('DIMENSIONS','ANNOTATIONS','标注'))]
-    if svg_sha256 and any(e.dxf.handle not in handles for e in geometry):
+    if svg_sha256 and not {e.dxf.handle for e in geometry}.issubset(handles):
         result['issues'].append('svg_geometry_not_visible')
     walls = [e for e in geometry if e.dxf.layer.upper() in ('OUTLINE','WALL','WALLS','墙体')]
     required = set(required)
@@ -622,7 +613,8 @@ def _validate_dxf(path: Path, *, role: str, expected: dict[str,float], required=
         else:
             result['cut_measurements'] = measurements
             if svg_sha256:
-                issue = check_svg_contours(rendered, geometry, measurements['inner_loop_count'] + 1)
+                issue = check_svg_contours(rendered, geometry, measurements['inner_loop_count'] + 1,
+                                           source_handles=handles)
                 if issue:
                     result['issues'].append(issue)
                 else:

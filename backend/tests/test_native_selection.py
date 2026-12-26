@@ -11,6 +11,39 @@ from app.freecad.semantic_state import project_semantic_state, bounded_agent_con
 from app.workflows.temporal import OperationContextV1
 
 
+@pytest.mark.parametrize("action,dimension", [("fillet", "radius_mm"), ("chamfer", "size_mm")])
+def test_dressup_requires_current_measured_tip_and_tracks_subsequent_writes(action, dimension):
+    from types import SimpleNamespace
+
+    structure = {"status": "measured", "members": ["Blank", "Bored"], "body_tip": "Bored"}
+    state = {"objects": [{"name": "Stock", "type_id": "PartDesign::Body", "structure": structure},
+                         {"name": "Blank", "type_id": "PartDesign::Pad"},
+                         {"name": "Bored", "type_id": "PartDesign::Pocket"}],
+             "selection_context": {"features": [{"kernel_name": "Blank"}]}}
+
+    def validate(*targets):
+        plan = SimpleNamespace(operations=[
+            SimpleNamespace(action="feature." + action, op_id=f"edit{i}",
+                            args={"target": target, "name": f"Trim{i}", dimension: .2})
+            for i, target in enumerate(targets)])
+        return validate_selected_operations(plan, state)
+
+    with pytest.raises(SelectionError, match="末端"):
+        validate("Blank")
+    state["selection_context"]["features"][0]["kernel_name"] = "Bored"
+    validate("Bored", "Trim0")
+    with pytest.raises(SelectionError, match="末端"):
+        validate("Bored", "Bored")
+    structure["body_tip"] = None
+    with pytest.raises(SelectionError, match="末端"):
+        validate("Bored")
+    state["selection_context"]["features"][0]["kernel_name"] = "Stock"
+    structure["body_tip"] = "Bored"
+    validate("Stock")
+    with pytest.raises(SelectionError, match="末端"):
+        validate("Blank")
+
+
 def example():
     document, revision = uuid4(), uuid4()
     state = {"objects": [{"name": "Sketch", "out": [], "type_id": "Sketcher::SketchObject", "sketch": {"geometry_count": 2}},
