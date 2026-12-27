@@ -23,6 +23,33 @@ def load_normalized_mesh(path):
     return meshes[0] if len(meshes) == 1 else trimesh.util.concatenate(meshes)
 
 
+def mesh_step_solids(shape):
+    """Keep STEP solid boundaries through the binary STL conversion."""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    import cadquery as cq
+    import trimesh
+
+    solids = shape.Solids()
+    if not solids or not shape.isValid():
+        raise ValueError('STEP mesh requires valid solid geometry')
+    if set(shape.Faces()) != {face for solid in solids for face in solid.Faces()}:
+        raise ValueError('STEP contains faces outside solid boundaries')
+
+    meshes = []
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / 'member.stl'
+        for solid in solids:
+            cq.exporters.export(solid, str(path), exportType='STL')
+            member = load_normalized_mesh(path)
+            if member.is_empty or not len(member.faces):
+                raise ValueError('STEP solid produced an empty mesh')
+            meshes.append(member)
+            path.unlink()
+    # Concatenate after normalization so a shared face retains both sides.
+    return meshes[0] if len(meshes) == 1 else trimesh.util.concatenate(meshes)
+
+
 def export_fused_step_preview(step_path, stl_path):
     """Mesh the union of the delivered STEP bodies in their assembly coordinates."""
     import cadquery as cq

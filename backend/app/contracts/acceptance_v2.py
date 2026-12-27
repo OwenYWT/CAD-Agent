@@ -394,6 +394,13 @@ PLANAR_GAP_SCOPE = (
 # recorded requests unchanged, including its original field descriptions.
 MEASUREMENT_SCOPE_REFERENCE = (
     'A probe consumes only the fields documented for that operation. '
+    'For holes in a manufactured member, use component_region to locate one complete solid. '
+    'For an installed passage, use a world region around the shaft midpoint without component_region. '
+    'This requires unambiguous member ownership and checks shaft and end blockage against all members. '
+    'It does not certify fastener insertion clearance. '
+    'void_connected compares air probes inside the declared region. Include all possible connecting '
+    'paths in the region and omit component_region to measure the assembled state. '
+    'Geometric closure alone does not establish physical leak resistance. '
     'bounding_box uses scope.component_region both to select one complete solid by positive volume '
     'and as the six expected world bounds. It compares the absolute residuals to zero mm. '
     'A small locator inside material will compare the solid against that small box. '

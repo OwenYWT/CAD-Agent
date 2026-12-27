@@ -5,6 +5,7 @@ from pathlib import Path
 import cadquery as cq
 
 from feature_verification import measure_checks
+from assembly_void_contract import verify_assembly_voids
 
 
 def roundtrip(shape):
@@ -151,4 +152,5 @@ with tempfile.TemporaryDirectory() as directory:
     contract['checks'][0]['nominal']=13
     report=validate_geometry_files([{'role':'model','format':'step','path':str(file)}],acceptance=contract)
     assert report['outcome']=='failed',report
+verify_assembly_voids()
 print('FEATURE_MEASUREMENT_CONTRACT_PASSED')

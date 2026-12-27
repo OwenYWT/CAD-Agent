@@ -369,7 +369,7 @@ def verify_design_selection(brief, base_revision_id, manifests, evidence):
     """Bind the reviewed requirements to the exact final files before copying anything."""
     from app.contracts.acceptance_v2 import decode_acceptance
     from app.domain.design_state import DesignState
-    from app.validation.durable_geometry import verify_drawing_evidence, verify_pocket_evidence
+    from app.validation.durable_geometry import verify_drawing_evidence, verify_pocket_evidence, verify_spatial_review
 
     state = DesignState.model_validate(brief['design_state'])
     if state.base_revision_id != str(base_revision_id):
@@ -410,6 +410,13 @@ def verify_design_selection(brief, base_revision_id, manifests, evidence):
                 raise CandidateSealVerificationError('invalid SVG or cut profile evidence') from exc
             if contract and (report.get('acceptance') or {}).get('contract_sha256') != contract.digest():
                 raise CandidateSealVerificationError('measurement does not match reviewed contract')
+            if contract and contract.schema_version == 'engineering-acceptance.v2':
+                try:
+                    verify_spatial_review(report, contract, revision_id=base_revision_id, manifest_id=manifest_id,
+                                          native_hashes=[o['sha256'] for o in manifest['outputs'] if o['format'] == 'fcstd'],
+                                          step_hashes=[o['sha256'] for o in files if o['format'] == 'step'])
+                except (ValueError, TypeError, KeyError, IndexError) as exc:
+                    raise CandidateSealVerificationError('invalid or obsolete spatial evidence') from exc
             if contract and report.get('outcome') == 'passed':
                 try:
                     verify_pocket_evidence(report, contract, revision_id=base_revision_id, manifest_id=manifest_id,

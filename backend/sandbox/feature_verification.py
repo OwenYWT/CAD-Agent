@@ -7,6 +7,14 @@ requested dimension. No benchmark IDs or modeling recipes belong in this file.
 from __future__ import annotations
 
 import math
+from functools import cached_property
+
+if __package__:
+    from app.contracts import hole_populations
+    from app.contracts.measurement_binding import bind_measurement_scope, translated_scope
+else:
+    import hole_populations
+    from measurement_binding import bind_measurement_scope, translated_scope
 
 
 class MeasurementSelectionError(ValueError):
@@ -30,7 +38,7 @@ def _measurement_common(left, right, stage):
     return _measurement_boolean(left, right, stage)
 
 
-def _measurement_boolean(left, right, stage, *, difference=False):
+def _measurement_boolean(left, right, stage, *, difference=False, separate_solids=False):
     """A completed empty Boolean is distinct from a failed Boolean.
 
     Inspect the native result before CadQuery wraps it: wrapping a successful
@@ -43,7 +51,16 @@ def _measurement_boolean(left, right, stage, *, difference=False):
     try:
         arguments, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
         arguments.Append(left.wrapped)
-        tools.Append(right.wrapped)
+        if separate_solids:
+            # A touching compound used as one OCCT tool can join disconnected
+            # air volumes despite a valid result and exact volume conservation.
+            members = right.Solids()
+            if not members:
+                raise MeasurementKernelError('no solid material for air partition', stage=stage)
+            for member in members:
+                tools.Append(member.wrapped)
+        else:
+            tools.Append(right.wrapped)
         builder = BRepAlgoAPI_Cut() if difference else BRepAlgoAPI_Common()
         builder.SetArguments(arguments)
         builder.SetTools(tools)
@@ -70,6 +87,50 @@ def _measurement_boolean(left, right, stage, *, difference=False):
 
 def _positive_face_patches(shape, tolerance):
     return [] if shape is None else [f for f in shape.Faces() if f.Area() > tolerance*tolerance]
+
+
+def _air_partition(box, shape, tolerance, stage, *, enclosing=False):
+    """Subtract every member in one non-destructive cut. Check the partition
+    against independently clipped material, including any coincident members.
+    """
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+
+    # Fixed quadrature can disagree on two trims of the same spline. Integrate
+    # across knot spans and charge the estimated error to the precision budget.
+    bounds = _geometric_bounds(box)
+    epsilon = tolerance / math.dist(bounds[:3], bounds[3:])
+    errors = []
+
+    def volume(solid):
+        properties = GProp_GProps()
+        try:
+            relative = BRepGProp.VolumePropertiesGK_s(solid.wrapped, properties, epsilon, True, True)
+        except Exception as exc:
+            raise MeasurementKernelError('OCCT volume integration failed', stage=stage,
+                                         native_error=f'{type(exc).__name__}: {exc}') from exc
+        value = properties.Mass()
+        if not math.isfinite(relative) or relative < 0 or not math.isfinite(value) or value <= 0:
+            raise MeasurementKernelError('invalid integrated solid volume', stage=stage)
+        errors.append(value * relative)
+        return value
+
+    void = _measurement_boolean(box, shape, stage, difference=True, separate_solids=True)
+    solids = shape.Solids()
+    parts = []
+    for solid in solids:
+        part = solid if enclosing else _measurement_common(box, solid, stage)
+        if part is not None:
+            parts.extend(volume(s) for s in part.Solids())
+    material = math.fsum(parts)
+    volumes = [volume(s) for s in void.Solids()] if void is not None else []
+    error = math.fsum(errors)
+    area = box.Area() + shape.Area() + (void.Area() if void is not None else 0.)
+    if (not math.isfinite(area) or area <= 0
+            or abs(material + math.fsum(volumes) - box.Volume()) + error > tolerance * area):
+        raise MeasurementKernelError('air and member volumes do not partition the region', stage=stage)
+    return void, dict(schema_version='void-partition.v1', solid_count=len(solids),
+                      material_mm3=material, air_mm3=volumes, boundary_area_mm2=area, integration_error_mm3=error)
 
 
 def _dot(a, b):
@@ -616,7 +677,9 @@ def _sealed_cavity(shape, rim, bounds, tolerance):
                                 cq.Vector(x-2*margin, y-2*margin, z-2*margin))
     # Cover only the mouth. A leak elsewhere must still connect to exterior air.
     plug = cq.Solid.extrudeLinear(rim, [], cq.Vector(0, 0, margin))
-    void = _measurement_boolean(surround, shape, 'cavity_void', difference=True)
+    void, _ = _air_partition(surround, shape, tolerance, 'cavity_void')
+    if void is None:
+        raise MeasurementKernelError('missing surrounding air', stage='cavity_void')
     air = _measurement_boolean(void, plug, 'cavity_cap', difference=True)
     if air is None:
         raise MeasurementKernelError('missing surrounding air', stage='cavity_cap')
@@ -720,21 +783,7 @@ def _hole_inventory_coverage(shape, passages, boundary_faces, tolerance, exterio
 
 
 def _scope_passages(passages, scope, tolerance):
-    axis = _unit(scope['axis']) if scope.get('axis') else None
-    result = []
-    for p in passages:
-        if axis and abs(abs(_dot(axis,p['axis']))-1) > tolerance:
-            continue
-        if scope.get('point_mm') is not None:
-            if _distance(_axis_point(scope['point_mm'],p['axis']),p['origin']) > tolerance:
-                continue
-        if scope.get('region_min_mm') is not None:
-            midpoint = tuple(o+a*(p['start']+p['end'])/2 for o,a in zip(p['origin'],p['axis']))
-            if not all(lo-tolerance <= v <= hi+tolerance for lo,v,hi in
-                       zip(scope['region_min_mm'],midpoint,scope['region_max_mm'])):
-                continue
-        result.append(p)
-    return result
+    return [passages[i] for i in hole_populations.passage_indices(passages, scope, tolerance)]
 
 
 def _exterior_void(shape, tolerance):
@@ -749,13 +798,13 @@ def _exterior_void(shape, tolerance):
     lo = [v-padding for v in bounds[:3]]
     hi = [v+padding for v in bounds[3:]]
     box = cq.Solid.makeBox(*(b-a for a, b in zip(lo, hi)), cq.Vector(*lo))
-    void = _measurement_boolean(box, shape, 'through_exterior_void', difference=True)
+    void, partition = _air_partition(box, shape, tolerance, 'through_exterior_void', enclosing=True)
     witness = cq.Vector(*(v-padding/2 for v in bounds[:3]))
     exterior = [] if void is None else [s for s in void.Solids() if s.isInside(witness, tolerance)]
     if len(exterior) != 1:
         raise MeasurementKernelError('cannot certify a unique exterior void', stage='through_exterior_void')
     return exterior[0], {'region_mm':[lo,hi], 'exterior_witness_mm':list(witness.toTuple()),
-                         'method':'connected_brep_void_in_padded_bounds'}
+                         'method':'connected_brep_void_in_padded_bounds', 'void_partition': partition}
 
 
 def _through_passage(shape, passage, tolerance, exterior):
@@ -773,8 +822,12 @@ def _through_passage(shape, passage, tolerance, exterior):
     lo, hi = passage['start'], passage['end']
     start = tuple(o+a*lo for o, a in zip(passage['origin'], axis))
     probe = cq.Solid.makeCylinder(passage['diameter']/2, hi-lo, cq.Vector(*start), cq.Vector(*axis))
-    material = _measurement_common(shape, probe, 'through_passage_material')
-    solids = [] if material is None else material.Solids()
+    members = shape.Solids()
+    solids = []
+    for member in members:
+        material = _measurement_common(member, probe, 'through_passage_material')
+        if material is not None:
+            solids.extend(material.Solids())
     volumes = [abs(s.Volume()) for s in solids]
     if any(not math.isfinite(v) or v <= 0 for v in volumes):
         raise MeasurementKernelError('blocking material has an invalid volume', stage='through_passage_material')
@@ -782,8 +835,8 @@ def _through_passage(shape, passage, tolerance, exterior):
     for end in (lo, hi):
         center = cq.Vector(*(o+a*end for o, a in zip(passage['origin'], axis)))
         disk = cq.Face.makeFromWires(cq.Wire.makeCircle(passage['diameter']/2, center, cq.Vector(*axis)))
-        blocked = _measurement_common(disk, shape, 'through_passage_end_section')
-        caps.append(sum(f.Area() for f in _positive_face_patches(blocked, tolerance)))
+        blocked = [_measurement_common(disk, member, 'through_passage_end_section') for member in members]
+        caps.append(sum(f.Area() for part in blocked for f in _positive_face_patches(part, tolerance)))
         open_section = _measurement_common(disk, exterior, 'through_passage_exterior_connection')
         area = sum(f.Area() for f in _positive_face_patches(open_section, tolerance))
         exterior_areas.append(area)
@@ -840,6 +893,91 @@ def _select_component(source_shape, component_region, tolerance):
         'actual_bounds_mm':list(_geometric_bounds(shape)), 'selection_uses_nominal':False}
 
 
+class _MeasuredShape:
+    """One BRep in one measurement call. Never cache a partial face scan."""
+    def __init__(self, shape, tolerance):
+        self.shape = shape
+        self.tolerance = tolerance
+        self._installed_passages = {}
+
+    @cached_property
+    def scan(self):
+        faces = []
+        passages = _cylindrical_voids(self.shape, self.tolerance, boundary_faces=faces)
+        return passages, faces
+
+    @property
+    def passages(self):
+        return self.scan[0]
+
+    @cached_property
+    def exterior(self):
+        return _exterior_void(self.shape, self.tolerance)
+
+    @cached_property
+    def coverage(self):
+        passages, faces = self.scan
+        return _hole_inventory_coverage(self.shape, passages, faces, self.tolerance,
+                                        self.exterior[0] if passages else None)
+
+    @cached_property
+    def members(self):
+        return self.shape.Solids()
+
+    @cached_property
+    def bounds(self):
+        return [list(_geometric_bounds(member)) for member in self.members]
+
+    def inventory(self, check, scope, cache, details):
+        """A regional query can only exclude a member by its measured extent.
+        Certify every remaining member before selecting holes. Recheck the
+        selected shafts against all installed material, even outside the box.
+        """
+        tolerance = self.tolerance
+        if len(self.members) > 1 and hole_populations.regional_assembly_scope(scope):
+            inventory = dict(schema_version='hole-inventory.v3', member_bounds_mm=self.bounds,
+                             members=[], selected_indices=[], passages=[])
+            details['hole_inventory'] = inventory
+            inventory['complete'] = False
+            for index in hole_populations.candidate_members(self.bounds, scope, tolerance):
+                member = cache.setdefault(('member', index), _MeasuredShape(self.members[index], tolerance))
+                coverage = member.coverage
+                inventory['members'].append(dict(solid_index=index, coverage=coverage))
+                self._verify_member(coverage, check)
+                selected = hole_populations.passage_indices(coverage['passages'], scope, tolerance)
+                if selected and inventory['passages']:
+                    raise MeasurementSelectionError('regional passages belong to multiple members',
+                        details={'reason': 'ambiguous_pair', 'stage': 'hole_ownership'})
+                for i in selected:
+                    key = (index, i)
+                    if key not in self._installed_passages:
+                        local = coverage['passages'][i]
+                        value, proof = _through_passage(self.shape, local, tolerance, self.exterior[0])
+                        self._installed_passages[key] = dict(local, through=value, through_evidence=proof)
+                    inventory['selected_indices'].append([index, i])
+                    inventory['passages'].append(self._installed_passages[key])
+        else:
+            coverage = self.coverage
+            indices = hole_populations.passage_indices(coverage['passages'], scope, tolerance)
+            inventory = dict(schema_version='hole-inventory.v2', complete=False, coverage=coverage,
+                             selected_indices=indices, passages=[coverage['passages'][i] for i in indices])
+            details['hole_inventory'] = inventory
+            self._verify_member(coverage, check)
+        complete = dict(inventory, complete=True)
+        try:
+            hole_populations.verify_inventory_coverage(complete, tolerance, check=check)
+        except ValueError as exc:
+            raise MeasurementCoverageError(str(exc)) from exc
+        details.update(hole_inventory=complete, hole_inventory_sha256=hole_populations.digest(complete))
+        return complete
+
+    def _verify_member(self, coverage, check):
+        try:
+            hole_populations.verify_hole_coverage(coverage, self.tolerance, check=check)
+        except ValueError as exc:
+            raise MeasurementCoverageError(str(exc)) from exc
+
+
 def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.v1',
                    comparison_policy_id=None, binding_context=None, acceptance_digest=None, artifact_sha256=None,
                    bound_shapes=None, baseline_shape=None):
@@ -848,10 +986,7 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
 
     tolerance = float(Precision.Confusion_s())
     evidence = []
-    passage_cache = {}
-    boundary_face_cache = {}
-    coverage_cache = {}
-    exterior_cache = {}
+    geometry_cache = {}
     population_cache = {}
     assembly_cache = {}
     feature_cache = {}
@@ -859,11 +994,7 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
     radial = any((c.get('pattern') or {}).get('layout') == 'radial' for c in checks)
     grouped_checks = [c for c in checks if c.get('hole_group')]
     if grouped_checks:
-        try:
-            from hole_populations import population_pools, compare_hole_populations, inventory_values, digest
-        except ImportError:
-            from app.contracts.hole_populations import population_pools, compare_hole_populations, inventory_values, digest
-        pools = population_pools(grouped_checks)
+        pools = hole_populations.population_pools(grouped_checks)
     source_shape = shape
     for check in checks:
         shape = source_shape
@@ -874,9 +1005,6 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
         kind = check['kind']; scope = check.get('scope') or {}
         shape_id=(scope.get('object_ref') or {}).get('feature_id')
         component_region = scope.get('component_region')
-        if component_region:
-            shape_id = ('component_region', tuple(component_region['min_mm']), tuple(component_region['max_mm']))
-        passages=passage_cache.get(shape_id)
         origin = None
         try:
             if acceptance_version not in {'engineering-acceptance.v1', 'engineering-acceptance.v2'}:
@@ -900,10 +1028,7 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                 bounds=_geometric_bounds(shape)
                 origin=(bounds[:3] if frame=='bounds_min'
                         else tuple((lo+hi)/2 for lo,hi in zip(bounds[:3],bounds[3:])))
-                scope=dict(scope)
-                for field in ['point_mm','region_min_mm','region_max_mm']:
-                    if scope.get(field) is not None:scope[field]=[v+o for v,o in zip(scope[field],origin)]
-                scope['centers_mm']=[[v+o for v,o in zip(point,origin)] for point in scope.get('centers_mm',[])]
+                scope = translated_scope(scope, origin)
                 row['details']['resolved_frame_origin_mm']=origin
             if kind in {'overall_dimension', 'solid_count', 'volume', 'feature_pattern'}:
                 if scope.get('point_mm') is not None or scope.get('centers_mm'):
@@ -913,8 +1038,9 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                         raise MeasurementSelectionError('conflicting component and region selectors')
                     region = {'min_mm': scope['region_min_mm'], 'max_mm': scope['region_max_mm']}
                     shape, row['details']['component_selection'] = _select_component(shape, region, tolerance)
-                    shape_id = (shape_id, tuple(region['min_mm']), tuple(region['max_mm']))
-                    passages = passage_cache.get(shape_id)
+            if 'component_selection' in row['details']:
+                shape_id = ('member', row['details']['component_selection']['solid_index'])
+            geometry = geometry_cache.setdefault(shape_id, _MeasuredShape(shape, tolerance))
             if kind == 'feature_pattern':
                 features = feature_cache.setdefault(shape_id, {})
                 try:
@@ -937,13 +1063,8 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                 elif (feature != 'bore' or on_projection) and 'projection' not in features:
                     features.update(surface_inventory(shape, tolerance, radial=radial))
                 if feature == 'bore' and 'bore' not in features:
-                    if passages is None:
-                        boundary_face_cache[shape_id] = []
-                        passages = _cylindrical_voids(shape, tolerance, boundary_faces=boundary_face_cache[shape_id])
-                    if passages and shape_id not in exterior_cache:
-                        exterior_cache[shape_id] = _exterior_void(shape, tolerance)
-                    features['bore'] = bore_inventory(shape, passages, tolerance,
-                        exterior_cache[shape_id][0] if passages else None, _through_passage,
+                    features['bore'] = bore_inventory(shape, geometry.passages, tolerance,
+                        geometry.exterior[0] if geometry.passages else None, _through_passage,
                         projections=features.get('projection') if on_projection else None)
                 facts = features[feature]
                 row['method'] = 'analytic_surface_inventory'
@@ -987,8 +1108,7 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
             elif kind in {'mounting_plate_gauge', 'base_mount_hole_count', 'base_pitch_short', 'base_pitch_long', 'motor_axis_height'}:
                 if len(shape.Solids()) != 1:
                     raise MeasurementSelectionError('bracket measurements require one manufactured solid')
-                if passages is None:
-                    passages = _cylindrical_voids(shape, tolerance)
+                passages = geometry.passages
                 bottom = _geometric_bounds(shape)[2]
                 base_holes = [h for h in passages if h['complete'] and abs(h['axis'][2]-1) <= tolerance
                               and abs(h['start']-bottom) <= tolerance]
@@ -1020,9 +1140,7 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                         for hole in base_holes + horizontal:
                             if abs(hole['depth']-hole['shaft_length']) > tolerance:
                                 raise MeasurementSelectionError('stepped holes cannot establish plate thickness')
-                            if shape_id not in exterior_cache:
-                                exterior_cache[shape_id] = _exterior_void(shape, tolerance)
-                            through, _ = _through_passage(shape, hole, tolerance, exterior_cache[shape_id][0])
+                            through, _ = _through_passage(shape, hole, tolerance, geometry.exterior[0])
                             if not through:
                                 raise MeasurementSelectionError('blind holes cannot establish plate thickness')
                             gauges.append(hole['shaft_length'])
@@ -1051,7 +1169,9 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
             elif kind == 'void_connected':
                 lo=scope['region_min_mm'];hi=scope['region_max_mm']
                 box=cq.Solid.makeBox(*(b-a for a,b in zip(lo,hi)),pnt=cq.Vector(*lo))
-                void=box.cut(shape);components=void.Solids();membership=[]
+                void, partition = _air_partition(box, shape, tolerance, 'void_partition')
+                components = void.Solids() if void is not None else []
+                membership = []
                 for xyz in scope['centers_mm']:
                     point=cq.Vector(*xyz)
                     if not all(a+tolerance<v<b-tolerance for a,v,b in zip(lo,xyz,hi)):
@@ -1067,6 +1187,7 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                 row['method']='connected_brep_void_components_in_explicit_region'
                 row['details']['region_mm']=[lo,hi]
                 row['details']['probe_components']=membership
+                row['details']['void_partition']=partition
                 row['measured']=[int(len(set(membership))==1)]
             elif kind == 'interference_volume':
                 if scope.get('component_pair'):
@@ -1175,60 +1296,23 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                 row['method'] = 'complete_material_primitive_boundary'
                 row['details']['material_primitive'] = certificate
             elif kind.startswith('hole_'):
-                if passages is None:
-                    boundary_face_cache[shape_id] = []
-                    passages = _cylindrical_voids(shape,tolerance, boundary_faces=boundary_face_cache[shape_id])
-                holes = _scope_passages(passages,scope,tolerance)
                 row['method'] = 'concave_cylindrical_passages'
                 row['details']['scope'] = 'complete cylindrical passages only'
-                inventory = None
-                # Every hole predicate ranges over the selected inventory.
-                # A diameter/depth/through-only contract must not silently
-                # quantify just the surfaces this detector happens to know.
-                if kind.startswith('hole_'):
-                    try:
-                        from hole_populations import verify_inventory_coverage, digest
-                    except ImportError:
-                        from app.contracts.hole_populations import verify_inventory_coverage, digest
-                    if shape_id not in coverage_cache:
-                        if passages and shape_id not in exterior_cache:
-                            exterior_cache[shape_id] = _exterior_void(shape, tolerance)
-                        coverage_cache[shape_id] = _hole_inventory_coverage(shape, passages,
-                            boundary_face_cache[shape_id], tolerance,
-                            exterior_cache[shape_id][0] if passages else None)
-                    coverage = coverage_cache[shape_id]
-                    indices = [i for i, p in enumerate(passages) if any(p is hole for hole in holes)]
-                    inventory = {'schema_version': 'hole-inventory.v2', 'complete': False,
-                        'coverage': coverage, 'selected_indices': indices,
-                        'passages': [coverage['passages'][i] for i in indices]}
-                    row['details']['hole_inventory'] = inventory
-                    # Verify first; complete is derived from geometric evidence.
-                    try:
-                        from hole_populations import verify_hole_coverage
-                    except ImportError:
-                        from app.contracts.hole_populations import verify_hole_coverage
-                    try:
-                        verify_hole_coverage(coverage, tolerance, check=check)
-                    except ValueError as exc:
-                        raise MeasurementCoverageError(str(exc)) from exc
-                    inventory['complete'] = True
-                    verify_inventory_coverage(inventory, tolerance, check=check)
-                    row['details']['hole_inventory_sha256'] = digest(inventory)
-                if any(not h['complete'] for h in holes):
-                    row['issues'].append('incomplete_cylindrical_boundary')
-                elif check.get('hole_group'):
-                    pool_id = digest(check.get('scope') or {})
+                inventory = geometry.inventory(check, scope, geometry_cache, row['details'])
+                holes = inventory['passages']
+                if check.get('hole_group'):
+                    pool_id = hole_populations.digest(check.get('scope') or {})
                     if pool_id not in population_cache:
-                        evaluation = compare_hole_populations(pools[pool_id], inventory, tolerance,
+                        evaluation = hole_populations.compare_hole_populations(pools[pool_id], inventory, tolerance,
                                                               policy_id=comparison_policy_id)
                         population_cache[pool_id] = inventory, evaluation
                     inventory, evaluation = population_cache[pool_id]
                     row['method'] = 'certified_hole_inventory_quantified_partition'
-                    row['measured'] = inventory_values(check, inventory)
+                    row['measured'] = hole_populations.inventory_values(check, inventory)
                     row['outcome'] = evaluation['outcome']
                     row['details'].update(hole_inventory=inventory, population_evaluation=evaluation,
                         hole_inventory_sha256=evaluation['inventory_sha256'],
-                        population_evaluation_sha256=digest(evaluation), feature_count=evaluation['feature_count'],
+                        population_evaluation_sha256=hole_populations.digest(evaluation), feature_count=evaluation['feature_count'],
                         comparison=check['comparison'], comparison_policy_id=comparison_policy_id,
                         numerical_tolerance=tolerance, verification_scope='cad_geometry')
                     if evaluation['outcome'] == 'failed':
@@ -1241,13 +1325,9 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                     if not holes:
                         row['outcome'] = 'failed';row['issues'].append('no_matching_cylindrical_passage')
                     else:
-                        if shape_id not in exterior_cache:
-                            exterior_cache[shape_id] = _exterior_void(shape, tolerance)
-                        exterior, proof = exterior_cache[shape_id]
-                        row['details']['exterior_void'] = proof
-                        certificates = [_through_passage(shape, hole, tolerance, exterior) for hole in holes]
-                        row['measured'] = [value for value, _ in certificates]
-                        row['details']['passages'] = [proof for _, proof in certificates]
+                        row['details']['exterior_void'] = geometry.exterior[1]
+                        row['measured'] = [hole['through'] for hole in holes]
+                        row['details']['passages'] = [hole['through_evidence'] for hole in holes]
                 elif kind in {'hole_diameter','hole_depth'}:
                     row['details']['feature_count'] = len(holes)
                     if not holes:
@@ -1259,18 +1339,11 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                         row['details']['quantity'] = quantity
                 elif kind == 'hole_position':
                     row['details']['feature_count'] = len(holes)
-                    axis = _unit(scope['axis']);remaining = list(holes);distances=[]
-                    for expected in scope['centers_mm']:
-                        if not remaining:
-                            break
-                        center = _axis_point(expected,axis)
-                        nearest = min(remaining,key=lambda h:_distance(h['origin'],center))
-                        distances.append(_distance(nearest['origin'],center));remaining.remove(nearest)
                     row['method'] = 'hole_axes_transverse_locations'
-                    if remaining or len(distances)!=len(scope['centers_mm']):
+                    if len(holes) != len(scope['centers_mm']):
                         row['outcome']='failed';row['issues'].append('hole_position_count_mismatch')
                     else:
-                        row['measured']=distances
+                        row['measured'] = hole_populations.position_residuals(scope, holes)
             elif kind == 'wall_thickness':
                 mode = scope.get('wall_mode','continuous_normal')
                 if mode in {'side_walls', 'cavity_floor'}:
@@ -1323,10 +1396,7 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                         row['details']['scope']='local probe only; not a whole-surface certificate'
                 elif mode == 'radial':
                     from OCP.BRepAdaptor import BRepAdaptor_Surface
-                    if passages is None:
-                        boundary_face_cache[shape_id] = []
-                        passages = _cylindrical_voids(shape,tolerance, boundary_faces=boundary_face_cache[shape_id])
-                    holes=_scope_passages(passages,scope,tolerance)
+                    holes=_scope_passages(geometry.passages,scope,tolerance)
                     for hole in holes:
                         candidates=[]
                         for face in shape.Faces():
@@ -1408,13 +1478,7 @@ def measure_checks(shape, checks, *, acceptance_version='engineering-acceptance.
                 row['details'].update(error_code='acceptance_inventory_incomplete',
                     reason='hole_inventory_incomplete', stage='hole_inventory_coverage',
                     repair_target='measurement_coverage', cad_source_repair_allowed=False)
-        if passages is not None:
-            passage_cache[shape_id]=passages
         if binding_context is not None:
-            try:
-                from measurement_binding import bind_measurement_scope
-            except ImportError:
-                from app.contracts.measurement_binding import bind_measurement_scope
             row['details']['measurement_binding'] = bind_measurement_scope(check,
                 acceptance_digest=acceptance_digest, context=binding_context, artifact_sha256=artifact_sha256,
                 resolved_scope=scope, frame_origin=origin, evidence=row, native_binding=native_binding)

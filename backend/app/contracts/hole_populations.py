@@ -167,7 +167,131 @@ def verify_hole_coverage(coverage, numerical_tolerance, *, check=None):
     return passages
 
 
+def regional_assembly_scope(scope):
+    """Only an explicit world region bounds possible owners of a shaft midpoint.
+
+    An axis or point alone identifies an infinite line. A component selector
+    instead requests a measurement on that complete member in isolation.
+    """
+    return (scope.get('frame', 'world') == 'world' and not scope.get('component_region')
+            and not scope.get('object_ref') and scope.get('region_min_mm') is not None)
+
+
+def _finite(values, length):
+    return (isinstance(values, (list, tuple)) and len(values) == length
+            and all(type(v) in (float, int) and math.isfinite(v) for v in values))
+
+
+def candidate_members(bounds, scope, tolerance):
+    """Conservatively exclude only members whose entire extent misses the region."""
+    if not isinstance(bounds, list) or len(bounds) < 2 or not regional_assembly_scope(scope):
+        raise ValueError('assembly holes require explicit world bounds and all members')
+    result = []
+    for index, box in enumerate(bounds):
+        if not _finite(box, 6) or any(a >= b for a, b in zip(box, box[3:])):
+            raise ValueError('invalid assembly member extent')
+        if all(lo <= end+tolerance and hi >= start-tolerance for lo, hi, start, end in
+               zip(box, box[3:], scope['region_min_mm'], scope['region_max_mm'])):
+            result.append(index)
+    return result
+
+
+def passage_indices(passages, scope, tolerance):
+    """Apply the same frozen selectors in the sandbox and evidence receiver."""
+    requested = scope.get('axis')
+    if requested is not None:
+        length = math.hypot(*requested)
+        if not length:
+            raise ValueError('measurement direction must be nonzero')
+        requested = tuple(v/length for v in requested)
+    selected = []
+    for index, p in enumerate(passages):
+        axis, origin = p.get('axis'), p.get('origin')
+        if (not _finite(axis, 3) or not _finite(origin, 3)
+                or abs(math.hypot(*axis)-1) > tolerance
+                or not _finite([p.get('start'), p.get('end')], 2) or p['start'] >= p['end']):
+            raise ValueError('uncertified shaft interval or axis')
+        if requested and abs(abs(sum(a*b for a, b in zip(requested, axis)))-1) > tolerance:
+            continue
+        point = scope.get('point_mm')
+        if point is not None:
+            offset = sum(a*v for a, v in zip(axis, point))
+            if math.dist([v-a*offset for v, a in zip(point, axis)], origin) > tolerance:
+                continue
+        if scope.get('region_min_mm') is not None:
+            midpoint = [o+a*(p['start']+p['end'])/2 for o, a in zip(origin, axis)]
+            if not all(lo-tolerance <= v <= hi+tolerance for lo, v, hi in
+                       zip(scope['region_min_mm'], midpoint, scope['region_max_mm'])):
+                continue
+        selected.append(index)
+    return selected
+
+
+def _verify_assembly_passage(local, assembled, tolerance):
+    """Preserve local topology. Another member may obstruct a real through bore."""
+    if not isinstance(assembled, dict) or not isinstance(assembled.get('through_evidence'), dict):
+        raise ValueError('missing assembly shaft evidence')
+    proof = assembled.get('through_evidence') or {}
+    caps = proof.get('blocked_end_area_mm2')
+    air = proof.get('exterior_end_area_mm2')
+    volume = proof.get('blocking_material_mm3')
+    blockers = proof.get('blocking_solids')
+    diameter = local.get('diameter')
+    if (not _finite([diameter, volume], 2) or diameter <= 0 or volume < 0
+            or type(blockers) is not int or blockers < 0 or bool(blockers) != bool(volume)
+            or not _finite(caps, 2) or not _finite(air, 2) or min(*caps, *air) < 0
+            or proof.get('passage_interval_mm') != [local['start'], local['end']]
+            or proof.get('shaft_diameter_mm') != diameter or proof.get('axis') != local['axis']
+            or proof.get('origin_mm') != local['origin']):
+        raise ValueError('incomplete assembly shaft evidence')
+    area = math.pi * (diameter/2)**2
+    connected = [v > 0 and abs(v-area) <= math.pi*diameter*tolerance for v in air]
+    through = int(not blockers and not any(caps) and all(connected))
+    if (proof.get('end_sections_connected_to_exterior') != connected
+            or through > local['through'] or type(assembled.get('through')) is not int
+            or assembled != {**local, 'through': through, 'through_evidence': proof}):
+        raise ValueError('assembly passage differs from its certified member or end sections')
+
+
+def _verify_member_inventories(inventory, tolerance, check):
+    scope = check['scope']
+    candidates = candidate_members(inventory.get('member_bounds_mm'), scope, tolerance)
+    members = inventory.get('members')
+    if (not isinstance(members, list) or len(members) != len(candidates)
+            or inventory.get('complete') is not True):
+        raise ValueError('missing assembly hole coverage')
+    local, indices = [], []
+    for index, member in zip(candidates, members):
+        if (not isinstance(member, dict) or type(member.get('solid_index')) is not int
+                or member['solid_index'] != index):
+            raise ValueError('incorrect assembly hole ownership')
+        coverage = member.get('coverage')
+        passages = verify_hole_coverage(coverage, tolerance, check=check)
+        if len(coverage['source_topology']) != 1:
+            raise ValueError('member certificate must describe exactly one solid')
+        selected = passage_indices(passages, scope, tolerance)
+        if selected and local:
+            raise ValueError('ambiguous assembly hole ownership')
+        indices.extend([index, i] for i in selected)
+        local.extend(passages[i] for i in selected)
+    assembled = inventory.get('passages')
+    if (inventory.get('selected_indices') != indices
+            or any(type(i) is not int for pair in inventory['selected_indices'] for i in pair)
+            or not isinstance(assembled, list)
+            or len(local) != len(assembled)):
+        raise ValueError('assembly holes differ from the complete regional enumeration')
+    for passage, measured in zip(local, assembled):
+        _verify_assembly_passage(passage, measured, tolerance)
+
+
 def verify_inventory_coverage(inventory, numerical_tolerance, *, check=None):
+    if not isinstance(inventory, dict):
+        raise ValueError('missing measured hole inventory')
+    if inventory.get('schema_version') == 'hole-inventory.v3':
+        if not check or not _finite([numerical_tolerance], 1) or numerical_tolerance <= 0:
+            raise ValueError('assembly hole inventory requires a frozen check and precision')
+        _verify_member_inventories(inventory, numerical_tolerance, check)
+        return
     if inventory.get('schema_version') != 'hole-inventory.v2' or inventory.get('complete') is not True:
         raise ValueError('complete measured hole inventory required')
     all_passages = verify_hole_coverage(inventory.get('coverage'), numerical_tolerance, check=check)
@@ -176,6 +300,9 @@ def verify_inventory_coverage(inventory, numerical_tolerance, *, check=None):
             or len(indices) != len(set(indices))
             or inventory.get('passages') != [all_passages[i] for i in indices]):
         raise ValueError('selected holes differ from the certified whole inventory')
+    if (check and regional_assembly_scope(check.get('scope') or {})
+            and indices != passage_indices(all_passages, check['scope'], numerical_tolerance)):
+        raise ValueError('incomplete regional hole enumeration')
 
 
 def _count_bounds(comparison, size):
@@ -249,13 +376,58 @@ def _partition(eligible, bounds):
     return assignment
 
 
+def position_residuals(scope, passages):
+    """Minimize the worst transverse error over all one-to-one assignments.
+
+    All centers share the same zero-residual predicate. Matching is independent
+    of its tolerance. Cardinality mismatches have no residual vector.
+    """
+    centers = scope['centers_mm']
+    if len(passages) != len(centers) or not centers:
+        return []
+    length = math.hypot(*scope['axis'])
+    if not length or any(not _finite(p.get('origin'), 3) for p in passages):
+        raise ValueError('missing transverse axis or shaft origin')
+    axis = [a/length for a in scope['axis']]
+    origins = sorted(tuple(p['origin']) for p in passages)
+    targets = []
+    for point in centers:
+        offset = sum(a*v for a, v in zip(axis, point))
+        targets.append(tuple(v-a*offset for v, a in zip(point, axis)))
+    nearest = [min((math.dist(t, o), i) for i, o in enumerate(origins)) for t in targets]
+    if len({i for _, i in nearest}) == len(targets):
+        return [d for d, _ in nearest]
+
+    # Feasibility is monotone in the maximum error. Only measured distances
+    # can change the graph, so no floating-point search tolerance is needed.
+    distances = [[math.dist(t, o) for o in origins] for t in targets]
+    thresholds = sorted({d for row in distances for d in row})
+    bounds = {i: (1, 1) for i in range(len(origins))}
+    lo, hi, best = 0, len(thresholds) - 1, None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        choices = [[i for i, d in enumerate(row) if d <= thresholds[mid]] for row in distances]
+        assignment = _partition(choices, bounds)
+        if assignment is None:
+            lo = mid + 1
+        else:
+            best = assignment
+            hi = mid - 1
+    if best is None:
+        raise ValueError('no complete transverse assignment')
+    residuals = [None] * len(centers)
+    for origin, (target,) in best.items():
+        residuals[target] = distances[target][origin]
+    return residuals
+
+
 def compare_hole_populations(checks, inventory, numerical_tolerance, *, policy_id=COMPARISON_POLICY_ID):
     pools = population_pools(checks)
     if len(pools) != 1:
         raise ValueError('population comparison needs one independently selected scope')
     # Validate precision even when there are zero measured features.
     compare_measurement({'op': 'eq', 'value': 0, 'unit': 'mm'}, [], numerical_tolerance, policy_id=policy_id)
-    verify_inventory_coverage(inventory, numerical_tolerance)
+    verify_inventory_coverage(inventory, numerical_tolerance, check=checks[0])
     groups = {}
     for check in sorted(checks, key=lambda c: c['check_id']):
         groups.setdefault(check['hole_group']['group_id'], []).append(check)

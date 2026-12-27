@@ -26,6 +26,17 @@ def rigid_transform(matrix):
     return list(matrix)
 
 
+def translated_scope(scope, origin):
+    """Resolve a bounds-relative selector without rotating or clipping it."""
+    result = dict(scope)
+    for name in ('point_mm', 'region_min_mm', 'region_max_mm'):
+        if scope.get(name) is not None:
+            result[name] = [x + offset for x, offset in zip(scope[name], origin)]
+    if 'centers_mm' in scope:
+        result['centers_mm'] = [[x + offset for x, offset in zip(p, origin)] for p in scope['centers_mm']]
+    return result
+
+
 def transform_scope(scope, matrix):
     """Exact rigid image, retaining an oriented region instead of widening it."""
     matrix=rigid_transform(matrix)
@@ -89,7 +100,8 @@ def bind_measurement_scope(check, *, acceptance_digest, context, artifact_sha256
                        'intervening_material_mm3','boolean_volume_tolerance_mm3','feature_count','feature_failure',
                        'hole_inventory_sha256','population_evaluation_sha256', 'material_primitive','cavity_walls',
                        'rectangular_assembly','annular_segment','solid_segment','machined_feature',
-                       'gap_datum_mm','material_difference','intersection_mm3'}},
+                       'gap_datum_mm','material_difference','intersection_mm3',
+                       'void_partition','probe_components','region_mm'}},
                   'selection_uses_comparison_target': False}}
     if 'observations' in evidence['details']:
         result['proof']['selection']['observations_sha256'] = binding_digest(evidence['details']['observations'])
@@ -108,7 +120,8 @@ def bind_measurement_scope(check, *, acceptance_digest, context, artifact_sha256
     return {**result, 'binding_digest': binding_digest(result)}
 
 
-def verify_measurement_binding(binding, *, check, acceptance_digest, context, artifact_sha256s):
+def verify_binding_identity(binding, *, check, acceptance_digest, context, artifact_sha256s):
+    """Check an already measured row still belongs to this candidate and frozen check."""
     if not isinstance(binding, dict):
         raise ValueError('missing current measurement binding')
     unsigned = {k:v for k,v in binding.items() if k != 'binding_digest'}
@@ -117,11 +130,20 @@ def verify_measurement_binding(binding, *, check, acceptance_digest, context, ar
     expected = {'schema_version':'measurement-binding.v1', 'check_id':check['check_id'],
         'acceptance_digest':acceptance_digest, 'base_revision_id':context['base_revision_id'],
         'checkpoint_manifest_id':context['checkpoint_manifest_id'],
-        'source_scope_digest':binding_digest(check.get('scope') or {}),
-        'authority_ref':{'kind':'frozen_acceptance_scope','acceptance_digest':acceptance_digest,'check_id':check['check_id']}}
+        'source_scope_digest':binding_digest(check.get('scope') or {})}
+    if any(binding.get(k) != v for k,v in expected.items()):
+        raise ValueError('measurement binding belongs to a different frozen request')
+    if binding.get('artifact_sha256') not in set(artifact_sha256s) & set(context['artifact_sha256s']):
+        raise ValueError('measurement binding belongs to a different artifact')
+
+
+def verify_measurement_binding(binding, *, check, acceptance_digest, context, artifact_sha256s):
+    verify_binding_identity(binding, check=check, acceptance_digest=acceptance_digest,
+                            context=context, artifact_sha256s=artifact_sha256s)
+    authority = {'kind':'frozen_acceptance_scope','acceptance_digest':acceptance_digest,'check_id':check['check_id']}
     reference=(check.get('scope') or {}).get('object_ref')
     if reference is not None:
-        expected['authority_ref']={'kind':'frozen_selection','object_ref':reference,
+        authority={'kind':'frozen_selection','object_ref':reference,
             'native_artifact_sha256':context['native_reference']['sha256']}
         if reference not in context.get('selected_objects',[]):
             raise ValueError('measurement object was not admitted by the server')
@@ -133,7 +155,16 @@ def verify_measurement_binding(binding, *, check, acceptance_digest, context, ar
                     or binding.get('frame_transform')!=matrix
                     or binding.get('resolved_scope')!=transform_scope(check['scope'],matrix)):
                 raise ValueError('local measurement lacks exact coordinate equivalence evidence')
-    if any(binding.get(k) != v for k,v in expected.items()):
+    if binding.get('authority_ref') != authority:
         raise ValueError('measurement binding belongs to a different frozen request')
-    if binding.get('artifact_sha256') not in set(artifact_sha256s) & set(context['artifact_sha256s']):
-        raise ValueError('measurement binding belongs to a different artifact')
+    if reference is None and binding.get('status') == 'bound':
+        scope = check.get('scope') or {}
+        matrix = rigid_transform(binding.get('frame_transform', []))
+        origin = [matrix[i] for i in (3, 7, 11)]
+        if scope.get('frame', 'world') == 'world':
+            origin = [0., 0., 0.]
+        else:
+            scope = translated_scope(scope, origin)
+        if (matrix != [1.,0.,0.,origin[0],0.,1.,0.,origin[1],0.,0.,1.,origin[2],0.,0.,0.,1.]
+                or binding.get('resolved_scope') != {**scope, 'frame': 'world'}):
+            raise ValueError('resolved measurement differs from its frozen coordinate frame')

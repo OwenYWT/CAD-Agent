@@ -46,9 +46,25 @@ def main():
         assert abs(measured['metrics']['pairwise_overlap_mm3'] - volume) < 1e-6, measured
         assert measured['metrics']['overlapping_solid_pairs'] == int(volume > 0)
         assert ('solid_overlap_requires_review' in measured['issues']) == bool(volume)
+        # The two 20 × 10 × 4 members each have a closed 12-triangle shell.
+        # Neither a coincident face nor an interference should weld the members.
+        assert measured['metrics']['is_watertight'], measured
+        assert measured['metrics']['face_count'] == 24
+        assert measured['metrics']['volume_mm3'] == 1600
         if volume:
             assert measured['outcome'] == 'indeterminate'
+        else:
+            assert measured['outcome'] == 'passed', measured
         records[f'pair_{offset}'] = measured
+    # Do not silently omit an open face from a STEP file that also has a solid.
+    loose = box.val().Faces()[0].translate((50, 0, 0))
+    mixed = cq.Compound.makeCompound([box.val(), loose])
+    try:
+        check(mixed, [rule('fdm_min_feature', 'feature', threshold_min=.4)])
+    except ValueError as error:
+        assert 'outside solid' in str(error), error
+    else:
+        raise AssertionError('DFM omitted an unowned face')
     for thickness in (.795, .8, .805):
         coupon=cq.Workplane('XY').box(20,10,thickness,centered=False)
         measured=check(coupon,[rule('fdm_wall_thickness','wall_thickness',threshold_min=.8)])

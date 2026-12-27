@@ -3440,6 +3440,8 @@
       "tests/integration/test_api_compatibility_matrix.py::test_native_worker_reports_the_installed_freecad_runtime",
       "tests/integration/test_temporal_mcadd_workflow.py::test_reviewed_drawing_continues_from_candidate_and_reopens[dxf]",
       "tests/integration/test_temporal_mcadd_workflow.py::test_legacy_component_evidence_requires_fresh_measurement",
+      "tests/integration/test_temporal_mcadd_workflow.py::test_manifold_repair_separates_two_continuous_ducts",
+      "tests/integration/test_temporal_mcadd_workflow.py::test_drill_jig_repair_unmasks_only_the_middle_outlet",
       "tests/integration/test_temporal_mcadd_workflow.py::test_reviewed_drawing_continues_from_candidate_and_reopens[svg]",
       "tests/postgres/test_agent_candidate_builds.py::test_continue_verified_drawing_from_empty_head_without_trusting_browser_code[complete]",
       "tests/postgres/test_agent_candidate_builds.py::test_continue_verified_drawing_from_empty_head_without_trusting_browser_code[invalid]",
@@ -3938,6 +3940,8 @@
       "tests/integration/test_api_compatibility_matrix.py::test_native_worker_reports_the_installed_freecad_runtime": "real PostgreSQL, MinIO, Temporal, and Podman are required",
       "tests/integration/test_temporal_mcadd_workflow.py::test_reviewed_drawing_continues_from_candidate_and_reopens[dxf]": "real PostgreSQL, MinIO, Temporal, and Podman are required",
       "tests/integration/test_temporal_mcadd_workflow.py::test_legacy_component_evidence_requires_fresh_measurement": "real PostgreSQL, MinIO, Temporal, and Podman are required",
+      "tests/integration/test_temporal_mcadd_workflow.py::test_manifold_repair_separates_two_continuous_ducts": "real PostgreSQL, MinIO, Temporal, and Podman are required",
+      "tests/integration/test_temporal_mcadd_workflow.py::test_drill_jig_repair_unmasks_only_the_middle_outlet": "real PostgreSQL, MinIO, Temporal, and Podman are required",
       "tests/integration/test_temporal_mcadd_workflow.py::test_reviewed_drawing_continues_from_candidate_and_reopens[svg]": "real PostgreSQL, MinIO, Temporal, and Podman are required",
       "tests/postgres/test_agent_candidate_builds.py::test_continue_verified_drawing_from_empty_head_without_trusting_browser_code[complete]": "CAD_AGENT_TEST_DATABASE_URL is required for real PostgreSQL tests",
       "tests/postgres/test_agent_candidate_builds.py::test_continue_verified_drawing_from_empty_head_without_trusting_browser_code[invalid]": "CAD_AGENT_TEST_DATABASE_URL is required for real PostgreSQL tests",
@@ -4190,6 +4194,8 @@
       "tests/integration/test_temporal_mcadd_workflow.py::test_failed_diameter_repairs_on_original_base_and_rechecks_preserved_dimensions",
       "tests/integration/test_temporal_mcadd_workflow.py::test_reviewed_drawing_continues_from_candidate_and_reopens[dxf]",
       "tests/integration/test_temporal_mcadd_workflow.py::test_legacy_component_evidence_requires_fresh_measurement",
+      "tests/integration/test_temporal_mcadd_workflow.py::test_manifold_repair_separates_two_continuous_ducts",
+      "tests/integration/test_temporal_mcadd_workflow.py::test_drill_jig_repair_unmasks_only_the_middle_outlet",
       "tests/integration/test_temporal_mcadd_workflow.py::test_reviewed_drawing_continues_from_candidate_and_reopens[svg]"
     ]
   },

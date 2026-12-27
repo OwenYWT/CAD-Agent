@@ -114,6 +114,10 @@ def geometry_request_digest(*, expected_dimensions_mm, dimension_tolerance,
         request["solid_measurement_version"] = 2
     if any((c.get("pattern") or {}).get("feature") == "pocket" for c in checks):
         request["pocket_measurement_version"] = 1
+    if any(c["kind"].startswith("hole_") or c["kind"] in {
+            "void_connected", "sealed_cavity", "mounting_plate_gauge", "base_mount_hole_count"
+            } or (c.get("pattern") or {}).get("feature") == "bore" for c in checks):
+        request["air_partition_version"] = 1
     if "cut_profile" in (measurement_context or {}).get("drawing_checks", ()):
         request["contour_measurement_version"] = CUT_PROFILE_VERSION
     if measurement_context is not None:
