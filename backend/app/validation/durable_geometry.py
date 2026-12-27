@@ -1,6 +1,7 @@
 """Strict wire contract for geometry evidence returned by isolated MCAD workers."""
 from __future__ import annotations
 
+import math
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator, model_serializer
@@ -193,6 +194,174 @@ def verify_pocket_evidence(report, contract, *, revision_id, manifest_id, step_h
         _verify_pattern(check, row, bound=True)
 
 
+def _verify_void_partition(check, row, step_count, *, bound):
+    if row.outcome == 'indeterminate':
+        return
+    details = row.details
+    proof = details.get('void_partition')
+    scope = check['scope']
+    if (not isinstance(proof, dict) or proof.get('schema_version') != 'void-partition.v1'
+            or row.method != 'connected_brep_void_components_in_explicit_region'
+            or details.get('numerical_tolerance_mm') != OCCT_CONFUSION_MM):
+        raise ValueError('missing void partition evidence')
+    expected = 1 if scope.get('component_region') else step_count
+    count = proof.get('solid_count')
+    if (type(count) is not int or count < 1
+            or (not scope.get('object_ref') and count != expected)):
+        raise ValueError('void partition differs from measured members')
+    region = [scope['region_min_mm'], scope['region_max_mm']]
+    if scope.get('frame') in ('bounds_min', 'bounds_center'):
+        origin = details.get('resolved_frame_origin_mm')
+        if not isinstance(origin, list) or len(origin) != 3:
+            raise ValueError('void region has no coordinate origin')
+        region = [[v + shift for v, shift in zip(point, origin)] for point in region]
+    if region != details.get('region_mm'):
+        raise ValueError('void partition changed its measurement region')
+    material, area, volumes = (proof.get(k) for k in ('material_mm3', 'boundary_area_mm2', 'air_mm3'))
+    error = proof.get('integration_error_mm3')
+    volume = math.prod(b-a for a, b in zip(*region))
+    if (not isinstance(volumes, list) or not volumes
+            or any(type(v) not in (float, int) or not math.isfinite(v) for v in (material, area, error, *volumes))
+            or area <= 0 or material < 0 or error < 0 or min(volumes) <= 0
+            or abs(material + math.fsum(volumes) - volume) + error > OCCT_CONFUSION_MM * area):
+        raise ValueError('invalid void partition volumes')
+    probes = details.get('probe_components')
+    if (not isinstance(probes, list) or len(probes) != len(scope['centers_mm'])
+            or any(type(i) is not int or not 0 <= i < len(volumes) for i in probes)
+            or list(row.measured) != [int(len(set(probes)) == 1)]):
+        raise ValueError('void connectivity differs from probe membership')
+    if bound:
+        selection = details.get('measurement_binding', {}).get('proof', {}).get('selection', {})
+        if any(selection.get(k) != details[k] for k in ('region_mm', 'void_partition', 'probe_components')):
+            raise ValueError('void partition differs from bound probe evidence')
+
+
+def _verify_hole_inventory(check, row, step_count, *, bound):
+    from app.contracts.hole_populations import (
+        digest, inventory_values, position_residuals, regional_assembly_scope, verify_inventory_coverage,
+    )
+    from app.contracts.measurement_binding import translated_scope
+    inventory = row.details.get('hole_inventory') or {}
+    regional = regional_assembly_scope(check.get('scope') or {})
+    members = inventory.get('member_bounds_mm')
+    if regional and (type(step_count) is not int or step_count < 1):
+        raise ValueError('regional hole measurement lacks a STEP solid count')
+    if inventory.get('schema_version') == 'hole-inventory.v3':
+        if (not regional or not isinstance(members, list) or len(members) != step_count
+                or row.details.get('numerical_tolerance_mm') != OCCT_CONFUSION_MM):
+            raise ValueError('assembly hole inventory differs from STEP members or kernel precision')
+    elif regional and step_count > 1:
+        raise ValueError('missing assembly hole ownership evidence')
+    # Counts use zero comparison tolerance. Coverage always uses kernel precision.
+    verify_inventory_coverage(inventory, row.details.get('numerical_tolerance_mm'), check=check)
+    identity = digest(inventory)
+    if check['kind'] == 'hole_position':
+        scope = check['scope']
+        if scope.get('frame') in ('bounds_min', 'bounds_center'):
+            scope = translated_scope(scope, row.details['resolved_frame_origin_mm'])
+        measured = position_residuals(scope, inventory['passages'])
+    else:
+        measured = inventory_values(check, inventory)
+    if (row.details.get('hole_inventory_sha256') != identity
+            or list(row.measured) != measured
+            or (check['kind'] != 'hole_count' and row.details.get('feature_count') != len(inventory['passages']))):
+        raise ValueError('hole measurement differs from its independently certified inventory')
+    if bound:
+        selection = row.details.get('measurement_binding', {}).get('proof', {}).get('selection', {})
+        if selection.get('hole_inventory_sha256') != identity:
+            raise ValueError('hole coverage differs from its bound measurement evidence')
+
+
+def _population_pools(acceptance):
+    from app.contracts.hole_populations import population_pools
+    return population_pools([c.model_dump(mode='json') for c in acceptance.checks if c.hole_group])
+
+
+def _verify_comparison(acceptance, check, row, pools, seen_inventories, *, bound):
+    from app.contracts.acceptance_comparison import compare_feature_measurement
+    from app.contracts.hole_populations import compare_hole_populations, inventory_values, digest
+
+    comparison = check['comparison']
+    if check['kind'].startswith('hole_') or check['kind'] == 'void_connected':
+        precision = OCCT_CONFUSION_MM if check.get('hole_group') or comparison['unit'] != 'count' else 0
+        if row.details.get('numerical_tolerance') != precision:
+            raise ValueError('spatial comparison differs from kernel precision')
+    if (row.details.get('comparison_policy_id') != acceptance.comparison_policy_id
+            or row.details.get('comparison') != comparison):
+        raise ValueError('v2 geometry evidence omitted or changed its frozen comparison')
+    if check.get('hole_group'):
+        pool_id = digest(check.get('scope') or {})
+        inventory = row.details.get('hole_inventory')
+        result = compare_hole_populations(pools[pool_id], inventory or {},
+            row.details['numerical_tolerance'], policy_id=acceptance.comparison_policy_id)
+        if (result != row.details.get('population_evaluation') or result['outcome'] != row.outcome
+                or list(row.measured) != inventory_values(check, inventory)
+                or row.details.get('feature_count') != result['feature_count']
+                or row.details.get('hole_inventory_sha256') != result['inventory_sha256']
+                or row.details.get('population_evaluation_sha256') != digest(result)):
+            raise ValueError('hole population evidence differs from the complete measured inventory')
+        if pool_id in seen_inventories and seen_inventories[pool_id] != result:
+            raise ValueError('one population scope must have one complete measured inventory')
+        seen_inventories[pool_id] = result
+        if bound:
+            selection = row.details['measurement_binding']['proof']['selection']
+            if any(selection.get(key) != row.details[key] for key in
+                   ('hole_inventory_sha256', 'population_evaluation_sha256')):
+                raise ValueError('hole population inventory differs from its bound measurement evidence')
+        return
+    result = compare_feature_measurement(check,
+        row.measured, row.details['numerical_tolerance'], feature_count=row.details.get('feature_count'))
+    if result['outcome'] != row.outcome:
+        raise ValueError('v2 geometry outcome differs from measured values')
+    if result.get('feature_failure') != row.details.get('feature_failure'):
+        raise ValueError('v2 feature failure differs from measured cardinality')
+
+
+def verify_spatial_review(report, contract, *, revision_id, manifest_id, step_hashes, native_hashes=()):
+    """Revalidate assembly evidence at seal, including non-approvable previews."""
+    from app.contracts.hole_populations import regional_assembly_scope
+    from app.contracts.measurement_binding import verify_measurement_binding
+
+    checks = {c.check_id: c.model_dump(mode='json') for c in contract.checks
+              if c.kind == 'void_connected' or (c.kind.startswith('hole_')
+                  and regional_assembly_scope(c.scope.model_dump(mode='json')))}
+    if not checks:
+        return
+    measurements = AcceptanceMeasurements.model_validate(report.get('acceptance'))
+    if (measurements.contract_sha256 != contract.digest()
+            or acceptance_outcome(contract, measurements.evidence) != report['outcome']
+            or {r.check_id for r in measurements.evidence} != {c.check_id for c in contract.checks}
+            or len(measurements.evidence) != len(contract.checks)):
+        raise ValueError('missing or inconsistent spatial measurement evidence')
+    steps = [a for a in report['artifacts'] if a['format'] == 'step']
+    if len(steps) != 1 or [steps[0]['sha256']] != step_hashes:
+        raise ValueError('spatial measurement needs its original STEP')
+    count = steps[0]['solid_count']
+    context = dict(base_revision_id=str(revision_id), checkpoint_manifest_id=str(manifest_id),
+                   artifact_sha256s=step_hashes)
+    references = [c['scope']['object_ref'] for c in checks.values() if c['scope'].get('object_ref')]
+    if references:
+        if len(native_hashes) != 1:
+            raise ValueError('selected spatial measurement needs the original native artifact')
+        context.update(native_reference={'sha256': native_hashes[0]}, selected_objects=references)
+    pools = _population_pools(contract)
+    seen_inventories = {}
+    for row in measurements.evidence:
+        check = checks.get(row.check_id)
+        if check is None or row.outcome == 'indeterminate':
+            continue
+        binding = row.details.get('measurement_binding')
+        verify_measurement_binding(binding, check=check, acceptance_digest=contract.digest(),
+                                   context=context, artifact_sha256s=step_hashes)
+        if binding['status'] != 'bound':
+            raise ValueError('unbound spatial measurement')
+        if check['kind'] == 'void_connected':
+            _verify_void_partition(check, row, count, bound=True)
+        else:
+            _verify_hole_inventory(check, row, count, bound=True)
+        _verify_comparison(contract, check, row, pools, seen_inventories, bound=True)
+
+
 def verify_geometry_evidence(report, *, request_sha256, acceptance, expected_solid_count, measurement_context=None):
     """Reject stale workers and stale cached evidence before authorizing a gate."""
     if tuple((measurement_context or {}).get('drawing_checks', ())) != getattr(report, 'drawing_checks', ()):
@@ -218,36 +387,23 @@ def verify_geometry_evidence(report, *, request_sha256, acceptance, expected_sol
         if report.outcome == "passed" and measured_outcome != "passed":
             raise ValueError("required acceptance evidence did not pass")
         checks = {c.check_id: c for c in acceptance.checks}
+        step_counts = [getattr(a, 'solid_count', None) for a in report.artifacts if a.format == 'step']
+        step_count = step_counts[0] if len(step_counts) == 1 else None
         # Historical contracts remain readable, but neither a legacy contract
         # nor an old worker may authorize an incompletely enumerated inventory.
         for row in report.acceptance.evidence:
             check = checks[row.check_id].model_dump(mode='json')
+            if check['kind'] == 'void_connected':
+                _verify_void_partition(check, row, step_count, bound=measurement_context is not None)
             verify_component_selection(check, row.model_dump(mode='json'))
             verify_material_certificate(check, row.model_dump(mode='json'))
             from app.contracts.assembly_measurements import verify_assembly_certificate
             verify_assembly_certificate(check, row.model_dump(mode='json'))
-            if row.outcome == 'indeterminate' or not check['kind'].startswith('hole_') or check.get('hole_group'):
-                continue
-            from app.contracts.hole_populations import verify_inventory_coverage, inventory_values, digest
-            inventory = row.details.get('hole_inventory') or {}
-            # Counts have zero comparison tolerance; geometric coverage still
-            # propagates the kernel's independent linear precision.
-            verify_inventory_coverage(inventory, row.details.get('numerical_tolerance_mm'), check=check)
-            if (row.details.get('hole_inventory_sha256') != digest(inventory)
-                    or (check['kind'] != 'hole_position' and list(row.measured) != inventory_values(check, inventory))
-                    or (check['kind'] != 'hole_count' and row.details.get('feature_count') != len(inventory['passages']))):
-                raise ValueError('hole measurement differs from its independently certified inventory')
-            if measurement_context is not None:
-                selection = row.details['measurement_binding']['proof']['selection']
-                if selection.get('hole_inventory_sha256') != digest(inventory):
-                    raise ValueError('hole coverage differs from its bound measurement evidence')
+            if check['kind'].startswith('hole_') and row.outcome != 'indeterminate':
+                _verify_hole_inventory(check, row, step_count, bound=measurement_context is not None)
         if acceptance.schema_version == 'engineering-acceptance.v2':
-            from app.contracts.acceptance_comparison import compare_feature_measurement
-            grouped = [c.model_dump(mode='json') for c in acceptance.checks if c.hole_group]
-            if grouped:
-                from app.contracts.hole_populations import population_pools, compare_hole_populations, inventory_values, digest
-                pools = population_pools(grouped)
-                seen_inventories = {}
+            pools = _population_pools(acceptance)
+            seen_inventories = {}
             for row in report.acceptance.evidence:
                 if measurement_context is not None and (row.outcome != 'indeterminate' or row.details.get('measurement_binding')):
                     from app.contracts.measurement_binding import verify_measurement_binding
@@ -305,36 +461,8 @@ def verify_geometry_evidence(report, *, request_sha256, acceptance, expected_sol
                     _verify_pattern(check, row, bound=measurement_context is not None)
                 if row.outcome == 'indeterminate':
                     continue
-                comparison = checks[row.check_id].comparison.model_dump(mode='json')
-                if (row.details.get('comparison_policy_id') != acceptance.comparison_policy_id
-                        or row.details.get('comparison') != comparison):
-                    raise ValueError('v2 geometry evidence omitted or changed its frozen comparison')
-                if check.get('hole_group'):
-                    pool_id = digest(check.get('scope') or {})
-                    inventory = row.details.get('hole_inventory')
-                    result = compare_hole_populations(pools[pool_id], inventory or {},
-                        row.details['numerical_tolerance'], policy_id=acceptance.comparison_policy_id)
-                    if (result != row.details.get('population_evaluation') or result['outcome'] != row.outcome
-                            or list(row.measured) != inventory_values(check, inventory)
-                            or row.details.get('feature_count') != result['feature_count']
-                            or row.details.get('hole_inventory_sha256') != result['inventory_sha256']
-                            or row.details.get('population_evaluation_sha256') != digest(result)):
-                        raise ValueError('hole population evidence differs from the complete measured inventory')
-                    if pool_id in seen_inventories and seen_inventories[pool_id] != result:
-                        raise ValueError('one population scope must have one complete measured inventory')
-                    seen_inventories[pool_id] = result
-                    if measurement_context is not None:
-                        selection = row.details['measurement_binding']['proof']['selection']
-                        if any(selection.get(key) != row.details[key] for key in
-                               ('hole_inventory_sha256', 'population_evaluation_sha256')):
-                            raise ValueError('hole population inventory differs from its bound measurement evidence')
-                    continue
-                result = compare_feature_measurement(checks[row.check_id].model_dump(mode='json'),
-                    row.measured, row.details['numerical_tolerance'], feature_count=row.details.get('feature_count'))
-                if result['outcome'] != row.outcome:
-                    raise ValueError('v2 geometry outcome differs from measured values')
-                if result.get('feature_failure') != row.details.get('feature_failure'):
-                    raise ValueError('v2 feature failure differs from measured cardinality')
+                _verify_comparison(acceptance, check, row, pools, seen_inventories,
+                                   bound=measurement_context is not None)
         if report.outcome != measured_outcome and all(a.valid for a in report.artifacts):
             raise ValueError("geometry outcome differs from required acceptance evidence")
     if expected_solid_count is not None and report.outcome == "passed":

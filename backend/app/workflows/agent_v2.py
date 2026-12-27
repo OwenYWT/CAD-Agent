@@ -137,6 +137,7 @@ class McadAgentWorkflowV2:
         self._geometry_progress = False
         self._review_workspace = False
         self._measurement_repair_policy = False
+        self._measurement_diagnostics = False
         self._paired_measurements = True
         self._repair_accounting_v2 = False
         self._work_accounting = None
@@ -924,12 +925,26 @@ class McadAgentWorkflowV2:
                     + ". Feature evidence: "
                     + summarize_feature_evidence(feature_result.evidence)
                 )
+                message = diagnostic_message
+                failures = []
+                if selection_errors:
+                    message = ('验收测量对象无法可靠定位；保留冻结要求，不能通过改写模型绕过。'
+                               + '；'.join(row['check_id'] + ': ' + '; '.join(row.get('issues', []))
+                                          for row in selection_errors))
+                elif measurement_errors:
+                    message = '独立测量内核未能完成；保留模型和冻结要求，不能通过 CAD 修复绕过。'
+                    if self._measurement_diagnostics:
+                        failures = [{'check_id': row['check_id'], 'error_code': row['details'].get('error_code')}
+                                    for row in measurement_errors]
+                        coverage = [r['check_id'] for r in failures
+                                    if r['error_code'] == 'acceptance_inventory_incomplete']
+                        if coverage:
+                            message = ('孔位测量覆盖不完整，无法核实 ' + '、'.join(coverage)
+                                       + '。已保留模型和验收条件，请复核测量范围。')
                 raise ApplicationError(
-                    ('验收测量对象无法可靠定位；保留冻结要求，不能通过改写模型绕过。'
-                     + '；'.join(row['check_id'] + ': ' + '; '.join(row.get('issues', [])) for row in selection_errors))
-                    if selection_errors else '独立测量内核未能完成；保留模型和冻结要求，不能通过 CAD 修复绕过。'
-                    if measurement_errors else diagnostic_message,
+                    message,
                     {
+                        **({'measurement_failures': failures} if failures else {}),
                         "outcome": geometry["outcome"],
                         "evidence_id": geometry["evidence_id"],
                         "staging_manifest_id": executed["staging_manifest_id"],
@@ -1509,6 +1524,7 @@ class McadAgentWorkflowV2:
             self._geometry_preview = workflow.patched('agent-v2-unverified-geometry-preview-v1')
             self._geometry_progress = workflow.patched('agent-v2-geometry-progress-v1')
             self._measurement_repair_policy = workflow.patched('agent-v2-measurement-repair-policy-v1')
+            self._measurement_diagnostics = workflow.patched('agent-v2-measurement-diagnostics-v1')
             self._paired_measurements = workflow.patched('agent-v2-paired-measurements-v1')
             design_state_v1 = workflow.patched('agent-v2-design-state-v1')
             native_feedback_v1 = design_state_v1 and workflow.patched('agent-v2-native-feedback-v1')

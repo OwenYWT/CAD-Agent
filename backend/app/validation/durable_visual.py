@@ -13,7 +13,9 @@ from app.config import make_llm_client, settings
 from app.contracts.provider_budget import ProviderPaused
 from app.contracts.acceptance import AcceptanceContract, acceptance_outcome, measurement_feedback
 from app.contracts.acceptance_v2 import decode_acceptance
+from app.contracts.measurement_binding import verify_binding_identity
 from app.validation.durable_geometry import DurableGeometryReport
+from app.validation.gate_policy import geometry_preview_allowed
 from app.llm import (
     get_last_chat_completion_provenance,
     reset_chat_completion_provenance,
@@ -111,6 +113,7 @@ def brief_with_verified_geometry(brief, geometry_record, manifest_id):
     result=dict(brief)
     result.pop('verified_geometry',None)
     result.pop('verified_artifacts', None)
+    result.pop('manual_review_limits', None)
     if not geometry_record or not brief.get('acceptance'):
         return result
     if str(geometry_record['staging_manifest_id']) != str(manifest_id):
@@ -120,7 +123,25 @@ def brief_with_verified_geometry(brief, geometry_record, manifest_id):
     contract=decode_acceptance(brief['acceptance'])
     if report.acceptance is None or report.acceptance.contract_sha256 != contract.digest():
         raise ValueError('visual geometry evidence belongs to another requirement contract')
-    if report.outcome=='passed' and acceptance_outcome(contract,report.acceptance.evidence)=='passed':
+    measured = acceptance_outcome(contract, report.acceptance.evidence)
+    # Manual obligations remain open. The visual reviewer still needs the
+    # independently measured geometry to identify visible contradictions.
+    manual = (measured == 'indeterminate' and getattr(contract, 'manual_review_only', False)
+              and brief.get('design_state') and geometry_preview_allowed(raw)
+              and report.acceptance_contract.digest() == contract.digest()
+              and all(r.outcome == 'passed' and r.details.get('measurement_binding', {}).get('status') == 'bound'
+                      for r in report.acceptance.evidence))
+    if manual:
+        context = dict(base_revision_id=str(brief['design_state']['base_revision_id']),
+                       checkpoint_manifest_id=str(manifest_id),
+                       artifact_sha256s=[a.sha256 for a in report.artifacts if a.format == 'step'])
+        checks = {c.check_id: c.model_dump(mode='json') for c in contract.checks}
+        for row in report.acceptance.evidence:
+            verify_binding_identity(row.details['measurement_binding'], check=checks[row.check_id],
+                                    acceptance_digest=report.acceptance.contract_sha256, context=context,
+                                    artifact_sha256s=context['artifact_sha256s'])
+        result['manual_review_limits'] = list(contract.verification_limits)
+    if manual or (report.outcome == 'passed' and measured == 'passed'):
         if brief.get('design_state'):
             # The same-manifest measurement lists files actually opened by the kernel.
             # Publication and byte-for-byte selection are checked again at the seal.
@@ -165,6 +186,8 @@ _COVERAGE_PROMPT = """
 Independently audit the ordered user inputs against the current active design, obligations,
 same-artifact kernel results and rendered views. Look for omissions, local edits applied to
 the wrong component, or stale dimensions. Compare measurements to the user's actual intent.
+Keep manual_review_limits unverified. Report an observable contradiction as false and
+otherwise return is_match:null while those obligations remain open.
 Do not adopt historical values, assumptions or withdrawn conditions. Add a coverage JSON object
 mapping EVERY design_state.active id to "passed", "failed" or "indeterminate". Use the matching
 obligation ids in design_state.coverage to read the measured facts. For file obligations compare
@@ -286,6 +309,8 @@ class DurableVisualValidator:
                 'object with complete coverage for the same views. Keep any failures or uncertainty.'}])
             raw = None
         if state:
+            if design_brief.get('manual_review_limits') and judgment.is_match is True:
+                raise ReviewEvidenceError('unverified_requirement')
             try:
                 verify_visual_coverage(state, judgment)
             except ReviewEvidenceError as exc:

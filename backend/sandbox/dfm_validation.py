@@ -32,29 +32,30 @@ def _metrics(stl_path: Path, *, cnc=False) -> tuple[dict[str, Any], str | None]:
     import numpy as np
     import trimesh
 
-    mesh_source = stl_path
+    if __package__:
+        from .mesh_normalization import load_normalized_mesh, mesh_step_solids
+    else:
+        from mesh_normalization import load_normalized_mesh, mesh_step_solids
+
     analytic = {}
     if stl_path.suffix.lower() in {".step", ".stp"}:
         import cadquery as cq
 
-        mesh_source = Path("/tmp/dfm-source.stl")
-        model = cq.importers.importStep(str(stl_path))
+        roots = cq.importers.importStep(str(stl_path)).vals()
+        shape = roots[0] if len(roots) == 1 else cq.Compound.makeCompound(roots)
         try:
             from dfm_brep import measure_brep, measure_cnc, sample_wall_thickness
         except ModuleNotFoundError:
             from sandbox.dfm_brep import measure_brep, measure_cnc, sample_wall_thickness
-        analytic = measure_brep(model.val())
+        analytic = measure_brep(shape)
         if cnc:
-            analytic.update(measure_cnc(model.val()))
-            wall_samples = sample_wall_thickness(model.val())
+            analytic.update(measure_cnc(shape))
+            wall_samples = sample_wall_thickness(shape)
             if wall_samples:
                 analytic["min_wall_thickness_mm"] = min(row["thickness"] for row in wall_samples)
-        cq.exporters.export(model, str(mesh_source), exportType="STL")
-    try:
-        from mesh_normalization import load_normalized_mesh
-    except ModuleNotFoundError:
-        from sandbox.mesh_normalization import load_normalized_mesh
-    mesh = load_normalized_mesh(mesh_source)
+        mesh = mesh_step_solids(shape)
+    else:
+        mesh = load_normalized_mesh(stl_path)
     if not isinstance(mesh, trimesh.Trimesh) or mesh.is_empty or not len(mesh.faces):
         raise ValueError("DFM input contains no mesh")
     bounds = mesh.bounding_box.bounds

@@ -6699,3 +6699,145 @@ async def test_legacy_component_evidence_requires_fresh_measurement(monkeypatch)
     assert not fresh["replayed"] and replay["replayed"]
     assert fresh["evidence_id"] == replay["evidence_id"] == stored[1]
     assert any(r["details"].get("component_selection") for r in fresh["report"]["acceptance"]["evidence"])
+
+
+@pytest.mark.asyncio(loop_scope='module')
+async def test_manifold_repair_separates_two_continuous_ducts():
+    from math import pi
+    from tests.installed_passages import manifold, manifold_inspection
+
+    before, after, dfm = await _installed_passage_repair(
+        manifold_inspection(), manifold(crossover=True), manifold(crossover=False),
+        expected={'blocks-0': [3], 'flow-0': [1], 'flow-1': [1], 'isolation-0': [0]},
+        defect='isolation-0', wrong=[1])
+    for rows, count in [(before, 1), (after, 2)]:
+        partition = rows['isolation-0']['details']['void_partition']
+        assert partition['solid_count'] == 3 and len(partition['air_mm3']) == count
+    # The inspection box clips each straight duct to 50 mm.
+    assert after['isolation-0']['details']['void_partition']['air_mm3'] == pytest.approx([50*pi*3**2]*2)
+    assert dfm['outcome'] == 'passed'
+
+
+@pytest.mark.asyncio(loop_scope='module')
+async def test_drill_jig_repair_unmasks_only_the_middle_outlet():
+    from math import acos, sqrt
+    from tests.installed_passages import drill_jig, jig_inspection
+
+    before, after, dfm = await _installed_passage_repair(
+        jig_inspection(), drill_jig(window_offset=3), drill_jig(window_offset=0),
+        expected={'parts-0': [3], 'drills-0': [3], 'drills-1': [6, 6, 6], 'drills-2': [1, 1, 1],
+                  'pattern-0': [0, 0, 0], 'installed-0': [1, 1, 1]},
+        defect='installed-0', wrong=[0, 1, 1])
+    for rows, status in [(before, [1, 0, 1]), (after, [1, 1, 1])]:
+        inventory = rows['installed-0']['details']['hole_inventory']
+        assert len(inventory['member_bounds_mm']) == 3 and len(inventory['members']) == 1
+        holes = sorted(inventory['passages'], key=lambda h: h['origin'][1])
+        assert [h['origin'][1] for h in holes] == pytest.approx([12, 36, 60])
+        assert [h['through'] for h in holes] == status
+        assert all(h['through_evidence']['blocking_material_mm3'] == 0 for h in holes)
+        # One edge of the shifted window clips a circular segment at d=2 mm.
+        segment = 3**2 * acos(2/3) - 2 * sqrt(3**2 - 2**2)
+        blocked = [sum(h['through_evidence']['blocked_end_area_mm2']) for h in holes]
+        assert blocked == pytest.approx([0, segment if rows is before else 0, 0])
+    # Opening the window fixes the shaft, not the unsupported horizontal roof.
+    assert dfm['outcome'] == 'failed'
+    assert dfm['metrics']['bridge_span_mm'] == pytest.approx(10)
+    assert 'horizontal_roof_requires_support' in dfm['issues']
+    assert 'fdm_bridge_distance' in {row['rule_id'] for row in dfm['violations']}
+
+
+async def _installed_passage_repair(design, initial, corrected, *, expected, defect, wrong):
+    """Use controlled model replies with real FreeCAD, measurements, review and storage."""
+    from temporalio.worker import Replayer
+    from app.freecad.operation_generator import FreeCADOperationGenerator
+    from app.services.change_sets import ValidationRequired
+    from app.validation.durable_visual import DurableVisualValidator
+    from app.workflows.agent_v2 import McadAgentWorkflowV2
+    from app.workflows.temporal import start_mcad_agent_v2_workflow
+    from tests.test_freecad_agent_tools import ProviderTurns, call
+    from tests.test_freecad_operation_generator import _provenance
+
+    class Review(DurableVisualValidator):
+        async def _read_judgment(self, messages):
+            content = messages[1]['content']
+            assert sum(item['type'] == 'image_url' for item in content) == 4
+            brief = json.loads(content[0]['text'].split('Design brief: ', 1)[1])
+            facts = brief['verified_geometry']
+            assert len(facts) == len(expected) and all(r['outcome'] == 'passed' for r in facts)
+            coverage = {row['obligation_id']: 'passed' for row in facts}
+            return VisualJudgment(is_match=True, confidence=0.99, coverage=coverage), None
+
+    objective, planner = design
+    provider = ProviderTurns([call('freecad_execute', initial)], [call('freecad_execute', corrected)])
+    owner, project, base = await _seed_project('installed-passages')
+    client = await get_temporal_client()
+    async with build_agent_v2_workflow_worker(client, backend=get_execution_backend(),
+            durable_planner=DurableAgentPlanner(planner=planner), durable_visual=Review(provenance_reader=_provenance),
+            freecad_operations=FreeCADOperationGenerator(client=provider, provenance_reader=_provenance)):
+        run, handle = await start_mcad_agent_v2_workflow(tenant_id=owner.tenant_id, project_id=project,
+            principal_id=owner.principal_id, branch_id=base.branch_id, expected_base_revision_id=base.revision_id,
+            operation='generate', modeling_backend='auto', objective=objective, kind='mcad.agent.v2.generate',
+            idempotency_key='installed-'+str(project), require_worker_ready=False, output_formats=('step', 'stl'))
+        result = await asyncio.wait_for(handle.result(), timeout=300)
+    assert result['status'] == 'succeeded' and len(provider.requests) == 2
+    await Replayer(workflows=[McadAgentWorkflowV2]).replay_workflow(await handle.fetch_history())
+    failure = {key: 'failed' if key == defect else 'passed' for key in expected}
+    repair = json.loads(provider.requests[1]['messages'][1]['content'])
+    assert {r['id']: r['outcome'] for r in repair['repair_checks']} == failure
+    async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+        reports = (await conn.execute(text("""SELECT evidence FROM agent_validation_evidence
+            WHERE workflow_run_id=:run AND gate='geometry' ORDER BY created_at"""), {'run': run})).scalars().all()
+        assert [r['outcome'] for r in reports] == ['failed', 'passed']
+        assert reports[0]['acceptance_contract'] == reports[1]['acceptance_contract']
+        steps = [next(a['sha256'] for a in r['artifacts'] if a['format'] == 'step') for r in reports]
+        assert steps[0] != steps[1]
+        change, revision, status, summary = (await conn.execute(text("""SELECT id, candidate_revision_id, status, validation_summary
+            FROM change_sets WHERE source_workflow_run_id=:run"""), {'run': run})).one()
+        assert str(change) == result['change_set_id'] and status == 'pending_review'
+        gates = {gate['gate']: gate for gate in summary['gates']}
+        assert gates['geometry']['outcome'] == gates['visual']['outcome'] == 'passed'
+        assert gates['dfm']['mode'] == 'advisory'
+        assert summary['status'] == ('passed' if gates['dfm']['outcome'] == 'passed' else 'warning')
+        dfm = (await conn.execute(text("""SELECT evidence FROM agent_validation_evidence
+            WHERE workflow_run_id=:run AND gate='dfm' AND id=:id"""),
+            {'run': run, 'id': UUID(gates['dfm']['evidence_id'])})).scalar_one()
+        stl, = [a for a in reports[1]['artifacts'] if a['format'] == 'stl']
+        assert stl['is_watertight'] and dfm['metrics']['is_watertight']
+        assert 'mesh_not_watertight' not in dfm['issues']
+        assert dfm['metrics']['volume_mm3'] > 0
+        key, digest = (await conn.execute(text("""SELECT object_key, sha256 FROM artifacts
+            WHERE revision_id=:id AND artifact_kind='step'"""), {'id': revision})).one()
+        assert hashlib.sha256(await get_object(key)).hexdigest() == digest == steps[1]
+        if directory := os.environ.get('CAD_AGENT_TEST_EVIDENCE_DIR'):
+            retained = Path(directory) / str(run)
+            retained.mkdir(parents=True, exist_ok=True)
+            # The selected STEP has moved to the candidate revision. Keep the
+            # rejected one too, identified by its own measurement manifest.
+            rejected = (await conn.execute(text("""SELECT m.manifest FROM agent_staging_manifests m
+                JOIN agent_validation_evidence e ON e.staging_manifest_id=m.id
+                WHERE e.workflow_run_id=:run AND e.gate='geometry' AND e.outcome='failed'"""),
+                {'run': run})).scalar_one()
+            output, = [a for a in rejected['outputs'] if a['format'] == 'step']
+            data = await get_object(output['object_key'])
+            assert hashlib.sha256(data).hexdigest() == steps[0]
+            (retained / (steps[0] + '.step')).write_bytes(data)
+    readings = []
+    for i, report in enumerate(reports):
+        rows = {row['check_id']: row for row in report['acceptance']['evidence']}
+        assert len(report['acceptance']['evidence']) == len(expected) and set(rows) == set(expected)
+        for key, row in rows.items():
+            assert row['outcome'] == (failure[key] if i == 0 else 'passed')
+            assert sorted(row['measured']) == pytest.approx(wrong if i == 0 and key == defect else expected[key])
+            assert row['details']['measurement_binding']['artifact_sha256'] == steps[i]
+        readings.append(rows)
+    reviewer = dict(tenant_id=owner.tenant_id, reviewer_principal_id=owner.principal_id, change_set_id=change)
+    if summary['status'] == 'warning':
+        with pytest.raises(ValidationRequired, match='风险审查意见'):
+            await accept_change_set(**reviewer)
+    await accept_change_set(**reviewer, review_note='仅审核修正后的装配几何。保留制造检查提示，未确认可直接打印。')
+    committed = await commit_change_set(**reviewer)
+    assert committed.status == 'committed'
+    async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+        assert await conn.scalar(text('SELECT head_revision_id FROM project_branches WHERE id=:id'),
+                                 {'id': base.branch_id}) == revision
+    return *readings, dfm
