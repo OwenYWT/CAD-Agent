@@ -1,8 +1,7 @@
 import { useState, type ReactNode } from "react";
 import TaskProgressLine, {type FeatureLinks} from "./TaskProgressLine";
-import {progressLabels, summarizeChecks, taskProgress, type ProgressSource, type TaskProgress} from "../../adapters/taskProgress";
+import {progressLabels, summarizeChecks, taskProgress, type ProgressRecord, type ProgressSource, type TaskProgress} from "../../adapters/taskProgress";
 import type { taskState } from "../../adapters/taskState";
-import type { DurableAgentValidationProjection as Check } from "../../types";
 import { useI18n } from "../../i18n/I18nContext";
 import { engineeringTaskEventLabel } from "../../utils/engineeringLabels";
 import { getTaskValidationEvidence, type TaskValidationEvidence } from "../../services/clients/tasks";
@@ -43,6 +42,7 @@ function EvidenceReport({evidence}: {evidence: TaskValidationEvidence}) {
   </div>;
 }
 
+type Check = NonNullable<ProgressRecord["check"]>;
 type EvidenceRequest = { id: string; evidence?: TaskValidationEvidence; error?: string };
 
 function ValidationEvidenceDetails({taskId, checks, initial}: {taskId: string; checks: Check[]; initial: Check}) {
