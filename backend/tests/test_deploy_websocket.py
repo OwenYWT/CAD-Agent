@@ -145,6 +145,27 @@ def test_first_prompt_creates_workspace_then_submits(client, durable_ws):
     assert submitted["objective"] == "创建一个安装支架"
     assert submitted["output_formats_explicit"] is False
     assert submitted["idempotency_key"] == "first-prompt-1"
+    assert "acceptance_enabled" not in submitted["operation_context"].model_dump(mode="json")
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_chat_freezes_acceptance_mode_in_operation_context(client, durable_ws, enabled):
+    with client.websocket_connect("/ws/session-acceptance") as socket:
+        socket.send_json({"type": "user_message", "panel_id": "panel-a", "text": "画一块孔板",
+                          "operation_intent": "generate", "acceptance_enabled": enabled, **_identity()})
+        assert socket.receive_json()["type"] == "task_submitted"
+    context = durable_ws.calls["submit"][0][1]["operation_context"]
+    assert context.acceptance_enabled is enabled
+    assert context.model_dump(mode="json").get("acceptance_enabled", True) is enabled
+
+
+@pytest.mark.parametrize("value", ["false", 0, None, [], {}])
+def test_chat_rejects_invalid_acceptance_flag(client, durable_ws, value):
+    with client.websocket_connect("/ws/session-acceptance-invalid") as socket:
+        socket.send_json({"type": "user_message", "panel_id": "panel-a", "text": "画一块孔板",
+                          "acceptance_enabled": value, **_identity()})
+        assert socket.receive_json()["data"]["error"]["type"] == "ValidationError"
+    assert not durable_ws.calls["submit"]
 
 
 @pytest.mark.parametrize("formats", [["step", "stl"], ["stl", "step"], ["step"], ["dxf"]])

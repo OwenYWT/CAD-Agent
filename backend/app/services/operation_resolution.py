@@ -213,6 +213,7 @@ def resolve_browser_submission(
     browser_code: str | None,
     generation_backend: Literal["auto", "cadquery"] = "auto",
     source_candidate_revision_id: UUID | None = None,
+    acceptance_enabled: bool = True,
 ) -> SubmissionResolution:
     """Resolve browser intent only from the authorized persisted base."""
     if source_candidate_revision_id and (requested_operation != "modify" or browser_code is not None):
@@ -253,6 +254,7 @@ def resolve_browser_submission(
                 rule=rule,
                 source_channel="session_websocket",
                 panel_id=panel_id,
+                acceptance_enabled=acceptance_enabled,
                 requested_operation=requested_operation,
                 resolved_operation="generate",
                 requested_modeling_backend=None,
@@ -296,6 +298,7 @@ def resolve_browser_submission(
             rule=rule,
             source_channel="session_websocket",
             panel_id=panel_id,
+            acceptance_enabled=acceptance_enabled,
             requested_operation=requested_operation,
             resolved_operation="modify",
             requested_modeling_backend=None,

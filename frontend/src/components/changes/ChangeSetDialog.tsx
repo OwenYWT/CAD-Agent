@@ -385,7 +385,8 @@ export default function ChangeSetDialog({
 
   return (
     <WorkspaceDialog
-      description={changeSet?.validation.nativeReview
+      description={changeSet?.validation.acceptanceStatus === "not_requested"
+        ? changeSet.validation.summary : changeSet?.validation.nativeReview
         ? "核对候选模型和独立检查结果。"
         : "仅展示版本快照、任务结果、参数、几何指标、文件引用和验证记录能够证实的变化；缺失证据保持未知。"}
       footer={(
@@ -506,6 +507,7 @@ export default function ChangeSetDialog({
             </section>
 
             {changeSet.validation.nativeReview && <NativeReviewPanel onPreviewBlocked={setPreviewBlocked} review={changeSet.validation.nativeReview}
+              designOnly={changeSet.validation.acceptanceStatus === "not_requested"}
               key={changeSet.targetRevisionId} revision={changeSet.targetRevisionId} documentId={documentId} />}
 
             {(!changeSet.validation.nativeReview || changeSet.parameterChanges.length > 0) && <section>
@@ -535,7 +537,8 @@ export default function ChangeSetDialog({
               </div>
               <div>
                 <h3 className="type-section-heading  text-[var(--ink)]">验证与风险</h3>
-                <p className="mt-2 type-body text-[var(--muted)]">验证：{validationLabel(changeSet.validation.status)} · {changeSet.validation.summary}</p>
+                <p className="mt-2 type-body text-[var(--muted)]">{changeSet.validation.acceptanceStatus === "not_requested"
+                  ? changeSet.validation.summary : <>验证：{validationLabel(changeSet.validation.status)} · {changeSet.validation.summary}</>}</p>
                 {!!changeSet.validation.modificationChecks?.length && <table className="w-full text-left type-caption" aria-label="改型逐项验收">
                   <thead><tr><th>验收项</th><th>基础</th><th>要求</th><th>候选</th><th>结果</th></tr></thead>
                   <tbody>{changeSet.validation.modificationChecks.map(c=><tr key={c.quantity}>

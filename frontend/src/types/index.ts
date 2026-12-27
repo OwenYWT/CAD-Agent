@@ -90,6 +90,7 @@ export interface BoundingBox {
 }
 
 export interface ValidationData {
+  acceptance_status?: "not_requested";
   // Legacy mesh measurements are absent in durable gate-only summaries.
   is_watertight?: boolean;
   bounding_box?: BoundingBox | null;
@@ -262,6 +263,7 @@ export interface ModelSnapshotSummary {
   source: "generation" | "execute_code" | "parameter_edit" | "modify_part" | string;
   prompt: string;
   status: "pass" | "warn" | "fail" | "unknown";
+  validation?: ValidationData | null;
   created_at: string;
   inspect_verdict?: "pass" | "warn" | "fail" | null;
   available_exports?: string[];
@@ -273,7 +275,6 @@ export interface ModelSnapshotDetail extends ModelSnapshotSummary {
   files?: Record<string, string>;
   params?: Record<string, ParamConfig> | null;
   parameters?: CADParameter[] | null;
-  validation?: ValidationData | null;
   inspect_report?: InspectReport | null;
   repair_history?: RepairStep[];
 }
@@ -538,6 +539,11 @@ export interface DurableTaskSnapshot {
   status: string;
   request_payload: {
     branch_id?: string;
+    operation_context?: {
+      acceptance_enabled?: boolean;
+      requirement_basis?: import("./requirements").RequirementBasis;
+      [key: string]: unknown;
+    } | null;
     expected_base_revision_id?: string;
     primary?: {
       source_code?: string;

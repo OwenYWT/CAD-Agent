@@ -136,6 +136,7 @@ export interface ChangeSet {
   files: FileChange[];
   validation: {
     status: "pass" | "warning" | "fail" | "unknown";
+    acceptanceStatus?: "not_requested";
     nativeReview?: NativeReview;
     summary: string;
     modificationChecks?: Array<{kind:string; quantity:string; before:number|null; after:number|null; expected:number|null; unit:string; status:string}>;

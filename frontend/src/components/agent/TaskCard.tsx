@@ -113,6 +113,7 @@ export default function TaskCard({task,currentStep,stepHistory,links,pendingText
   const [retrying,setRetrying]=useState(false);const [error,setError]=useState('');const [contact,setContact]=useState(false);const [copied,setCopied]=useState(false);
   const retry=async()=>{if(!onRetry || retrying)return;setRetrying(true);setError('');try{await onRetry();}catch(e){setError(e instanceof Error?e.message:'重试提交失败');}finally{setRetrying(false);}};
   const snapshot=task.snapshot;
+  const designOnly = snapshot?.request_payload.operation_context?.acceptance_enabled === false;
   const errorDetails = task.error?.details || {};
   const operationId = task.error && 'operation_id' in task.error ? task.error.operation_id : errorDetails.operation_id;
   const action = task.error && 'action' in task.error ? task.error.action : errorDetails.action;
@@ -132,6 +133,9 @@ export default function TaskCard({task,currentStep,stepHistory,links,pendingText
         key={JSON.stringify([task.taskId,snapshot?.change_set?.candidate_revision_id,task.changeStatus])}
         highlights={highlights} taskId={task.taskId} checks={checks} summary={summary}/> : null}
     </TaskProgressLine>
+    {designOnly && <p className="type-caption text-[var(--muted)]">
+      {task.status === "succeeded" ? "未验收。仅检查了 CAD 和文件有效性，请自行核对设计要求。" : "本次未启用独立验收。"}
+    </p>}
     {task.canRecover ? <p className="type-caption">{task.hasSaved && children?'仍显示上一版。':task.hasSaved?'上一个有效版本保持不变。':'本次没有保存新模型。'}{task.objective ? '原需求已保留。' : ''}{task.quota?'恢复模型服务额度后，可重试本次任务。':''}</p>:null}
     {task.phase==='candidate' && !task.waitingForSave && !children ? <p className="type-caption">审核并保存后，候选模型将成为当前版本。</p>:null}
     {task.phase==='needs_input' && !task.missingResult && !task.closedChange && !snapshot?.confirmation?.question_id ? <p className="type-caption">{task.status==='unconfirmed'?'尚未收到明确的受理结果。请查询原请求状态，系统会沿用原请求标识，避免重复建模。':'等待必要信息或计划确认，此时没有执行建模。'}</p>:null}

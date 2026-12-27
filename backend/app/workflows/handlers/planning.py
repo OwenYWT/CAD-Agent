@@ -503,8 +503,8 @@ async def agent_plan(payload: dict[str, Any], *, durable_planner: DurableAgentPl
                 request_modeling_backend=request.modeling_backend,
                 plan_candidate=plan,
             )
-        if payload.get("validation_repair_v2"):
-            plan = enforce_design_validation(plan, autonomous=(
+        if payload.get("validation_repair_v2") or not request.acceptance_enabled:
+            plan = enforce_design_validation(plan, acceptance_enabled=request.acceptance_enabled, autonomous=(
                 request.structured_modification is None and request.revision_restore is None
                 and not (request.operation_context and request.operation_context.native_import)))
         if request.operation_context and request.operation_context.native_import:

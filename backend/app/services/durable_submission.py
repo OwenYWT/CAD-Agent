@@ -570,7 +570,9 @@ async def submit_durable_workflow(
                     structured_modification=None,
                 )
             )
+            # A pre-context key never represented a chat opt-out.
             if operation == "generate" and review_draft_event_id is None
+            and (operation_context is None or operation_context.acceptance_enabled)
             else None
         )
         legacy_generate_replay = (

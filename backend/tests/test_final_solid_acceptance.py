@@ -44,6 +44,30 @@ def test_invalid_acceptance_count_rejected_before_measurement(tmp_path, invalid)
         validate_geometry_files(exported_solids(tmp_path, False), expected_solid_count=invalid)
 
 
+def test_integrity_only_check_is_bound_to_the_current_manifest(tmp_path):
+    import hashlib
+    from pathlib import Path
+    from uuid import uuid4
+    from app.contracts.geometry_request import geometry_request_digest
+    from app.validation.durable_geometry import verify_geometry_evidence
+
+    artifacts = exported_solids(tmp_path, False)
+    context = dict(schema_version="measurement-context.v1", base_revision_id=str(uuid4()),
+                   checkpoint_manifest_id=str(uuid4()), artifact_sha256s=[
+                       hashlib.sha256(Path(item["path"]).read_bytes()).hexdigest() for item in artifacts])
+    report = DurableGeometryReport.model_validate(validate_geometry_files(artifacts, measurement_context=context))
+    assert report.outcome == "passed" and report.acceptance is None
+    for current in (context, dict(context, checkpoint_manifest_id=str(uuid4()))):
+        digest = geometry_request_digest(expected_dimensions_mm={}, dimension_tolerance=0.05,
+                                         measurement_context=current)
+        args = dict(request_sha256=digest, acceptance=None, expected_solid_count=None, measurement_context=current)
+        if current == context:
+            verify_geometry_evidence(report, **args)
+        else:
+            with pytest.raises(ValueError, match="different measurement"):
+                verify_geometry_evidence(report, **args)
+
+
 def test_old_or_different_measurement_cache_cannot_authorize_new_gate(tmp_path):
     from app.contracts.geometry_request import geometry_request_digest
     from app.validation.durable_geometry import verify_geometry_evidence

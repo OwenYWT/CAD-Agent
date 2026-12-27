@@ -40,6 +40,7 @@ class ArtifactEvidenceRequired(ChangeSetError):
 
 def build_agent_change_set_evidence(
     evidence_rows: list[dict[str, Any]],
+    *, acceptance_enabled: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Project immutable gate evidence into review validation and risks."""
     required = [row for row in evidence_rows if row["mode"] == "required"]
@@ -77,8 +78,12 @@ def build_agent_change_set_evidence(
                 "violations": list(report.get("violations") or ()),
             }
         )
+    if not acceptance_enabled:
+        # This status describes the mandatory delivery checks only. No engineering
+        # verification or risk clearance can be inferred from a valid CAD file.
+        validation.update(scope="cad_integrity", acceptance_status="not_requested")
     return validation, {
-        "status": "attention_required" if risks else "clear",
+        "status": "attention_required" if risks else "clear" if acceptance_enabled else "not_assessed",
         "issue_count": len(risks),
         "items": risks,
     }

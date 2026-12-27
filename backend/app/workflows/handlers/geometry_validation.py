@@ -49,7 +49,6 @@ async def agent_validate_geometry(payload: dict[str, Any], *, backend: Execution
     dimension_tolerance = float(payload.get("dimension_tolerance", 0.05))
     expected_solid_count = payload.get("expected_solid_count")
     checks = payload.get('drawing_checks')
-    guarded = acceptance is not None or expected_solid_count is not None or bool(checks)
     measurement_context = None
     native_measurement_output = None
     baseline_step = None
@@ -63,7 +62,9 @@ async def agent_validate_geometry(payload: dict[str, Any], *, backend: Execution
     svg_outputs = [item for item in bound_manifest.get("outputs", ()) if item["format"] == "svg"]
     if len(svg_outputs) > 1:
         raise ApplicationError("Ambiguous SVG delivery", type="agent_geometry_input_invalid", non_retryable=True)
-    if checks or bound_acceptance or svg_outputs:
+    # File integrity still belongs to one specific request and final manifest,
+    # even when the user requested no independent measurements.
+    if not request.acceptance_enabled or checks or bound_acceptance or svg_outputs:
         bound_outputs = [item for item in bound_manifest.get('outputs', ()) if item.get('format') in {'step','stl','dxf'}]
         if not any(item['format']=='step' for item in bound_outputs):
             bound_outputs += [item for item in bound_manifest.get('verification_outputs', ()) if item.get('format') in {'step', 'dxf'}]
@@ -73,7 +74,6 @@ async def agent_validate_geometry(payload: dict[str, Any], *, backend: Execution
         if expected_solid_count == 2 and bound_manifest.get('modeling_backend') in {'freecad', 'cadquery'}:
             measurement_context['modeling_backend'] = bound_manifest['modeling_backend']
         if svg_outputs:
-            guarded = True
             measurement_context['svg_sha256'] = svg_outputs[0]['sha256']
         if checks:
             measurement_context['drawing_checks'] = checks
@@ -111,6 +111,7 @@ async def agent_validate_geometry(payload: dict[str, Any], *, backend: Execution
             measurement_context.update(schema_version='measurement-context.v2',
                 native_reference={key:native_measurement_output[key] for key in ('sha256','size_bytes')},
                 selected_objects=list({reference['feature_id']:reference for reference in references}.values()))
+    guarded = acceptance is not None or expected_solid_count is not None or measurement_context is not None
     request_digest = geometry_request_digest(
         expected_dimensions_mm=expected_dimensions, dimension_tolerance=dimension_tolerance,
         expected_solid_count=expected_solid_count,

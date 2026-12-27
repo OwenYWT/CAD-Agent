@@ -823,7 +823,7 @@ def validate_geometry_files(
     }
     if (measurement_context or {}).get('drawing_checks'):
         result['drawing_checks'] = measurement_context['drawing_checks']
-    if acceptance is not None or expected_solid_count is not None or (measurement_context or {}).get('drawing_checks') or (measurement_context or {}).get('svg_sha256'):
+    if acceptance is not None or expected_solid_count is not None or measurement_context is not None:
         try:
             from geometry_request import geometry_request_digest
         except ModuleNotFoundError:

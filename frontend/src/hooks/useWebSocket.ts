@@ -477,11 +477,14 @@ export function useWebSocket() {
 
   const sendMessage = useCallback((
     text: string,
-    capability: CapabilitySelection = "auto",
-    manufacturingProfile: ManufacturingProfile | null = null,
-    selectionContext?: SelectionContext | null,
-    requirementBasis?: RequirementBasis,
-    sourceCandidateRevisionId?: string,
+    {acceptanceEnabled, capability = "auto", manufacturingProfile = null, selectionContext, requirementBasis, sourceCandidateRevisionId}: {
+      acceptanceEnabled: boolean;
+      capability?: CapabilitySelection;
+      manufacturingProfile?: ManufacturingProfile | null;
+      selectionContext?: SelectionContext | null;
+      requirementBasis?: RequirementBasis;
+      sourceCandidateRevisionId?: string;
+    },
   ) => {
     const ws = wsRef.current;
     if (ws?.readyState !== WebSocket.OPEN) return false;
@@ -496,6 +499,7 @@ export function useWebSocket() {
     const message = {
       type: "user_message",
       text,
+      acceptance_enabled: acceptanceEnabled,
       operation_intent: sourceCandidateRevisionId ? "modify" : operationIntentForPanel(panel),
       capability,
       panel_id: panelId,

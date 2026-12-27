@@ -58,6 +58,7 @@ def run_case(name, case, out, *, expected_status="succeeded", on_result=None):
         expect(page.get_by_role("button", name="新建设计", exact=True)).to_be_visible(timeout=20000)
         page.get_by_role("button", name="新建设计", exact=True).click()
         page.get_by_role("textbox", name="工程需求", exact=True).fill(case["prompt"])
+        page.get_by_role("switch", name="验收", exact=True).click()
         page.screenshot(path=str(out / "input.png"))
         page.get_by_role("button", name="开始创建", exact=False).click()
         deadline, submitted = time.monotonic() + 1800, None

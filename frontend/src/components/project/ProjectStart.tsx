@@ -19,7 +19,7 @@ const EXAMPLES = [
 interface ProjectStartProps {
   connectionState: ConnectionState;
   onReconnect?: () => void;
-  onStart: (prompt: string, profile: ManufacturingProfile | null, basis?: RequirementBasis) => boolean;
+  onStart: (prompt: string, profile: ManufacturingProfile | null, basis: RequirementBasis | undefined, acceptanceEnabled: boolean) => boolean;
   onOpenHistory: () => void;
   embedded?: boolean;
   importContext?:{sessionId:string;panelId:string;onImported:(receipt:DurableTaskSubmittedEvent)=>void};
@@ -29,6 +29,7 @@ export default function ProjectStart({ connectionState, onReconnect, onStart, on
   const [prompt, setPrompt] = useState("");
   const [profileId, setProfileId] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState(false);
+  const [acceptanceEnabled, setAcceptanceEnabled] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const promptField = useRef<HTMLTextAreaElement>(null);
   const profile = projectManufacturingProfile(profileId);
@@ -39,7 +40,7 @@ export default function ProjectStart({ connectionState, onReconnect, onStart, on
   const start = (basis?: RequirementBasis) => {
     const value = (basis?.target || prompt).trim();
     if (!value) return;
-    if (!onStart(value, profile, basis)) {
+    if (!onStart(value, profile, basis, acceptanceEnabled)) {
       setError("实时连接尚未就绪，需求已保留。请稍后重试。");
       return;
     }
@@ -59,6 +60,7 @@ export default function ProjectStart({ connectionState, onReconnect, onStart, on
           <>
             <h1 className="type-display-heading">你想设计什么？</h1>
             <ChatComposer label="工程需求" submitLabel="开始创建" placeholder="描述你的设计…" value={prompt}
+              acceptance={{enabled: acceptanceEnabled, onChange: setAcceptanceEnabled}}
               onChange={setPrompt} sendDisabled={connectionState !== "connected"} onSubmit={() => start()} inputRef={promptField} maxLength={4000} autoFocus
               tools={<>
                 {prompt.trim() && <button type="button" className="ww-chat-tool" aria-label="补充设计依据" title="补充设计依据" onClick={() => setReviewing(true)}><Icon name="compose" size={18}/></button>}

@@ -232,6 +232,8 @@ export default function VersionHistoryPanel({
           <div className="space-y-2">
             {snapshots.map((snapshot) => {
               const isActive = snapshot.id === activeSnapshotId;
+              const designOnly = snapshot.validation?.acceptance_status === "not_requested"
+                && (snapshot.status === "unknown" || snapshot.status === "pass");
               const cacheKey = activeSnapshotId ? `${activeSnapshotId}:${snapshot.id}` : "";
               const diff = cacheKey ? diffBySnapshotKey[cacheKey] : undefined;
               return (
@@ -241,7 +243,9 @@ export default function VersionHistoryPanel({
                       <div className="type-body  text-[var(--ink)]">修订 #{snapshot.version} · {translate(engineeringSourceLabel(snapshot.source))}{snapshot.id === currentRevisionId ? " · 已提交当前版本" : ""}</div>
                       <div className="truncate type-caption text-[var(--muted)]">{engineeringPromptLabel(snapshot.prompt)}</div>
                     </div>
-                    <span className={`rounded-full border px-2 py-0.5 type-caption  ${STATUS_CLASS[snapshot.status] || STATUS_CLASS.unknown}`}>{translate(engineeringStatusLabel(snapshot.status))}</span>
+                    <span className={`rounded-full border px-2 py-0.5 type-caption  ${designOnly ? STATUS_CLASS.unknown : STATUS_CLASS[snapshot.status] || STATUS_CLASS.unknown}`}>
+                      {designOnly ? translate("未验收") : translate(engineeringStatusLabel(snapshot.status))}
+                    </span>
                   </div>
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2 type-caption text-[var(--muted)]">
                     <span>{formatTime(snapshot.created_at, locale)}</span>

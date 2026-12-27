@@ -97,7 +97,8 @@ export function adaptValidation(result: GenerationResult | null, analysis?: Desi
     checks.push({
       id: `gate-${gate.gate}`,
       domain: gate.gate === "dfm" ? "DFM" : gate.gate === "bom" ? "装配" : "几何",
-      title: `${engineeringSourceLabel(gate.gate)}（${gate.mode === "required" ? "必需" : "参考"}）`,
+      title: gate.gate === "geometry" && result?.validation?.acceptance_status === "not_requested"
+        ? "CAD 有效性（未验收）" : `${engineeringSourceLabel(gate.gate)}（${gate.mode === "required" ? "必需" : "参考"}）`,
       status: gate.outcome === "passed" ? "pass" : gate.outcome === "failed" ? "fail" : "unknown",
       outcome:gate.outcome,evidenceId:gate.evidence_id,revisionId:result?.revision_id,
       description: [outcomes[gate.outcome] || "尚无确定结果", ...(gate.issues || [])].join("；"),
@@ -184,6 +185,8 @@ export function adaptEngineeringProject(
   const missingArtifacts = Boolean(result?.success && artifacts.length === 0);
   const parameters = adaptParameters(result);
   const validation = adaptValidation(result, analysis);
+  const integrityOnly = result?.validation?.acceptance_status === "not_requested"
+    && !validation.some(check => check.domain === "DFM");
   const hasIssue = task.phase==="failed" || missingArtifacts
     || result?.inspect_report?.verdict === "fail" || validation.some(check => check.status === "fail");
   const hasWarning = validation.some(check => check.status === "warning" || check.status === "unknown");
@@ -218,7 +221,12 @@ export function adaptEngineeringProject(
             : "当前修订尚未计算。可配置材料、载荷与边界条件，运行单实体线弹性静力分析。",
       status: simulationStatus, actionLabel: "结构仿真", domain: "simulation", available: nativeDocument },
     { id: "firmware", index: 5, title: "固件", summary: "当前后端未提供固件仓库、构建任务或日志接口。", status: "not_started", actionLabel: "不可用", domain: "firmware", available: false, limitation: "当前后端没有固件仓库和构建日志接口。" },
-    { id: "manufacturing", index: 6, title: "制造检查", summary: validation.length ? `已有 ${validation.length} 项真实检查结果。${hasIssue ? "存在未通过项。" : hasWarning ? "仍有风险或未能判定项。" : ""}` : "等待模型结果后运行工程检查。", status: hasIssue ? "issue" : hasWarning ? "awaiting_confirmation" : validation.length ? "completed" : "not_started", actionLabel: "工程检查", available: hasSuccessfulResult || validation.length > 0 },
+    { id: "manufacturing", index: 6, title: "制造检查",
+      summary: integrityOnly && !hasIssue ? "未验收。本次未运行制造检查。" : validation.length
+        ? `已有 ${validation.length} 项真实检查结果。${hasIssue ? "存在未通过项。" : hasWarning ? "仍有风险或未能判定项。" : ""}`
+        : "等待模型结果后运行工程检查。",
+      status: hasIssue ? "issue" : hasWarning ? "awaiting_confirmation" : validation.length && !integrityOnly ? "completed" : "not_started",
+      actionLabel: "工程检查", available: hasSuccessfulResult || validation.length > 0 },
     { id: "release", index: 7, title: "发布", summary: document?.can_export === false ? "当前账号可查看模型，没有导出权限。" : artifacts.length ? `已有 ${artifacts.length} 个可下载产物。` : "生成工程产物后可导出。", status: artifacts.length ? "awaiting_confirmation" : "not_started", actionLabel: "导出", available: document?.can_export !== false && artifacts.length > 0 },
   ];
   return { project, stages, task: task.running ? { id: `task-${panel.id}`, title: currentTaskLabel, detail: engineeringTaskEventLabel(panel.currentStep?.step || "planning"), status: "in_progress", startedAt: panel.generationStartTime } : null, artifacts, parameters, validation, exports: document?.can_export === false ? [] : exportJobs(artifacts), result };

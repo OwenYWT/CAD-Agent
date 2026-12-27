@@ -69,6 +69,8 @@ class OperationContextV1(BaseModel):
     rebase_evidence_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     selection_context: SelectionContextV1 | None = None
     requirement_basis: RequirementBasisV1 | None = None
+    # Existing requests predate the chat switch and always require independent acceptance.
+    acceptance_enabled: bool = Field(default=True, strict=True)
     output_formats_explicit: bool = False
     source_candidate_revision_id: UUID | None = None
     native_import: NativeImportV1 | None = None
@@ -79,6 +81,8 @@ class OperationContextV1(BaseModel):
         payload = handler(self)
         if not self.output_formats_explicit:
             payload.pop("output_formats_explicit", None)
+        if self.acceptance_enabled:
+            payload.pop("acceptance_enabled", None)
         # New optional context must not change hashes of existing durable inputs.
         for key in ('feature_lease_token','client_request_hash','rebased_from_revision_id',
                     'rebased_from_state_version','rebase_evidence_hash','selection_context','requirement_basis','source_candidate_revision_id','native_import','work_order'):
@@ -88,6 +92,12 @@ class OperationContextV1(BaseModel):
 
     @model_validator(mode="after")
     def validate_source_and_channel(self) -> "OperationContextV1":
+        if not self.acceptance_enabled and (
+            self.source_channel != "session_websocket"
+            or self.rule not in {"explicit_ui_intent", "legacy_empty_panel", "legacy_editable_base_present"}
+            or self.native_import or self.work_order
+        ):
+            raise ValueError("仅对话提交的自然语言建模任务可以选择关闭验收")
         if self.native_import is not None and self.base_source_kind != 'native_import_artifact':
             raise ValueError('导入来源必须明确绑定到原生导入输入')
         if self.source_candidate_revision_id and (self.resolved_operation != "modify"
@@ -315,8 +325,17 @@ class McadAgentWorkflowV2Request(BaseModel):
     )
     confirmation_timeout_seconds: int = Field(default=3600, ge=1, le=604800)
 
+    @property
+    def acceptance_enabled(self) -> bool:
+        # Absence of an explicit opt-out retains the original verification contract.
+        return getattr(self.operation_context, "acceptance_enabled", True)
+
     @model_validator(mode="after")
     def validate_operation_inputs(self) -> "McadAgentWorkflowV2Request":
+        if not self.acceptance_enabled and (
+            self.structured_modification or self.revision_restore or self.review_draft_event_id
+        ):
+            raise ValueError("结构化操作、历史恢复或继续验收草稿不支持关闭验收")
         if self.revision_restore is not None and (
             self.operation != "modify"
             or self.modeling_backend != "freecad"

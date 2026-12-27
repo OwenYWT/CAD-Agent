@@ -48,6 +48,17 @@ def test_native_history_projects_sealed_files_and_real_source():
     assert snapshot["available_exports"] == ["fcstd", "step"]
 
 
+def test_design_only_history_distinguishes_successful_execution_from_acceptance():
+    row = _native_row()
+    assert postgres_history._snapshot_from_revision(row)["status"] == "pass"
+    row["manifest"]["validation"] = dict(status="passed", scope="cad_integrity", acceptance_status="not_requested")
+    snapshot = postgres_history._snapshot_from_revision(row)
+    assert snapshot["result"]["success"] is True
+    assert snapshot["status"] == "unknown" and snapshot["validation"]["acceptance_status"] == "not_requested"
+    row["workflow_status"] = "failed"
+    assert postgres_history._snapshot_from_revision(row)["status"] == "fail"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("revision_artifacts", [True, False])
 @pytest.mark.parametrize("fingerprints", [True, False])
