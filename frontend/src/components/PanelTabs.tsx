@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/I18nContext";
+import { conversationTitle } from "../adapters/projectAdapter";
 import { useSessionStore } from "../stores/sessionStore";
 import { Icon } from "./ui/Icon";
 import { guardDraft } from "../stores/draftGuard";
@@ -46,8 +47,7 @@ export default function PanelTabs({ onSelect }: { onSelect: () => void }) {
         {panels.map((panel) => {
           const isActive = panel.id === activePanelId;
           const isEditing = editingId === panel.id;
-          const firstRequest = panel.messages.find(message => message.role === "user")?.content;
-          const title = /^对话\s*\d+$/.test(panel.title) && firstRequest ? firstRequest : translate(panel.title);
+          const title = conversationTitle(panel) || translate(panel.title);
 
           return (
             <div

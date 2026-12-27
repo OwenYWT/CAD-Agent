@@ -584,7 +584,9 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
             <header className="workspace-header ww-chat-header">
               <button aria-label="打开项目导航" className="workspace-icon-button xl:hidden" onClick={openSidebar} type="button"><Icon name="sidebar" size={17} /></button>
               <span className="workspace-header__title cursor-default">WordsWave</span>
-              {connectionState === "connected" ? <span role="status" aria-label="实时任务连接正常" title="实时任务连接正常" className="ww-connection-dot" /> : null}
+              {connectionState === "connected" ? <span role="status" aria-label="实时任务连接正常" title="实时任务连接正常" className="ww-chat-connection">
+                <span>已连接</span>
+              </span> : null}
               <div className="workspace-header__actions">
                 <button aria-label="设置" title="设置" className="workspace-icon-button" onClick={() => setSettingsOpen(true)} type="button"><Icon name="settings" size={16} /></button>
                 <LanguageSwitch className="workspace-button ww-language-switch" />

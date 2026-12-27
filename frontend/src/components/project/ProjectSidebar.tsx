@@ -28,6 +28,7 @@ const PAGE_SIZE = 12;
 
 export default function ProjectSidebar({ collapsed, mobileOpen, onCollapse, onMobileClose, onNavigate, user, onLogout, onUserUpdate, onNewProject, onSettings }: ProjectSidebarProps) {
   const { locale, translate } = useI18n();
+  const language = locale === "zh" ? "zh-CN" : "en-US";
   const [history, setHistory] = useState<HistoryProject[]>([]);
   const [status, setStatus] = useState<"idle" | "loading" | "error">("loading");
   const [error, setError] = useState("");
@@ -139,11 +140,29 @@ export default function ProjectSidebar({ collapsed, mobileOpen, onCollapse, onMo
           <PanelTabs onSelect={() => { onNavigate("mechanical"); onMobileClose(); }} />
         </div> : null}
         <div className="ww-sidebar-history">
-          {!collapsed && (history.length > 0 || status !== "idle") ? <div className="mb-1 flex items-center justify-between px-2"><span className="ww-sidebar-heading !m-0 !px-0">历史项目</span><button aria-label="刷新历史" className="workspace-icon-button !h-7 !w-7" onClick={() => reload()} type="button"><Icon name="rotate" size={13} /></button></div> : null}
+          {!collapsed && (history.length > 0 || status !== "idle") ? <div className="ww-sidebar-heading">
+            <span>历史项目</span>
+            <button aria-label="刷新历史" className="workspace-icon-button" onClick={() => reload()} type="button"><Icon name="rotate" size={15} /></button>
+          </div> : null}
           {status === "loading" && !collapsed ? <p className="px-2 py-3 type-body text-[var(--muted)]">正在加载…</p> : null}
           {status === "error" && !collapsed ? <div className="px-2 py-3 type-body text-red-700"><p data-i18n-skip>{error}</p><button className="mt-2 underline" onClick={() => reload()} type="button">重试</button></div> : null}
 
-          {!collapsed ? history.map((item) => <div className="group flex w-full items-center rounded-md hover:bg-[var(--subtle)]" key={item.id}><button className="flex min-w-0 flex-1 items-center gap-2 px-2 py-2 text-left" onClick={() => void restore(item.id)} type="button"><Icon className="shrink-0 text-[var(--faint)]" name="file" size={14} /><span className="min-w-0 flex-1"><span className="block truncate type-body text-[var(--ink)]" data-i18n-skip>{item.name}</span><span className="block truncate type-caption text-[var(--faint)]">{new Date(item.updatedAt).toLocaleString(locale === "zh" ? "zh-CN" : "en-US", { dateStyle:"short", timeStyle:"short" })} · {item.id.slice(0, 8)}</span></span></button><button aria-label={translate(`删除项目：${item.name}`)} className="workspace-icon-button mr-1 !h-7 !w-7 opacity-0 group-hover:opacity-100 focus:opacity-100" onClick={(event) => void remove(event, item.id)} type="button"><Icon name="trash" size={13} /></button></div>) : null}
+          {!collapsed && history.map(item => {
+            const updated = new Date(item.updatedAt);
+            const timestamp = updated.toLocaleString(language, {dateStyle:"short", timeStyle:"short"});
+            return <div className="ww-history-row" key={item.id}>
+              <button className="ww-history-open" onClick={() => void restore(item.id)} type="button"
+                title={`${item.name} · ${timestamp} · ${item.id.slice(0, 8)}`} data-i18n-skip>
+                <span className="truncate">{item.name}</span>
+                <time dateTime={item.updatedAt} aria-hidden="true">
+                  {updated.toLocaleDateString(language, {month:"numeric", day:"numeric"})}
+                </time>
+                <span className="sr-only">{timestamp} · {item.id.slice(0, 8)}</span>
+              </button>
+              <button aria-label={translate(`删除项目：${item.name}`)} className="workspace-icon-button ww-history-delete"
+                onClick={event => void remove(event, item.id)} type="button"><Icon name="trash" size={15} /></button>
+            </div>;
+          })}
           {!collapsed && hasMore ? <button className="workspace-button" type="button" disabled={status === "loading"} onClick={() => reload(history.at(-1))}>加载更多历史项目</button> : null}
         </div>
         </div>
