@@ -77,7 +77,7 @@ export default function RequirementCard({ objective, profile, onConfirm, onBack,
     {physical ? <details><summary>开孔、装配间隙等关键依据</summary><textarea aria-label="开孔与装配依据" value={basis.fit_notes} aria-invalid={tooLong.includes("fit_notes")} rows={2} placeholder="例如相机开孔位置与尺寸、装配间隙；没有资料时保留未验证" onChange={e=>set({fit_notes:e.target.value})} /></details> : null}
     {physical ? <p className="type-caption text-amber-800">{requirementNotice(basis)}</p> : null}
     <details><summary>查看本次需求依据</summary><RequirementSummary objective={basis.target} basis={basis} profile={profile} /></details>
-    <label className="ww-requirement-consent"><input aria-label="确认仅生成概念外形" type="checkbox" checked={basis.concept_acknowledged} onChange={e=>set({concept_acknowledged:e.target.checked})} />{basis.source_kind==='none' ? "同意先生成概念外形，缺失尺寸待确认" : "仅验收概念几何，实物适配及性能另行验证"}</label>
+    <label className="ww-requirement-consent"><input aria-label="确认仅生成概念外形" type="checkbox" checked={basis.concept_acknowledged} onChange={e=>set({concept_acknowledged:e.target.checked})} />{basis.source_kind==='none' ? "同意先生成概念外形，缺失尺寸待确认" : "仅生成概念几何，实物适配及性能另行验证"}</label>
     <div className="mt-3 flex flex-wrap justify-end gap-2"><button className="workspace-button" onClick={onBack} type="button">返回修改</button>
       <button className="workspace-button workspace-button--primary" disabled={disabled || tooLong.length > 0 || !basis.target.trim() || !(complete || basis.source_kind==='none' && basis.concept_acknowledged)} onClick={()=>onConfirm(basis)} type="button">{basis.source_kind==='none' || basis.concept_acknowledged ? '按概念外形继续' : '确认并执行'}</button></div>
   </section>;

@@ -5,7 +5,7 @@ import { adaptDurableChangeSet, buildChangeSet } from "../src/adapters/changeSet
 import type { PanelState } from "../src/stores/sessionStore.ts";
 import type { CloudDocument } from "../src/types/document.ts";
 import type { DurableChangeSetDetail } from "../src/types/engineering.ts";
-import type { ModelSnapshotDetail } from "../src/types/index.ts";
+import type { DesignAnalysis, ModelSnapshotDetail } from "../src/types/index.ts";
 import type { EngineeringTaskSummary } from "../src/types/engineeringTask.ts";
 
 const gates = [{gate:"geometry", mode:"required", outcome:"passed"},
@@ -13,6 +13,23 @@ const gates = [{gate:"geometry", mode:"required", outcome:"passed"},
 const panel = { id:"p", messages:[{role:"user",content:"four corner holes"}],
   result:{success:true, request_id:"request", files:{step:"/api/files/request/model.step"}, validation:{is_watertight:true,status:"passed",issue_count:0,gates}},
   isGenerating:false, lastError:null } as PanelState;
+
+test("file integrity alone must not complete manufacturing checks", () => {
+  const model = adaptEngineeringProject("session", {...panel, result: {...panel.result!, validation: {
+    acceptance_status: "not_requested", status: "passed", gates: [gates[0]],
+  }}});
+  const stage = model.stages.find(s => s.id === "manufacturing")!;
+  assert.equal(stage.status, "not_started");
+  assert.match(stage.summary, /未验收/);
+  assert.equal(stage.available, true);
+  const change = buildChangeSet({id: "r", panel_id:"p", prompt:"plate", result:model.result} as ModelSnapshotDetail, null);
+  assert.equal(change.validation.acceptanceStatus, "not_requested");
+  assert.equal(change.risk.level, "unknown");
+  const later = adaptEngineeringProject("session", {...panel, result:model.result}, {
+    evaluation_status: "passed", dfm_issues: [], design_summary: "已实测",
+  } as DesignAnalysis);
+  assert.equal(later.stages.find(s => s.id === "manufacturing")?.status, "completed");
+});
 
 test("failed design check makes the project and manufacturing stage show an issue", () => {
   const model = adaptEngineeringProject("session", panel);

@@ -9,6 +9,7 @@ interface ChatComposerProps {
   onChange: (value: string) => void;
   onSubmit: () => void;
   tools?: ReactNode;
+  acceptance?: {enabled: boolean; onChange: (enabled: boolean) => void};
   disabled?: boolean;
   sendDisabled?: boolean;
   onStop?: () => void;
@@ -19,7 +20,7 @@ interface ChatComposerProps {
 }
 
 export default function ChatComposer({
-  label, submitLabel, placeholder, value, onChange, onSubmit, tools, disabled,
+  label, submitLabel, placeholder, value, onChange, onSubmit, tools, acceptance, disabled,
   sendDisabled, onStop, stopDisabled, autoFocus, maxLength = 4000, inputRef,
 }: ChatComposerProps) {
   const localRef = useRef<HTMLTextAreaElement>(null);
@@ -48,6 +49,12 @@ export default function ChatComposer({
       </div>}
       <div className="ww-chat-composer-tools">
         {tools}
+        {acceptance && <button type="button" role="switch" aria-checked={acceptance.enabled}
+          className="ww-chat-acceptance" disabled={disabled}
+          title={acceptance.enabled ? "本次将独立规划验收条件，并在建模后复核。" : "本次不做独立验收，仍检查 CAD 和文件有效性。"}
+          onClick={() => acceptance.onChange(!acceptance.enabled)}>
+          <span aria-hidden="true" className="ww-switch-track" />验收
+        </button>}
         {onStop ? <button type="button" className="ww-chat-send" aria-label="取消任务" title="取消任务" disabled={stopDisabled} onClick={onStop}><Icon name="stop" size={16}/></button>
           : <button type="submit" className="ww-chat-send" aria-label={submitLabel} title={submitLabel} disabled={!canSend}><Icon name="arrow-up" size={19}/></button>}
       </div>

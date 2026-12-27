@@ -133,12 +133,13 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
     ? `${translate(topology.subelement_kind === "face" ? "面" : "圆边")} ${topology.schema_version === "topology-selector.v2" ? topology.reference_id.slice(0,10) : topology.axis + "/" + topology.extreme}`
     : translate(selectedFromViewport ? "整个部件（显示特征）" : selectedFeature?.type === "PartDesign::Hole" ? "孔特征" : "特征");
   const selectionLabel = continuationSource ? `${translate('续改候选')} ${continuationSource.candidateRevisionId.slice(0,8)} · ${translate('原保存基线')} ${continuationSource.baseRevisionId.slice(0,8)}` : cloud.selectionStale ? "原选区已失效" : selectedFeature && cloud.selectionContext ? `${selectionKind}：${selectedFeature.label} · ${selectedFeature.type} · ${translate('修订')} ${cloud.selectionContext.revision_id.slice(0, 8)}` : undefined;
-  const sendSelectedMessage = (text: string, basis?: RequirementBasis, upstreamId?: string) => {
+  const sendSelectedMessage = (text: string, basis: RequirementBasis | undefined, upstreamId: string | undefined, acceptanceEnabled: boolean) => {
     if (agentBlockedReason || retryInFlight.current.has(panel.id)) return false;
     if (continuationSource && (continuationSource.baseRevisionId !== cloud.document?.head_revision_id || continuationSource.baseStateVersion !== cloud.document?.state_version)) return false;
     const selected = continuationSource ? undefined : cloud.selectionContext;
     const scope = selected && upstreamId ? {...selected, upstream_parameter_id: upstreamId} : selected;
-    const sent = sendMessage(text, "auto", null, scope, basis, continuationSource?.candidateRevisionId);
+    const sent = sendMessage(text, {acceptanceEnabled, selectionContext: scope, requirementBasis: basis,
+      sourceCandidateRevisionId: continuationSource?.candidateRevisionId});
     if (sent) setContinuation(null);
     return sent;
   };
@@ -368,8 +369,8 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
     panel.result,
   ]);
 
-  const startProject = (prompt: string, profile: ManufacturingProfile | null = null, basis?: RequirementBasis) => {
-    if (!sendMessage(prompt, "auto", profile,undefined,basis)) return false;
+  const startProject = (prompt: string, profile: ManufacturingProfile | null, basis: RequirementBasis | undefined, acceptanceEnabled: boolean) => {
+    if (!sendMessage(prompt, {acceptanceEnabled, manufacturingProfile: profile, requirementBasis: basis})) return false;
     useSessionStore.getState().beginGeneration(undefined,basis);
     useSessionStore.getState().addMessage({ role: "user", content: prompt });
     setView("mechanical"); setAgentCollapsed(false); setExpandedPanel(null);
@@ -623,7 +624,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
     engineeringContent:<CloudDocumentPanel section="engineering" connection={viewedCloud} onEngineeringTasksChange={onEngineeringTasksChange} />,
     requirementContent:<><div className="ww-inspector-section" data-testid="inspector-task-state" data-task-phase={task.phase}><h3>{task.label}</h3><p className="type-caption">{task.title}</p></div>
       <RequirementSummary objective={documentView.evidence?.objective || documentView.evidence?.snapshot?.prompt || task.objective}
-        basis={documentView.evidence ? documentView.evidence.requirement_basis : panel.requirementBasis || (task.snapshot?.request_payload.operation_context as {requirement_basis?:RequirementBasis}|undefined)?.requirement_basis}
+        basis={documentView.evidence ? documentView.evidence.requirement_basis : panel.requirementBasis || task.snapshot?.request_payload.operation_context?.requirement_basis}
         profile={documentView.evidence?.manufacturing_profile || model.result?.manufacturing_profile || (!documentView.evidence ? task.snapshot?.request_payload.manufacturing_profile as ManufacturingProfile | undefined : undefined)} />
       <CloudDocumentPanel section="activity" connection={viewedCloud} onReview={openReview} /></>,
   };
@@ -676,7 +677,8 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
         onRerunCode={viewIsCommitted ? () => model.result?.code ? executeWithProgress(model.result.code) : undefined : undefined}
         onRestore={restoreSnapshot}
         onResumeRun={viewIsCommitted ? resumeWithProgress : undefined}
-        onRetryPrompt={viewIsCommitted ? () => latestUserPrompt ? startProject(latestUserPrompt, model.result?.manufacturing_profile || null) : false : undefined}
+        onRetryPrompt={viewIsCommitted ? () => latestUserPrompt ? startProject(latestUserPrompt, model.result?.manufacturing_profile || null,
+          undefined, task.snapshot?.request_payload.operation_context?.acceptance_enabled !== false) : false : undefined}
         open={checksOpen}
         panelId={panel.id}
         refreshKey={model.result?.snapshot_id}

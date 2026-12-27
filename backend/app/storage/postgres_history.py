@@ -944,7 +944,7 @@ def _snapshot_from_revision(
     workflow_status = row.get("workflow_status")
     durable_status = (
         "pass"
-        if workflow_status == "succeeded"
+        if workflow_status == "succeeded" and (manifest.get("validation") or {}).get("acceptance_status") != "not_requested"
         else "fail"
         if workflow_status in {"failed", "cancelled", "timed_out"}
         else "unknown"

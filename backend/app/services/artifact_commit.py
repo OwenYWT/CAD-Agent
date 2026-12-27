@@ -365,7 +365,7 @@ def _candidate_artifact_rows(
     return rows
 
 
-def verify_design_selection(brief, base_revision_id, manifests, evidence):
+def verify_design_selection(brief, base_revision_id, manifests, evidence, *, acceptance_enabled=True):
     """Bind the reviewed requirements to the exact final files before copying anything."""
     from app.contracts.acceptance_v2 import decode_acceptance
     from app.domain.design_state import DesignState
@@ -382,6 +382,10 @@ def verify_design_selection(brief, base_revision_id, manifests, evidence):
             formats != set(state.output_formats) or len(outputs) != len(formats)):
         raise CandidateSealVerificationError('unexpected or duplicate public drawing format')
     contract = decode_acceptance(brief['acceptance']) if brief.get('acceptance') else None
+    if not acceptance_enabled and (
+            contract or any(o.evidence != 'unverified' for o in state.obligations.values())
+            or any(row['gate'] in {'visual', 'dfm'} for row in evidence)):
+        raise CandidateSealVerificationError('unexpected independent evidence for a design-only request')
     by_id = {m['id']: m['manifest'] for m in manifests}
     audited, measured, previews = set(), set(), set()
     for row in evidence:
@@ -423,9 +427,11 @@ def verify_design_selection(brief, base_revision_id, manifests, evidence):
                                            step_hashes=[o['sha256'] for o in files if o['format'] == 'step'])
                 except (ValueError, TypeError, KeyError, IndexError) as exc:
                     raise CandidateSealVerificationError('invalid or obsolete pocket evidence') from exc
+            if not acceptance_enabled and (report.get('acceptance') or report.get('acceptance_contract')):
+                raise CandidateSealVerificationError('unexpected acceptance measurements for a design-only request')
             if not contract and (report.get('expected_dimensions_mm') != state.drawing_dimensions
                     or tuple(report.get('drawing_checks', ())) != state.drawing_checks
-                    or any(o.evidence == 'unverified' for o in state.obligations.values())):
+                    or (acceptance_enabled and any(o.evidence == 'unverified' for o in state.obligations.values()))):
                 raise CandidateSealVerificationError('drawing targets do not match the reviewed design')
             if geometry_preview_allowed(report):
                 previews.add(manifest_id)
@@ -741,20 +747,23 @@ async def seal_agent_candidate(
             plan=plan,
             selected=selected_manifests,
         )
-        modification, source_candidate_id, requested_formats = (await connection.execute(text("""
+        modification, source_candidate_id, requested_formats, acceptance_enabled = (await connection.execute(text("""
             SELECT request_payload->'structured_modification',
                    CAST(request_payload #>> '{operation_context,source_candidate_revision_id}' AS uuid),
                    CASE WHEN request_payload #>> '{operation_context,output_formats_explicit}' = 'true'
-                        THEN request_payload->'output_formats' END
+                        THEN request_payload->'output_formats' END,
+                   request_payload #> '{operation_context,acceptance_enabled}' IS DISTINCT FROM 'false'::jsonb
             FROM workflow_runs WHERE tenant_id=:tenant AND id=:workflow
         """), {'tenant': tenant_id, 'workflow': workflow_id})).one()
         if requested_formats:
             delivered = {o['format'] for m in manifests for o in m['manifest']['outputs']}
             if not set(requested_formats) <= delivered:
                 raise CandidateSealVerificationError('missing explicitly requested output format')
+        if not acceptance_enabled and not (plan.get('design_brief') or {}).get('design_state'):
+            raise CandidateSealVerificationError('missing design state for a design-only request')
         if (plan.get('design_brief') or {}).get('design_state'):
             verify_design_selection(plan['design_brief'], source_candidate_id or candidate['base_revision_id'],
-                                    manifests, evidence)
+                                    manifests, evidence, acceptance_enabled=acceptance_enabled)
         base_rows = None
         if modification and any(modification.get(k) for k in ('parameter_updates', 'preserve', 'expected_linkage')):
             base_rows = (await connection.execute(text("""SELECT artifact_kind, object_key, size_bytes, sha256 FROM artifacts
@@ -823,7 +832,7 @@ async def seal_agent_candidate(
             )
         raise
 
-    validation_summary, risk_summary = build_agent_change_set_evidence(evidence)
+    validation_summary, risk_summary = build_agent_change_set_evidence(evidence, acceptance_enabled=acceptance_enabled)
     if len(manifests) == 1 and manifests[0]["manifest"].get("native_changes"):
         from app.freecad.observations import review_snapshot
         selected = manifests[0]

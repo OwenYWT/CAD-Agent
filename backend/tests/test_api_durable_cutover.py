@@ -480,6 +480,19 @@ async def test_v2_idempotent_replay_repairs_start_without_readiness_gate(
     assert result.workflow_run_id == workflow_run_id
     assert calls[0]["require_worker_ready"] is False
 
+    # The original, pre-context identity cannot stand in for an opt-out.
+    from app.services.operation_resolution import RevisionSourceInventory, resolve_browser_submission
+    chat = resolve_browser_submission(
+        requested_operation="generate", rule="explicit_ui_intent", panel_id="panel",
+        base_revision_id=identity["expected_base_revision_id"], inventory=RevisionSourceInventory(),
+        browser_code=None, acceptance_enabled=False)
+    with pytest.raises(submission_api.IdempotencyConflict):
+        await submission_api.submit_durable_workflow(
+            principal, **identity, operation="generate", objective="创建支架",
+            output_formats=["step", "stl"], modeling_backend=chat.modeling_backend,
+            operation_context=chat.operation_context)
+    assert len(calls) == 1
+
 
 @pytest.mark.asyncio
 async def test_async_generate_returns_persisted_workflow_id(monkeypatch):

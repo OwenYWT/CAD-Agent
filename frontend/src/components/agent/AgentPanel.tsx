@@ -33,7 +33,7 @@ interface AgentPanelProps {
   viewError?: string;
   onReviewDraft?: (note: string) => void;
   context: EngineeringDomain; connection: ConnectionState; suggestedPrompt?: string;
-  onSend: (text:string,basis?:RequirementBasis,upstreamId?:string)=>boolean;
+  onSend: (text:string,basis:RequirementBasis|undefined,upstreamId:string|undefined,acceptanceEnabled:boolean)=>boolean;
   upstream?: SemanticParameter[];
   selectionExpressions?: SemanticFeature["expressions"];
   onNewTask?:()=>void;onCancel?:()=>void;onPreview?:()=>void;onCollapse?:()=>void;embedded?:boolean;
@@ -51,6 +51,7 @@ export default function AgentPanel({links,conflict,onReadBase,streamNotice,cance
   const base = JSON.stringify([document?.document_id,document?.head_revision_id,document?.state_version,selectionKey]);
   const choosing = choice?.taskId === task.taskId && choice?.text === input && task.canRecover;
   const [reviseRequirements,setReviseRequirements]=useState(false);
+  const [acceptanceEnabled,setAcceptanceEnabled]=useState(false);
   const reviewedBase=useRef<string>("");
   const reviewedTarget=useRef<string|undefined>(undefined);
   const targetKey = () => JSON.stringify([selectionKey, upstreamChoice.current?.value || ""]);
@@ -100,7 +101,7 @@ export default function AgentPanel({links,conflict,onReadBase,streamNotice,cance
     observer.observe(viewport);
     return () => observer.disconnect();
   }, []);
-  const contextValue=task.snapshot?.request_payload.operation_context as {requirement_basis?:RequirementBasis}|undefined;
+  const contextValue=task.snapshot?.request_payload.operation_context;
   const profile=task.snapshot?.request_payload.manufacturing_profile as ManufacturingProfile|null|undefined;
   const recover = (historyRequest?:string) => {
     if (task.recovery === 'properties' || task.recovery === 'versions') {
@@ -164,11 +165,12 @@ export default function AgentPanel({links,conflict,onReadBase,streamNotice,cance
     }
     if(blockedReason){setError(blockedReason);return;}
     const confirmedRequest = basis?.target || objective;
-    if (!onSend(confirmedRequest,basis,upstreamChoice.current?.value || undefined)) {
+    if (!onSend(confirmedRequest,basis,upstreamChoice.current?.value || undefined,acceptanceEnabled)) {
       setError(connection === "connected" ? "需求已保留，请核对当前任务状态。" : "实时连接尚未就绪，需求已保留。");
       return;
     }
     if (upstreamChoice.current) upstreamChoice.current.value = "";
+    setAcceptanceEnabled(false);
     useSessionStore.getState().beginGeneration(undefined,basis);useSessionStore.getState().addMessage({role:'user',content:confirmedRequest});
     setChoice(undefined);setInput('');setPendingRequest(null);setError(null);
   };
@@ -300,6 +302,8 @@ export default function AgentPanel({links,conflict,onReadBase,streamNotice,cance
         <button type="button" className="workspace-button" onClick={()=>{setChoice(undefined);composer.current?.focus();}}>返回编辑</button>
       </div>}
       <ChatComposer inputRef={composer} label="询问 Agent" submitLabel={answering?"提交补充":"发送需求"} value={input} onChange={value=>{setChoice(undefined);setDraftFor(question);setInput(value);}} onSubmit={()=>reviewRequest()}
+        acceptance={canModify && !answering && !task.running && !onReviewDraft && !pendingRequest
+          ? {enabled: acceptanceEnabled, onChange: setAcceptanceEnabled} : undefined}
         placeholder={answering ? "补充当前设计问题…" : pendingRequest ? "请先确认上方的建模条件" : onReviewDraft ? "描述你希望怎样修改这个候选模型…" : "继续描述你的设计…"}
         disabled={answering ? !mayAnswer || confirmationPending : !!pendingRequest || (!canModify && !onReviewDraft)}
         sendDisabled={restoring || staleDraft || choosing || (answering ? !mayAnswer || confirmationPending : task.running || (!onReviewDraft && (!!blockedReason || connection !== "connected")))}

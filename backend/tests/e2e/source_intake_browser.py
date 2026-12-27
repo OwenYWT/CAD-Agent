@@ -42,6 +42,7 @@ async def main():
             await page.get_by_role('button', name='新建设计', exact=True).click()
             await page.get_by_role('button', name=OBJECTIVE, exact=True).click()
             await expect(page.get_by_role('textbox', name='工程需求', exact=True)).to_have_value(OBJECTIVE)
+            await page.get_by_role('switch', name='验收', exact=True).click()
             await page.get_by_role('button', name='补充设计依据', exact=True).click()
             intake = page.get_by_role('region', name='执行前需求确认', exact=True)
             await intake.get_by_role('combobox', name='建模范围').select_option('physical_fit')

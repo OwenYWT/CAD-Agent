@@ -51,6 +51,10 @@ async def verify_manual_basis(page):
     try:
         await page.get_by_role('button', name='新建设计', exact=True).click()
         await page.get_by_role('textbox', name='工程需求', exact=True).fill(objective)
+        switch = page.get_by_role('switch', name='验收', exact=True)
+        await expect(switch).not_to_be_checked()
+        await switch.press('Space')
+        await expect(switch).to_be_checked()
         await page.get_by_role('button', name='补充设计依据', exact=True).click()
         intake = page.get_by_role('region', name='执行前需求确认', exact=True)
         dimensions = intake.get_by_role('textbox', name='关键尺寸依据', exact=True)
@@ -59,6 +63,7 @@ async def verify_manual_basis(page):
         await expect(dimensions).to_have_value(basis.dimensions)
         await expect(intake.get_by_role('checkbox', name='确认仅生成概念外形', exact=True)).not_to_be_checked()
         await intake.get_by_role('button', name='返回修改', exact=True).click()
+        await expect(switch).to_be_checked()
         assert not previews
     finally:
         page.remove_listener('request', observe)
@@ -93,6 +98,7 @@ async def verify_manufacturing_release(page, api, path, document, name, out):
         card = page.locator('[data-testid=authoritative-task]:visible')
         previous = await card.get_attribute('data-task-id')
         await page.get_by_role('textbox',name='询问 Agent',exact=True).fill(prompt)
+        await page.get_by_role('switch', name='验收', exact=True).click()
         await page.get_by_role('button',name='发送需求',exact=True).click()
         await expect(card).not_to_have_attribute('data-task-id',previous)
         approval = page.get_by_role('group',name='服务端执行计划确认')
@@ -194,6 +200,7 @@ async def main(names=('fdm','diameter','assembly','passage','cube','cube_split',
                 async with intake_worker(client, planner, operations, name):
                     await page.get_by_role('button',name='新建设计',exact=True).click()
                     await page.get_by_role('textbox',name='工程需求',exact=True).fill(objective)
+                    await page.get_by_role('switch',name='验收',exact=True).click()
                     if direct:
                         if name == 'draped_vase':
                             await page.get_by_role('combobox',name='制造方式',exact=True).select_option('fdm-pla')

@@ -6,6 +6,21 @@ import { reviewFeatureId } from "../src/adapters/previewExport.ts";
 import type { DurableChangeSetDetail } from "../src/types/engineering.ts";
 
 
+test("a design-only candidate distinguishes CAD integrity from engineering acceptance", () => {
+  const detail = durableDetail();
+  detail.validation_summary = {
+    status: "passed", scope: "cad_integrity", acceptance_status: "not_requested",
+    gates: [{gate: "geometry", mode: "required", outcome: "passed"}],
+  };
+  const result = adaptDurableChangeSet(detail, "panel-1");
+  assert.match(result.validation.summary, /未验收/);
+  assert.equal(result.validation.acceptanceStatus, "not_requested");
+  detail.validation_summary.gates = [{gate: "geometry", mode: "required", outcome: "failed"}];
+  const failed = adaptDurableChangeSet(detail, "panel-1");
+  assert.equal(failed.validation.status, "fail");
+  assert.match(failed.validation.summary, /未通过/);
+});
+
 function durableDetail(): DurableChangeSetDetail {
   return {
     id: "change-1",

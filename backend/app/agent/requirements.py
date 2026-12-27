@@ -854,8 +854,37 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
     # Only authorized inputs, prior accepted requirements and measured facts are
     # common to the two initial conversations. Drafts become visible on revision.
     proposal_input = {**context, 'previous_active': [v.model_dump() for v in prior.values()]}
+
+    def finish(design, *, inspection=None, coverage=None):
+        active = {item.id: item for item in design.active}
+        retired = list(previous.retired) if previous else []
+        retired.extend(r for key, r in prior.items() if active.get(key) != r)
+        source = request.operation_context.source_candidate_revision_id if request.operation_context else None
+        if inspection is None:
+            # Preserve the exact requirement lineage for later edits without issuing
+            # any measurement or treating the designer as an independent reviewer.
+            coverage = {item.id: (item.id,) for item in design.active}
+            obligations = {item.id: dict(evidence='unverified', condition=item.condition,
+                                         source_id=item.source_id, quote=item.quote) for item in design.active}
+            # A cutting file must still contain structurally usable contours.
+            checks = ('cut_profile',) if design.drawing_purpose == 'cut_profile' else ()
+        else:
+            obligations = {r.id: dict(evidence=r.evidence, condition=r.condition, source_id=r.source_id,
+                                      quote=r.quote, formats=r.formats, drawing_keys=r.drawing_keys,
+                                      tolerance_quotes=tuple(m.tolerance_quotes for m in r.measurements
+                                                             if m.tolerance_quotes))
+                           for r in inspection.obligations}
+            checks = inspection.drawing_checks
+        state = DesignState(
+            base_revision_id=str((base_state or {}).get('revision_id') or source or request.expected_base_revision_id),
+            inputs=inputs, output_formats=proposed_formats(design), concept_only=context['concept_only'],
+            active=design.active, retired=tuple(retired), coverage=coverage, obligations=obligations,
+            drawing_purpose=design.drawing_purpose, drawing_checks=checks,
+            drawing_dimensions=inspection.drawing_dimensions if inspection else {})
+        return _compose_design(request, design, state, compiled if not design.drawing_purpose else None, references)
+
     pending = None
-    if session:
+    if session and request.acceptance_enabled:
         input_digest = canonical_sha256([proposal_input, str(request.branch_id), str(request.expected_base_revision_id),
                                          request.expected_state_version, request.modeling_backend, base_state,
                                          list(references.values())])
@@ -875,7 +904,8 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
 
     # Derive the comparison from the authoritative revision on every attempt,
     # including resumed drafts. Never take these targets from a proposal.
-    compare_drawing = bool(session and previous and (previous.drawing_dimensions or previous.drawing_checks))
+    compare_drawing = bool(request.acceptance_enabled and session and previous
+                           and (previous.drawing_dimensions or previous.drawing_checks))
     if compare_drawing or inherit_drawing:
         # Reconstructed user turns can follow previous.inputs. Only the final
         # user turn, its basis and its answers can authorize a change now.
@@ -891,6 +921,14 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
     if inherit_drawing:
         proposal_input.update(supplied_formats='auto', prior_formats=formats)
         context = proposal_input
+
+    if not request.acceptance_enabled:
+        if resume is not None:
+            raise ValueError('Cannot resume an independent review with acceptance disabled')
+        design = await submit('submit_design', Design, _DESIGN, proposal_input, references, design_valid)
+        if isinstance(design, DesignQuestion):
+            return design, formats
+        return finish(design)
 
     async def checkpoint(next_action):
         await save_draft(ReviewDraft(input_digest=input_digest, authority_digest=authority_digest, design=design, inspection=inspection,
@@ -1089,21 +1127,12 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
             objection['previous_design'] = design.model_dump(mode='json', exclude_defaults=True)
             design = await submit('submit_design', Design, _DESIGN, {**proposal_input, **objection},
                                    references, design_valid)
-    formats = proposed_formats(design)
-    retired = list(previous.retired) if previous else []
-    retired.extend(r for key, r in prior.items() if active.get(key) != r)
-    source = request.operation_context.source_candidate_revision_id if request.operation_context else None
-    state = DesignState(base_revision_id=str((base_state or {}).get('revision_id') or source or request.expected_base_revision_id),
-                        inputs=inputs, output_formats=formats, concept_only=context['concept_only'],
-                        active=design.active, retired=tuple(retired), coverage=review.coverage,
-                        obligations={r.id: dict(evidence=r.evidence, condition=r.condition, source_id=r.source_id,
-                                                quote=r.quote, formats=r.formats, drawing_keys=r.drawing_keys,
-                                                tolerance_quotes=tuple(m.tolerance_quotes for m in r.measurements
-                                                                       if m.tolerance_quotes))
-                                     for r in inspection.obligations},
-                        drawing_purpose=design.drawing_purpose, drawing_dimensions=inspection.drawing_dimensions,
-                        drawing_checks=inspection.drawing_checks)
-    contract = None if drawing else compiled
+    return finish(design, inspection=inspection, coverage=review.coverage)
+
+
+def _compose_design(request, design, state, contract, references):
+    formats = state.output_formats
+    drawing = design.part_type == 'profile_2d'
     if request.operation == 'modify':
         choices = DesignChoices(dimensions=design.dimensions, strategy=design.strategy, assumptions=design.assumptions)
         return ModificationPlan(description=design.description, modification_type=design.modification_type,
@@ -1114,7 +1143,7 @@ async def plan_requirements(planner, request, clarifications, *, previous=None, 
     brief = DesignBrief(intent_summary=design.description, artifact_type=design.part_type, design_state=state,
                         manufacturing_posture='二维图纸' if drawing else '工艺未指定',
                         assumptions=list(design.assumptions), functional_requirements=[r.condition for r in state.active],
-                        acceptance_criteria=[r.condition for r in inspection.obligations],
+                        acceptance_criteria=[r.condition for r in state.obligations.values()] if request.acceptance_enabled else [],
                         acceptance=contract, part_references=list(references.values()))
     profile = design.manufacturing_profile
     if profile is None and request.manufacturing_profile:

@@ -88,6 +88,7 @@ kill "$worker_pid"
 wait "$worker_pid" || true
 if [[ $group != delivery ]]; then
   python tests/e2e/constraint_failure_browser.py
+  python tests/e2e/chat_acceptance_browser.py
   python tests/e2e/source_intake_browser.py
   python tests/e2e/intake_semantics_browser.py
 fi

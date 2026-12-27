@@ -1701,7 +1701,27 @@ button,
 .ww-chat-composer textarea:focus-visible { outline: 0; }
 .ww-chat-composer textarea::placeholder { color: #737478; }
 .ww-chat-composer-tools, .ww-start-examples, .ww-task-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.ww-chat-composer-tools { gap: 3px; }
+.ww-chat-composer-tools { flex-wrap: nowrap; gap: 3px; }
+.ww-chat-acceptance {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding-inline: 7px;
+  color: var(--muted);
+  font-size: var(--type-caption-size);
+  cursor: pointer;
+  border-radius: 999px;
+}
+.ww-chat-acceptance:hover { background: var(--canvas); color: var(--ink); }
+.ww-chat-acceptance[aria-checked="true"] { color: var(--ink); }
+.ww-switch-track { width: 26px; height: 16px; padding: 2px; border-radius: 99px; background: #898990; }
+.ww-switch-track::before {
+  content: ""; display: block; width: 12px; height: 12px; background: #fff; border-radius: 50%;
+}
+.ww-chat-acceptance[aria-checked="true"] .ww-switch-track { background: var(--ink); }
+.ww-chat-acceptance[aria-checked="true"] .ww-switch-track::before { transform: translateX(10px); }
 .ww-chat-send, .ww-chat-tool, .ww-chat-suggestions > summary {
   display: inline-grid;
   width: 34px;
@@ -1716,6 +1736,8 @@ button,
 .ww-chat-send:not(:disabled):hover { background: #38393b; }
 .ww-chat-send:disabled { background: #dedee0; color: #fff; cursor: default; }
 .ww-chat-profile {
+  flex: 0 1 auto;
+  min-width: 0;
   min-height: 32px;
   max-width: 62%;
   border: 0;

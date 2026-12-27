@@ -19,7 +19,8 @@ function Omitted({ count }: { count: number }) {
   return count > 0 ? <p className="type-caption text-[var(--muted)]"><span>未展开的记录数</span> {count}</p> : null;
 }
 
-export default function NativeReviewPanel({ review, revision, documentId, onPreviewBlocked }: {
+export default function NativeReviewPanel({ review, revision, documentId, onPreviewBlocked, designOnly }: {
+  designOnly?: boolean;
   onPreviewBlocked: (value: boolean) => void; review: NativeReview; revision: string; documentId?: string;
 }) {
   const preview = useRef<HTMLDivElement>(null);
@@ -54,7 +55,7 @@ export default function NativeReviewPanel({ review, revision, documentId, onPrev
         <div className="ww-review-large">{viewer}</div>
       </WorkspaceDialog>
     </div>}
-    <p className="type-caption text-[var(--muted)]">{review.comparable
+    <p className="type-caption text-[var(--muted)]">{designOnly ? "对象变化仅供定位，本次未启用独立验收。" : review.comparable
       ? "从基准版本到候选版本。对象差异仅供定位，验收以独立检查为准。"
       : "缺少可比较的基准模型，以下仅展示候选模型的检查结果。"}</p>
     {review.incompleteObjects > 0 && <p className="type-caption text-amber-800">

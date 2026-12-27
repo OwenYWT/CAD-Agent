@@ -170,6 +170,8 @@ function fileEvidence(
   return changes;
 }
 
+const integritySummary = "未验收。仅检查了 CAD 和文件有效性，请自行核对设计要求。";
+
 function validationEvidence(
   result: GenerationResult,
 ): ChangeSet["validation"] {
@@ -180,6 +182,9 @@ function validationEvidence(
       || (gate.gate === "visual" && gate.outcome === "failed"))
       || result.inspect_report?.verdict === "fail" || result.validation.is_watertight === false;
     const incomplete = gates.some((gate) => gate.outcome !== "passed") || result.inspect_report?.verdict === "warn";
+    if (!blocked && !incomplete && result.validation.acceptance_status === "not_requested") {
+      return {status: "pass", acceptanceStatus: "not_requested", summary: integritySummary};
+    }
     return {
       status: blocked ? "fail" : incomplete ? "warning" : "pass",
       summary: blocked ? "设计一致性或必需检查未通过。" : incomplete ? "仍有风险或未能判定的检查，请查看证据。" : "已执行的检查通过。",
@@ -244,6 +249,9 @@ function riskEvidence(
   if (validation.status === "warning" || repairs.length) {
     reasons.push("需要人工审查警告或自动修复影响。");
     return { level: "medium", reasons };
+  }
+  if (validation.acceptanceStatus === "not_requested") {
+    return {level: "unknown", reasons: [integritySummary]};
   }
   if (validation.status === "pass") {
     return {
@@ -586,6 +594,9 @@ function durableValidation(
     return [{kind:row.kind, quantity:row.quantity, status:row.status, before:finiteNumber(row.before),
       after:finiteNumber(row.after), expected:finiteNumber(row.expected), unit:typeof row.unit === 'string' ? row.unit : ''}];
   });
+  if (summary.acceptance_status === "not_requested" && resolved === "pass") {
+    return {status: resolved, modificationChecks, gates, acceptanceStatus: "not_requested", summary: integritySummary};
+  }
   return { status: resolved, modificationChecks, summary: preview ? "部分几何要求无法验证，仅供预览，不能接受或提交。" : status === 'fail' && modificationChecks.some(c => c.status !== 'passed') ? summaryText : active.length
     ? `${blocked ? "设计一致性或必需检查未通过" : incomplete.length ? "仍有风险或未能判定项" : "已执行的检查通过"}，问题 ${Math.max(issueCount || 0, incomplete.length)} 项`
     : summaryText, gates };

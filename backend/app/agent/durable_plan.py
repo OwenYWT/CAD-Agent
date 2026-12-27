@@ -283,7 +283,7 @@ class AgentPlan(FrozenContract):
         return self.model_dump(mode="json", exclude_none=False)
 
 
-def enforce_design_validation(plan: AgentPlan, *, autonomous: bool) -> AgentPlan:
+def enforce_design_validation(plan: AgentPlan, *, autonomous: bool, acceptance_enabled: bool = True) -> AgentPlan:
     """Enable visual checks and repairs without overstating image certainty.
 
     Confirmed visual contradictions always block in the workflow, even for an
@@ -294,7 +294,16 @@ def enforce_design_validation(plan: AgentPlan, *, autonomous: bool) -> AgentPlan
     """
     payload = plan.temporal_payload()
     policies = payload["validation_policy"]
-    if autonomous and plan.model_kind != "profile_2d":
+    if not acceptance_enabled:
+        brief = plan.design_brief
+        if not autonomous or not brief.design_state or brief.acceptance is not None:
+            raise ValueError("Only a design-only chat plan can omit independent acceptance")
+        # The mandatory geometry gate still checks the exported files in the CAD kernel.
+        # BOM consistency of multi-file assemblies also remains a delivery invariant.
+        for gate in ("visual", "dfm"):
+            policies[gate] = {"mode": "disabled", "repair_budget": 0}
+        payload["design_brief"]["acceptance_criteria"] = []
+    elif autonomous and plan.model_kind != "profile_2d":
         if policies["visual"]["mode"] == "disabled":
             policies["visual"]["mode"] = "advisory"
         contract = plan.design_brief.acceptance

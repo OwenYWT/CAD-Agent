@@ -6173,6 +6173,11 @@ async def test_reviewed_design_state_survives_native_delivery_and_reload():
 
 
 @pytest.mark.asyncio(loop_scope='module')
+async def test_chat_design_only_survives_native_delivery_and_reload():
+    await _reviewed_native_delivery(correct_attribution=False, design_only=True)
+
+
+@pytest.mark.asyncio(loop_scope='module')
 async def test_retry_reopens_only_the_pending_draft_then_requires_independent_review():
     await _reviewed_native_delivery(correct_attribution=False, retry_draft=True)
 
@@ -6294,7 +6299,7 @@ async def test_required_visual_resume_reuses_native_manifest_and_geometry(monkey
 
 
 async def _reviewed_native_delivery(*, correct_attribution, operations=None, modes=None, expect_probe=False,
-                                    visual=None, visual_failure=None, retry_draft=False):
+                                    visual=None, visual_failure=None, retry_draft=False, design_only=False):
     """New protocol, including the real measurement, evidence, seal and reload boundaries."""
     from app.agent.planner import Planner
     from app.services.revision_validation import revision_design_history, revision_geometry_baseline
@@ -6338,19 +6343,27 @@ async def _reviewed_native_delivery(*, correct_attribution, operations=None, mod
         recheck = [call('submit_inspection', dict(obligations=obligations))]
         revisions = [objection, recheck, objection, recheck]
     planner = Planner()
-    planner._client = ProviderTurns(
-        [call('submit_inspection', dict(obligations=obligations))],
-        [call('submit_design', dict(description=objective, part_type='plate', active=proposed))],
-        *revisions,
-        [call('review_design', dict(coverage={i['id']: [i['id']] for i in active},
-                                     decision='agree', explanation='撤回加宽，保留居中孔'))])
+    design = [call('submit_design', dict(description=objective, part_type='plate', active=proposed))]
+    context = None
+    if design_only:
+        from app.services.operation_resolution import RevisionSourceInventory, resolve_browser_submission
+        context = resolve_browser_submission(
+            requested_operation='generate', rule='explicit_ui_intent', panel_id='design',
+            base_revision_id=initial.revision_id, inventory=RevisionSourceInventory(),
+            browser_code=None, acceptance_enabled=False).operation_context
+        planner._client = ProviderTurns(design)
+    else:
+        planner._client = ProviderTurns(
+            [call('submit_inspection', dict(obligations=obligations))], design, *revisions,
+            [call('review_design', dict(coverage={i['id']: [i['id']] for i in active},
+                                         decision='agree', explanation='撤回加宽，保留居中孔'))])
     client = await get_temporal_client()
     async with build_agent_v2_workflow_worker(client, backend=get_execution_backend(),
             durable_planner=DurableAgentPlanner(planner=planner), freecad_operations=operations or _NativeAPIProgramFixture(),
             durable_visual=visual or Review()):
         run_id, handle = await start_mcad_agent_v2_workflow(tenant_id=owner.tenant_id, project_id=project_id,
             principal_id=owner.principal_id, branch_id=initial.branch_id, expected_base_revision_id=initial.revision_id,
-            operation='generate', modeling_backend='auto', objective=objective, clarifications=turns,
+            operation='generate', modeling_backend='auto', objective=objective, clarifications=turns, operation_context=context,
             kind='mcad.agent.v2.generate', idempotency_key='reviewed-' + str(project_id), require_worker_ready=False)
         if retry_draft:
             from app.services.task_retry import retry_task
@@ -6369,7 +6382,25 @@ async def _reviewed_native_delivery(*, correct_attribution, operations=None, mod
                     FROM workflow_runs WHERE id=:id"""), {'id':run_id})
             assert draft_id == str(events[-1].id)
         result = await asyncio.wait_for(handle.result(), timeout=300)
-    assert result['status'] == 'succeeded' and len(planner._client.requests) == 3 + len(revisions)
+    assert result['status'] == 'succeeded'
+    if design_only:
+        from temporalio.worker import Replayer
+        from app.workflows.agent_v2 import McadAgentWorkflowV2
+        await Replayer(workflows=[McadAgentWorkflowV2]).replay_workflow(await handle.fetch_history())
+        assert len(planner._client.requests) == 1
+        async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+            summary = await conn.scalar(text('SELECT validation_summary FROM change_sets WHERE source_workflow_run_id=:id'),
+                                        {'id': run_id})
+            assert summary['acceptance_status'] == 'not_requested' and summary['scope'] == 'cad_integrity'
+            evidence = (await conn.execute(text('SELECT gate, outcome, evidence FROM agent_validation_evidence '
+                                                'WHERE workflow_run_id=:id'), {'id': run_id})).all()
+            geometry, = evidence
+            assert (geometry.gate, geometry.outcome) == ('geometry', 'passed')
+            assert geometry.evidence['request_sha256']
+            assert not geometry.evidence.get('acceptance') and not geometry.evidence.get('acceptance_contract')
+            assert {item['format'] for item in geometry.evidence['artifacts']} == {'step', 'stl'}
+    else:
+        assert len(planner._client.requests) == 3 + len(revisions)
     if visual:
         async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
             jobs = (await conn.execute(text("""SELECT operation, generation FROM model_jobs
@@ -6439,16 +6470,31 @@ async def _reviewed_native_delivery(*, correct_attribution, operations=None, mod
         assert 'approach' not in prior['coverage'] and not prior['retired']
         assert not edits and {'step', 'stl'} <= formats
         baseline = await revision_geometry_baseline(conn, initial.branch_id, revision)
-        assert len(baseline['measurements']) == 4
+        if design_only:
+            assert baseline is None
+            assert {o['evidence'] for o in prior['obligations'].values()} == {'unverified'}
+        else:
+            assert len(baseline['measurements']) == 4
 
 
 @pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.parametrize("format_name", ["dxf", "svg"])
 async def test_reviewed_drawing_continues_from_candidate_and_reopens(format_name):
+    await _drawing_candidate_round_trip(format_name, acceptance_enabled=True)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+@pytest.mark.parametrize("format_name", ["dxf", "svg"])
+async def test_chat_design_only_drawing_preserves_cut_profile_and_reopens(format_name):
+    await _drawing_candidate_round_trip(format_name, acceptance_enabled=False)
+
+
+async def _drawing_candidate_round_trip(format_name, *, acceptance_enabled):
     """Controlled provider turns, real DXF execution, verification, durable review, and file reload."""
     from app.agent.planner import Planner
     from app.services.change_sets import request_change_set_modification
     from app.services.operation_resolution import (
+        RevisionSourceInventory,
         load_revision_source_inventory,
         resolve_browser_submission,
     )
@@ -6529,7 +6575,9 @@ async def test_reviewed_drawing_continues_from_candidate_and_reopens(format_name
                 ],
             ]
         )
-    planner._client = ProviderTurns(*turns)
+    # Each round has inspection, design and review. A design-only turn must
+    # produce the same drawing without consuming either independent response.
+    planner._client = ProviderTurns(*(turns if acceptance_enabled else turns[1::3]))
 
     class DrawingSource(_V2ModelingStub):
         async def generate_step_source(self, **kwargs):
@@ -6591,6 +6639,14 @@ async def test_reviewed_drawing_continues_from_candidate_and_reopens(format_name
                 .one()
             )
             assert change["status"] == "pending_review"
+            if not acceptance_enabled:
+                assert change["validation_summary"]["acceptance_status"] == "not_requested"
+                geometry, = (await conn.execute(text(
+                    "SELECT gate, evidence FROM agent_validation_evidence WHERE workflow_run_id=:id"
+                ), {"id": run})).all()
+                assert geometry.gate == "geometry"
+                assert geometry.evidence["drawing_checks"] == ["cut_profile"]
+                assert geometry.evidence["expected_dimensions_mm"] == {}
             files = (
                 await conn.execute(
                     text(
@@ -6612,7 +6668,14 @@ async def test_reviewed_drawing_continues_from_candidate_and_reopens(format_name
         durable_planner=DurableAgentPlanner(planner=planner),
         durable_modeling=DrawingSource(),
     ):
-        change, original_file = await start(0, modeling_backend="auto")
+        creation = {}
+        if not acceptance_enabled:
+            creation["operation_context"] = resolve_browser_submission(
+                requested_operation="generate", rule="explicit_ui_intent", panel_id="drawing",
+                base_revision_id=base.revision_id, inventory=RevisionSourceInventory(),
+                browser_code=None, acceptance_enabled=False,
+            ).operation_context
+        change, original_file = await start(0, modeling_backend="auto", **creation)
         reviewer = dict(
             tenant_id=owner.tenant_id, reviewer_principal_id=owner.principal_id
         )
@@ -6631,6 +6694,7 @@ async def test_reviewed_drawing_continues_from_candidate_and_reopens(format_name
             inventory=inventory,
             browser_code=None,
             source_candidate_revision_id=candidate_id,
+            acceptance_enabled=acceptance_enabled,
         )
         updated, output = await start(
             1,

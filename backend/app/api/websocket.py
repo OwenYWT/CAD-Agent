@@ -177,6 +177,10 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
         revision_restore = None
         restore_context = None
         requested_formats = None
+        if "acceptance_enabled" in data and (
+            msg_type != "user_message" or type(data["acceptance_enabled"]) is not bool
+        ):
+            raise ValueError("验收开关仅适用于对话建模，请提交布尔值")
         if msg_type in {"user_message", "modify_part"} and "output_formats" in data:
             requested_formats = data["output_formats"]
             if not isinstance(requested_formats, list) or not requested_formats or not all(
@@ -324,6 +328,7 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                 raise ValueError("候选续改只支持明确的修改消息")
             operation_resolution = resolve_browser_submission(
                 requested_operation=requested_operation,
+                acceptance_enabled=data.get("acceptance_enabled", True),
                 rule=rule,
                 panel_id=panel_id,
                 base_revision_id=expected_base_revision_id,
