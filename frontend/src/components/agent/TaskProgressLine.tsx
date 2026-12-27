@@ -29,17 +29,17 @@ function Reveal({text}: {text:string}) {
   return <><span className="sr-only">{text}</span><span aria-hidden className="ww-typing">{letters.slice(0,count - 1).join("")}<span key={count}>{letters[count-1]}</span></span></>;
 }
 
-export default function TaskProgressLine({task,line,links,hasRisk,children}: {
-  task:ReturnType<typeof taskState>; line:ProgressItem; links?:FeatureLinks; hasRisk:boolean; children?:ReactNode;
+export default function TaskProgressLine({task,line,links,checkCount,hasRisk,children}: {
+  task:ReturnType<typeof taskState>; line:ProgressItem; links?:FeatureLinks; checkCount:number; hasRisk:boolean; children?:ReactNode;
 }) {
   const {translate,locale} = useI18n();
   const record = useRef<HTMLDetailsElement>(null);
+  const [expanded, setExpanded] = useState(false);
   useLayoutEffect(() => {
     if (record.current && !task.running) record.current.open = false;
   }, [task.running, task.taskId]);
   const text = [translate(line.text),line.description].filter(Boolean).join(" · ");
   const saved = task.phase === "saved" && (!task.changeSetId || task.changeStatus === "committed");
-  const checks = task.snapshot?.agent?.validations?.length;
   const Heading = children ? "summary" : "div";
   const heading = <Heading className="ww-progress-line" data-i18n-skip data-sequence={line.sequence}>
     {task.running ? <span aria-hidden className="ww-progress-wave"><i/><i/><i/><i/></span> :
@@ -50,12 +50,16 @@ export default function TaskProgressLine({task,line,links,hasRisk,children}: {
       <span role={task.phase === "failed" ? "alert" : "status"} aria-atomic="true">
         {task.running && line.animate ? <Reveal key={text} text={text}/> : text}
       </span>
-      {checks ? <span className="ww-progress-checks">{translate("检查结果（")}{checks}{locale === "en" ? ")" : "）"}</span> : null}
+      {checkCount ? <span className="ww-progress-checks">{translate("检查结果（")}{checkCount}{locale === "en" ? ")" : "）"}</span> : null}
       {hasRisk && <span className="ww-risk-notice" role="status">{translate("有检查风险待核对")}</span>}
     </span>
   </Heading>;
   return <div className="ww-progress">
-    {children ? <details ref={record} className="ww-run-record">{heading}{children}</details> : heading}
+    {children ? <details ref={record} className="ww-run-record"
+      onToggle={event => setExpanded(event.currentTarget.open)}>
+      {heading}
+      {expanded && children}
+    </details> : heading}
     {saved && links?.features.length ? <div className="ww-progress-links" data-i18n-skip>
       {locale === "en" ? "View " : "可查看 "}
       {links.features.map(({id,label,size},i) => <span key={id}>

@@ -153,10 +153,16 @@ function exportJobs(artifacts: Artifact[]): ExportJob[] {
   }));
 }
 
+export function conversationTitle(panel: PanelState) {
+  // The session store numbers new panels and history supplies a generic title for unnamed panels.
+  if (panel.title && panel.title !== "工程任务" && !/^对话\s*\d+$/.test(panel.title)) return panel.title;
+  return panel.messages.find(message => message.role === "user")?.content.trim();
+}
+
 function deriveName(panel: PanelState): string {
-  const firstPrompt = panel.messages.find((message) => message.role === "user")?.content.trim();
-  if (!firstPrompt) return panel.title || "新硬件项目";
-  return firstPrompt.length > 24 ? `${firstPrompt.slice(0, 24)}…` : firstPrompt;
+  const name = conversationTitle(panel) || panel.title || "新硬件项目";
+  const letters = Array.from(name);
+  return letters.length > 24 ? `${letters.slice(0, 24).join("")}…` : name;
 }
 
 export function adaptEngineeringProject(

@@ -4,9 +4,9 @@ import { useSessionStore } from '../src/stores/sessionStore.ts';
 import { failurePresentation, taskState } from '../src/adapters/taskState.ts';
 import type { DurableTaskSnapshot } from '../src/types/index.ts';
 
-import { taskProgress } from '../src/adapters/taskProgress.ts';
+import { summarizeChecks, taskProgress } from '../src/adapters/taskProgress.ts';
 import { durableEventStep, durableResultNeedsCommit } from '../src/adapters/durableTaskAdapter.ts';
-import { adaptArtifacts } from '../src/adapters/projectAdapter.ts';
+import { adaptArtifacts, adaptEngineeringProject } from '../src/adapters/projectAdapter.ts';
 import { linkedFeatures, matchesFrame, measuredExtents, quickFiles } from '../src/adapters/previewExport.ts';
 
 const store = useSessionStore.getState();
@@ -195,6 +195,70 @@ test('V6 ties descriptions to a unique plan step and merges consecutive identica
   assert.deepEqual(specific.line,{sequence:14,text:'正在核验两处装配面',animate:true});
 });
 
+test('the live line omits verbose plans, worker diagnostics and attempt bookkeeping', () => {
+  store.reset();
+  const plan = {step_key:'body',description:'生成壳体和顶盖并检查装配间隙。'.repeat(7)};
+  store.applyDurableSnapshot({...snapshot('running'),agent:{plan:{steps:[plan]}} as never});
+  const task = taskState(store.getActivePanel());
+  const update = (sequence:number, message:string, type:string) => {
+    const item = event(sequence,message,type);
+    return {...item,detail:{...item.detail,step_key:'body',step_kind:'agent_model'}};
+  };
+  const active = update(13,'执行建模正在隔离环境中执行','attempt.started');
+  assert.deepEqual(taskProgress(task,active,[]).line,{sequence:13,text:'正在生成模型',animate:true});
+  const queued = update(14,'执行建模执行尝试已创建','attempt.created');
+  assert.equal(taskProgress(task,queued,[active]).line.text,'正在生成模型');
+  const failure = {...update(15,'kernel traceback '.repeat(80),'step.state_changed'),status:'failed' as const};
+  assert.equal(taskProgress(task,failure,[active]).line.text,'步骤执行失败');
+  assert.equal(taskProgress(task,update(16,'长段过程说明'.repeat(50),'attempt.started'),[]).line.text,'正在生成模型');
+});
+
+test('expanded progress is bounded to recent distinct actions with no plan, attempt or validation payloads', () => {
+  const kinds = ['agent_requirements','agent_decompose','agent_plan','agent_freecad_operations',
+    ...Array.from({length:16},()=>['agent_geometry_validation','agent_freecad_repair']).flat(),
+    'agent_geometry_validation'];
+  const steps = kinds.map((kind,i)=>({kind,id:'run-'+i,step_key:'private-'+i,
+    status:'succeeded',attempt_count:3,error_message:'private diagnostic'}));
+  const recorded = {...snapshot('failed'),steps,agent:{plan:{steps:[
+    {step_key:'future',description:'尚未执行'.repeat(200),affected_object_ids:['private object']},
+  ]},validations:[{gate:'geometry',evidence_id:'v1',issues:['private issue'],outcome:'failed'}]}} as DurableTaskSnapshot;
+  const {highlights} = taskProgress({snapshot:recorded} as never,null,[]);
+  assert.deepEqual(highlights,[
+    {kind:'agent_freecad_operations',status:'succeeded'},
+    {kind:'agent_freecad_repair',status:'succeeded'},
+  ]);
+  const failed = {...steps.at(-1)!,status:'failed'};
+  const task = {snapshot:{...recorded,steps:[...steps.slice(0,-1),failed]}} as never;
+  assert.deepEqual(taskProgress(task,null,[]).highlights.at(-1),{kind:failed.kind,status:'failed'});
+});
+
+test('a current step or an unstarted plan alone does not show an empty progress arrow', () => {
+  const step = {kind:'agent_plan',step_key:'plan',status:'running'};
+  const task = {snapshot:{steps:[step],agent:{plan:{steps:[{description:'后续规划'}]}}}} as never;
+  assert.deepEqual(taskProgress(task,null,[]).highlights,[]);
+});
+
+test('check summaries show the latest verdict per gate while preserving older evidence and uncertainty', () => {
+  const check = (gate: string, outcome: string, id: string) =>
+    ({gate,outcome,mode:'required',evidence_id:id,evidence_hash:id,issues:[],violations:[]});
+  const checks = [check('geometry','failed','first'),check('visual','indeterminate','second'),
+    check('geometry','passed','third'),check('dfm','failed','fourth'),check('bom','disabled','fifth')];
+  const summary = summarizeChecks(checks);
+  assert.equal(summary.count,4);
+  assert.equal(summary.repeated,true);
+  assert.equal(summary.initial?.evidence_id,'third');
+  assert.deepEqual(summary.groups.get('passed'),['geometry']);
+  assert.deepEqual(summary.groups.get('failed'),['dfm']);
+  assert.deepEqual(summary.groups.get('indeterminate'),['visual','bom']);
+  assert.equal(summary.hasRisk,true);
+  assert.deepEqual(checks.map(c=>c.evidence_id),['first','second','third','fourth','fifth']);
+  const repaired = summarizeChecks([checks[0],checks[2]]);
+  assert.equal(repaired.count,1);
+  assert.equal(repaired.hasRisk,false);
+  assert.equal(summarizeChecks([]).count,0);
+  assert.equal(summarizeChecks([]).initial,undefined);
+});
+
 test('V6 reports measured dimensions only for a validated, unambiguous instance', () => {
   const bounds={min:[-1.5,5,0],max:[2.5,10,1.25]};
   assert.equal(measuredExtents(bounds),'4 × 5 × 1.25 mm');
@@ -230,4 +294,13 @@ test('empty restored project has a usable active panel', () => {
   store.loadSession('empty', []);
   const state = useSessionStore.getState();
   assert.equal(state.activePanelId,state.panels[0].id);
+});
+
+test('workspace titles follow a renamed conversation and use the first request for unnamed panels', () => {
+  store.reset();
+  store.addMessage({role:'user',content:'创建一个底座'});
+  const projectName = () => adaptEngineeringProject('session',store.getActivePanel()).project.name;
+  assert.equal(projectName(),'创建一个底座');
+  store.renamePanel(store.getActivePanel().id,'实验台底座');
+  assert.equal(projectName(),'实验台底座');
 });

@@ -15,18 +15,19 @@ export type ProgressRecord = {
   event?: ProgressItem;
   update?: StepUpdate;
 };
-export type TaskProgress = { line: ProgressItem; recent: ProgressItem[]; records: ProgressRecord[] };
+type Highlight = { kind: string; status: string };
+export type TaskProgress = { line: ProgressItem; recent: ProgressItem[]; records: ProgressRecord[]; highlights: Highlight[] };
 
 const stages: Record<string, string> = {
   planning: "正在整理设计需求", modeling: "正在生成模型", validation: "正在检查模型",
   repair: "正在修复模型", review: "正在准备审阅", delivery: "正在准备交付文件",
 };
-const geometry = { name: "校验几何", active: "正在校验几何" };
-const visual = { name: "检查外观", active: "正在检查外观" };
-const dfm = { name: "检查制造条件", active: "正在检查制造条件" };
+const geometry = { name: "校验几何", active: "正在校验几何", check: true };
+const visual = { name: "检查外观", active: "正在检查外观", check: true };
+const dfm = { name: "检查制造条件", active: "正在检查制造条件", check: true };
 const modeling = { name: "执行建模", active: stages.modeling };
 const repair = { name: "自动修复", active: stages.repair };
-export const progressLabels: Record<string, { name: string; active: string }> = {
+export const progressLabels: Record<string, { name: string; active: string; check?: boolean }> = {
   agent_requirements: { name: "确认需求依据", active: stages.planning },
   agent_decompose: { name: "拆解建模步骤", active: "正在拆解建模步骤" },
   agent_plan: { name: "制定执行计划", active: "正在制定执行计划" },
@@ -34,7 +35,7 @@ export const progressLabels: Record<string, { name: string; active: string }> = 
   agent_model: modeling, agent_modeling: modeling,
   agent_repair: repair, agent_visual_repair: repair, agent_freecad_repair: repair,
   agent_geometry_validation: geometry, agent_geometry: geometry,
-  agent_visual_render: { name: "验证视图", active: "正在生成验证视图" },
+  agent_visual_render: { name: "验证视图", active: "正在生成验证视图", check: true },
   agent_visual_validation: visual, agent_visual: visual,
   agent_dfm_validation: dfm, agent_dfm: dfm,
   agent_seal: { name: "准备候选版本", active: "正在准备候选版本" },
@@ -47,7 +48,7 @@ function stringValue(text: unknown) {
 function planSteps(task: Task): PlanStep[] {
   const steps = task.snapshot?.agent?.plan?.steps;
   if (!Array.isArray(steps)) return [];
-  // Ambiguous plan keys must stay visible without attaching them to an execution.
+  // Keep ambiguous plan keys separate from the execution record.
   const keys = new Set<string>(), repeated = new Set<string>();
   for (const step of steps) {
     const key = stringValue(step?.step_key);
@@ -64,9 +65,15 @@ function planSteps(task: Task): PlanStep[] {
 }
 
 const activeEvents = new Set(["attempt.started", "attempt.leased", "step.state_changed"]);
+const bookkeepingEvents = new Set([
+  "attempt.heartbeat", "heartbeat", "attempt.created", "attempt.completed", "workflow.state_changed", "workflow.created",
+]);
 function progressText(step: StepUpdate) {
-  if (step.step === "attempt.heartbeat" || step.step === "heartbeat" ||
-      step.step === "workflow.state_changed" || step.step === "workflow.created") return "";
+  if (bookkeepingEvents.has(step.step) || (step.step === "attempt.state_changed" && step.status !== "failed")) return "";
+  if (step.status === "failed" && (step.step === "step.state_changed" || step.step === "attempt.state_changed")) {
+    return "步骤执行失败";
+  }
+  if (step.step === "agent.requirements.question") return "等待回答设计问题";
   const message = step.projectionMessage?.trim();
   const fallback = progressLabels[String(step.detail?.step_kind)]?.active || stages[step.stage_id || ""];
   const label = step.detail?.label;
@@ -78,7 +85,55 @@ function progressText(step: StepUpdate) {
       step.step === "agent.candidate_build.state_changed" && step.stage_id !== "review") {
     return activeEvents.has(step.step) && step.status === "running" ? fallback || "" : "";
   }
+  // Long projections can include worker output. Keep the complete diagnostic in
+  // the task's error details, never in the animated line.
+  if (message.length > 64 || message.includes("\n")) {
+    if (step.status === "running") return fallback || "正在执行";
+    return step.status === "failed" ? "步骤执行失败" : "任务状态已更新";
+  }
   return message;
+}
+
+function progressHighlights(records: ProgressRecord[], line: ProgressItem, hasChecks: boolean) {
+  const highlights: Highlight[] = [];
+  const seen = new Set<string>();
+  const limit = hasChecks ? 2 : 3;
+  for (let i = records.length - 1; i >= 0 && highlights.length < limit; i--) {
+    const {step, update, event, status} = records[i];
+    if (event?.sequence === line.sequence || !status || (!step && update?.step !== "step.state_changed")) continue;
+    const kind = step?.kind || stringValue(update?.detail?.step_kind);
+    if (!kind) continue;
+    const label = progressLabels[kind];
+    const completed = status === "succeeded" || status === "success";
+    if (!completed && status !== "failed" && status !== "timed_out" && status !== "cancelled") continue;
+    // Finishing a validation step says nothing about the verdict. Only the
+    // evidence summary may show a check as passed.
+    if (completed && label?.check) continue;
+    const key = label?.name || kind;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    highlights.unshift({kind, status});
+  }
+  return highlights;
+}
+
+/** Checks arrive in execution order. Count each gate once, retaining all attempts for the evidence picker. */
+export function summarizeChecks(checks: DurableAgentValidationProjection[]) {
+  const latest = new Map(checks.map(check => [check.gate, check]));
+  const groups = new Map<string, string[]>();
+  for (const {gate, outcome} of latest.values()) {
+    const verdict = outcome === "passed" || outcome === "failed" ? outcome : "indeterminate";
+    const gates = groups.get(verdict) ?? [];
+    gates.push(gate);
+    groups.set(verdict, gates);
+  }
+  return {
+    groups,
+    count: latest.size,
+    repeated: checks.length > latest.size,
+    initial: latest.get(checks[0]?.gate),
+    hasRisk: groups.has("failed") || groups.has("indeterminate"),
+  };
 }
 
 /** Events order the record. A snapshot supplies the durable step, attempts and evidence. */
@@ -145,7 +200,8 @@ export function taskProgress(task: Task, current: StepUpdate | null, history: re
       row.plan = plan;
       const description = plan.description;
       if (row.event && row.update?.status === "running" && activeEvents.has(row.update.step) &&
-          description && description.length <= 130) row.event.description = description;
+          description && description.length <= 24 && !description.includes("\n") &&
+          row.event.text.length + description.length <= 36) row.event.description = description;
     }
   });
   for (const check of snapshot?.agent?.validations ?? []) record("check:" + check.evidence_id).check = check;
@@ -165,5 +221,5 @@ export function taskProgress(task: Task, current: StepUpdate | null, history: re
     latest.event.sequence < (snapshot?.last_event_sequence ?? 0) &&
     (active !== latest || latest.update?.status === "queued");
   const line = executing && latest?.event && !behind ? latest.event : { sequence: 0, text: fallback, animate: false };
-  return { line, recent, records };
+  return { line, recent, records, highlights: progressHighlights(records, line, !!snapshot?.agent?.validations?.length) };
 }
