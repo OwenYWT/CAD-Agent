@@ -72,6 +72,37 @@ export const TASK_PHASE_LABELS: Record<TaskPhase,string> = {
 };
 export const isActiveTask = (status?: string | null) => ["pending","planning","running","cancelling"].includes(status || "");
 
+/** Only the current task card owns the live reply. Keep older turns in their original order. */
+export function taskHistory(
+  {messages, submissionFailure, retryParents}: Pick<PanelState, "messages" | "submissionFailure" | "retryParents">,
+  taskId: string | null,
+  pendingRequest: boolean,
+) {
+  const seen = new Set<string>();
+  const retried = new Set(Object.values(retryParents ?? {}));
+  return messages.flatMap((message, index) => {
+    const result = message.result;
+    const id = result?.workflow_run_id;
+    // Restored cancellations can carry the same fallback text as a failure.
+    const cancelled = result?.task_status === "cancelled";
+    const failed = result?.success === false && !result.needs_confirmation && !cancelled;
+    const stopped = failed || cancelled;
+    if (result && result === submissionFailure && !pendingRequest) return [];
+    if (id) {
+      if (message.role === "assistant" && retried.has(id)) return [];
+      const key = JSON.stringify([id, stopped ? "stopped" : message.content]);
+      if (seen.has(key) || (id === taskId && !pendingRequest && result.task_status !== "waiting_confirmation"
+        && (stopped || message.content === "CAD 模型已生成" || message.content === "任务已取消"))) return [];
+      seen.add(key);
+    }
+    const summary = cancelled ? "此前任务已取消"
+      : !failed ? message.content
+      : result.submission_outcome === "rejected" ? "此前请求未被受理"
+      : result.task_status === "timed_out" ? "此前任务超时" : "此前任务失败";
+    return [{message, index, summary, folded: stopped && !!(id || result?.error)}];
+  });
+}
+
 /** One projection for the active task. Document sync and the viewed revision are separate facts. */
 export function taskState(panel: PanelState, document?: CloudDocument | null) {
   const durable=panel.durable;
@@ -153,10 +184,11 @@ export function taskState(panel: PanelState, document?: CloudDocument | null) {
   // History is offered for explicit selection. Only the retry control reuses
   // the original task, regardless of what the user types in the composer.
   const canRecover = phase === 'failed' || phase === 'cancelled';
+  const retrying = phase === "running" && status !== "cancelling" && !!taskId && !!panel.retryParents?.[taskId];
   const previousRequests = canRecover && (recovery === "request" || recovery === "retry")
     ? [...new Set(panel.messages.filter(m => m.role === "user" && m.content.trim() && m.content !== objective)
         .map(m => m.content).reverse())] : [];
   return {phase,label,title,canRecover,closedChange,missingResult,taskId,status,operationLabel,hasSaved,waitingForSave,quota:failure.quota,configuration:failure.configuration,errorCode,errorMessage,error,snapshot,recovery,previousRequests,
-    running:phase==='running',changeSetId,changeStatus,
+    running:phase==='running',retrying,changeSetId,changeStatus,
     objective,originalModelFailure,repairFailureMessage};
 }

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { useSessionStore } from "../src/stores/sessionStore.ts";
-import type { DurableTaskSnapshot } from "../src/types/index.ts";
-import { taskState } from "../src/adapters/taskState.ts";
+import type { ChatMessage, DurableTaskSnapshot } from "../src/types/index.ts";
+import { taskHistory, taskState } from "../src/adapters/taskState.ts";
 
 function panel() { useSessionStore.getState().reset(); return useSessionStore.getState().getActivePanel(); }
 function snapshot(id: string, status: string): DurableTaskSnapshot {
@@ -128,6 +128,64 @@ test('failed modification keeps the last valid model and clears current activity
   s.applyDurableSnapshot(snapshot('bad','failed'),p.id);
   assert.equal(s.getActivePanel().result?.files?.fcstd,'/api/files/good/model.FCStd');
   assert.equal(s.getActivePanel().currentStep,null);
+});
+
+test('accepted retries replace only their own previous attempts in the visible chat', () => {
+  const p = panel(), s = useSessionStore.getState();
+  const request = {role: 'user' as const, content: '制作手机壳'};
+  const start = (id: string, retryOf?: string) => {
+    s.beginGeneration();
+    s.setDurableWorkflowStarted({workflow_run_id:id, project_id:'project', branch_id:'branch',
+      expected_base_revision_id:'base', panel_id:p.id, status:'pending', retry_of_workflow_run_id:retryOf});
+  };
+  const visible = () => {
+    const current = s.getActivePanel();
+    return taskHistory(current, taskState(current).taskId, false)
+      .map(({message}) => message.result?.workflow_run_id ?? message.content);
+  };
+  s.addMessage(request);
+  s.applyDurableSnapshot(snapshot('unrelated','failed'),p.id);
+  s.addMessage(request);
+  start('first');
+  s.applyDurableSnapshot(snapshot('first','timed_out'),p.id);
+  const prior = [request.content,'unrelated',request.content];
+  assert.deepEqual(visible(),prior);
+  start('second','first');
+  assert.deepEqual(visible(),prior);
+  assert.equal(taskState(s.getActivePanel()).retrying,true);
+  s.applyDurableSnapshot(snapshot('second','running'),p.id,true);
+  s.applyDurableSnapshot(snapshot('first','timed_out'),p.id);
+  assert.deepEqual(visible(),prior);
+  s.applyDurableSnapshot(snapshot('second','failed'),p.id);
+  assert.equal(taskState(s.getActivePanel()).retrying,false);
+  assert.deepEqual(visible(),prior);
+  start('third','second');
+  s.applyDurableSnapshot(snapshot('third','cancelled'),p.id);
+  assert.deepEqual(visible(),prior);
+  start('last','third');
+  s.applyDurableSnapshot(snapshot('last','succeeded'),p.id);
+  assert.deepEqual(visible(),prior);
+  assert.deepEqual(s.getActivePanel().messages.flatMap(m => m.result ? [m.result.workflow_run_id] : []),
+    ['unrelated','first','second','third','last']);
+  s.addMessage(request);
+  start('fresh');
+  assert.equal(taskState(s.getActivePanel()).retrying,false);
+  assert.deepEqual(visible(),[...prior,'last',request.content]);
+});
+
+test('restored history keeps independent attempts and trusts a cancellation over generic failure copy', () => {
+  const messages: ChatMessage[] = [];
+  for (const [id, status] of [['earlier','failed'], ['later','cancelled']]) {
+    messages.push({role:'user', content:'制作手机壳'}, {
+      role:'assistant', content:'CAD 任务执行失败',
+      result:{success:false, workflow_run_id:id, task_status:status, error:{type:'RuntimeError',message:'历史诊断'}},
+    });
+  }
+  const visible = taskHistory({messages},'later',false);
+  assert.deepEqual(visible.map(row => row.summary), ['制作手机壳','此前任务失败','制作手机壳']);
+  assert.equal(visible[1].folded,true);
+  assert.equal(visible[1].message.result?.error?.message,'历史诊断');
+  assert.equal(taskHistory({messages},'next',false).at(-1)?.summary,'此前任务已取消');
 });
 
 test('the chat records one reply per workflow across replay and preserves the outcome of a failed edit', () => {

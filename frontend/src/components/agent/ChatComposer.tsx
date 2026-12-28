@@ -50,7 +50,7 @@ export default function ChatComposer({
       <div className="ww-chat-composer-tools">
         {tools}
         {acceptance && <button type="button" role="switch" aria-checked={acceptance.enabled}
-          className="ww-chat-acceptance" disabled={disabled}
+          className="ww-chat-acceptance"
           title={acceptance.enabled ? "本次将独立规划验收条件，并在建模后复核。" : "本次不做独立验收，仍检查 CAD 和文件有效性。"}
           onClick={() => acceptance.onChange(!acceptance.enabled)}>
           <span aria-hidden="true" className="ww-switch-track" />验收

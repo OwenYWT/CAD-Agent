@@ -6,9 +6,10 @@ import type { CloudDocument, SemanticFeature, SemanticParameter } from "../../ty
 import type { ManufacturingProfile } from "../../types";
 import type { RequirementBasis } from "../../types/requirements";
 import { observedDocument } from "../../stores/documentHeads";
-import { taskState, failurePresentation } from "../../adapters/taskState";
+import { taskHistory, taskState } from "../../adapters/taskState";
 import { buildPromptSuggestions } from "../../utils/suggestions";
 import { confirmDurableTask } from "../../services/clients/tasks";
+import { canSelectRetryAcceptance, type RetryAnswer } from "../../adapters/taskRetry";
 import { EngineeringApiError } from "../../services/clients/http";
 import SuggestionPills from "../SuggestionPills";
 import { Icon } from "../ui/Icon";
@@ -33,16 +34,17 @@ interface AgentPanelProps {
   viewError?: string;
   onReviewDraft?: (note: string) => void;
   context: EngineeringDomain; connection: ConnectionState; suggestedPrompt?: string;
+  acceptance: {enabled: boolean; onChange: (enabled: boolean) => void};
   onSend: (text:string,basis:RequirementBasis|undefined,upstreamId:string|undefined,acceptanceEnabled:boolean)=>boolean;
   upstream?: SemanticParameter[];
   selectionExpressions?: SemanticFeature["expressions"];
   onNewTask?:()=>void;onCancel?:()=>void;onPreview?:()=>void;onCollapse?:()=>void;embedded?:boolean;
   selectionKey?:string;selectionLabel?:string;onClearSelection?:()=>void;blockedReason?:string;
-  onRetry?:(reply?:{question_id:string;answer:string})=>Promise<void>;onRecover?:(target:string,featureId?:string)=>void;onReview?:()=>void;isAdmin?:boolean;canModify?:boolean;canControlTask?:boolean;canConfirm?:boolean;
+  onRetry?:(reply?:RetryAnswer)=>Promise<void>;onRecover?:(target:string,featureId?:string)=>void;onReview?:()=>void;isAdmin?:boolean;canModify?:boolean;canControlTask?:boolean;canConfirm?:boolean;
   document?:CloudDocument | null;
 }
 
-export default function AgentPanel({links,conflict,onReadBase,streamNotice,cancelPending,onReconnect,onRetryView,mainThread=false,modelArtifact,viewError,onReviewDraft,context,connection,suggestedPrompt='',onSend,onNewTask,onCancel,onPreview,onCollapse,embedded=false,selectionKey,selectionLabel,upstream=[],selectionExpressions,onClearSelection,blockedReason,onRetry,onRecover,onReview,isAdmin=false,canModify=true,canControlTask=canModify,canConfirm=canModify,document}:AgentPanelProps) {
+export default function AgentPanel({acceptance,links,conflict,onReadBase,streamNotice,cancelPending,onReconnect,onRetryView,mainThread=false,modelArtifact,viewError,onReviewDraft,context,connection,suggestedPrompt='',onSend,onNewTask,onCancel,onPreview,onCollapse,embedded=false,selectionKey,selectionLabel,upstream=[],selectionExpressions,onClearSelection,blockedReason,onRetry,onRecover,onReview,isAdmin=false,canModify=true,canControlTask=canModify,canConfirm=canModify,document}:AgentPanelProps) {
   const panel=useSessionStore(state=>state.getActivePanel());
   const task=taskState(panel,document);
   const [input,setInput]=useState(suggestedPrompt);const [pendingRequest,setPendingRequest]=useState<string|null>(null);
@@ -51,7 +53,6 @@ export default function AgentPanel({links,conflict,onReadBase,streamNotice,cance
   const base = JSON.stringify([document?.document_id,document?.head_revision_id,document?.state_version,selectionKey]);
   const choosing = choice?.taskId === task.taskId && choice?.text === input && task.canRecover;
   const [reviseRequirements,setReviseRequirements]=useState(false);
-  const [acceptanceEnabled,setAcceptanceEnabled]=useState(false);
   const reviewedBase=useRef<string>("");
   const reviewedTarget=useRef<string|undefined>(undefined);
   const targetKey = () => JSON.stringify([selectionKey, upstreamChoice.current?.value || ""]);
@@ -64,25 +65,9 @@ export default function AgentPanel({links,conflict,onReadBase,streamNotice,cance
   const upstreamChoice = useRef<HTMLSelectElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const examples = useRef<HTMLDetailsElement>(null);
-  const history = useMemo(() => {
-    const seen = new Set<string>();
-    return panel.messages.flatMap((message, index) => {
-      const result = message.result;
-      const id = result?.workflow_run_id;
-      const failed = result?.success === false && !result.needs_confirmation && result.task_status !== "cancelled";
-      if (result && result === panel.submissionFailure && !pendingRequest) return [];
-      if (id) {
-        const key = JSON.stringify([id, failed ? "failed" : message.content]);
-        if (seen.has(key) || (id === task.taskId && !pendingRequest && result.task_status !== 'waiting_confirmation'
-          && (failed || message.content === 'CAD 模型已生成' || message.content === '任务已取消'))) return [];
-        seen.add(key);
-      }
-      const summary = failed ? result.submission_outcome === "rejected" ? "请求未被受理"
-        : result.task_status === "timed_out" ? "任务执行超时"
-        : failurePresentation(result.error?.type || "", result.error?.message).title : message.content;
-      return [{message, index, summary}];
-    });
-  }, [panel.messages, panel.submissionFailure, task.taskId, pendingRequest]);
+  const {messages, submissionFailure, retryParents} = panel;
+  const history = useMemo(() => taskHistory({messages, submissionFailure, retryParents}, task.taskId, !!pendingRequest),
+    [messages, submissionFailure, retryParents, task.taskId, pendingRequest]);
   useLayoutEffect(() => {
     const viewport = thread.current, content = stream.current;
     if (!viewport || !content) return;
@@ -132,6 +117,12 @@ export default function AgentPanel({links,conflict,onReadBase,streamNotice,cance
   const [draftFor,setDraftFor] = useState<string>();
   const staleDraft = !!input.trim() && draftFor !== undefined && draftFor !== question;
   const mayAnswer = recovery ? canControlTask && !!onRetry : canConfirm;
+  // A historical view blocks new edits but may still allow retrying the
+  // original task against its own fixed base.
+  const canChooseForRetry = canControlTask && !!onRetry && task.canRecover
+    && task.recovery === "retry" && canSelectRetryAcceptance(task.snapshot);
+  const showAcceptance = !task.running && !pendingRequest && !confirmationPending
+    && (canChooseForRetry || (canModify && !answering && !onReviewDraft));
   const reviewRequest=(withBasis=false)=>{
     if(!input.trim() || task.running || pendingRequest || restoring || staleDraft)return;
     followLatest.current = true;
@@ -145,7 +136,7 @@ export default function AgentPanel({links,conflict,onReadBase,streamNotice,cance
     reviewedTarget.current=targetKey();
     if (task.canRecover && task.taskId && !withBasis) {
       // Never infer a retry from the user’s words. Keep the draft until they
-      // choose an immutable retry or a new request against the displayed head.
+      // choose the original inputs or a new request against the displayed head.
       setChoice({taskId:task.taskId,text:input,base});setError(null);return;
     }
     if (withBasis) {setPendingRequest(input.trim());setReviseRequirements(true);setError(null);return;}
@@ -165,12 +156,12 @@ export default function AgentPanel({links,conflict,onReadBase,streamNotice,cance
     }
     if(blockedReason){setError(blockedReason);return;}
     const confirmedRequest = basis?.target || objective;
-    if (!onSend(confirmedRequest,basis,upstreamChoice.current?.value || undefined,acceptanceEnabled)) {
+    if (!onSend(confirmedRequest,basis,upstreamChoice.current?.value || undefined,acceptance.enabled)) {
       setError(connection === "connected" ? "需求已保留，请核对当前任务状态。" : "实时连接尚未就绪，需求已保留。");
       return;
     }
     if (upstreamChoice.current) upstreamChoice.current.value = "";
-    setAcceptanceEnabled(false);
+    acceptance.onChange(false);
     useSessionStore.getState().beginGeneration(undefined,basis);useSessionStore.getState().addMessage({role:'user',content:confirmedRequest});
     setChoice(undefined);setInput('');setPendingRequest(null);setError(null);
   };
@@ -202,15 +193,19 @@ export default function AgentPanel({links,conflict,onReadBase,streamNotice,cance
       }}>
       {context !== 'mechanical' ? <p className="type-caption text-[var(--muted)]">{AGENT_CONTEXT_LABELS[context]}</p> : null}
       {connection !== 'connected' ? <p role="status" className="type-caption text-amber-800">{connection === 'disconnected' ? '实时连接已断开' : '实时连接中'}</p> : null}
-      {history.map(({message, index, summary}) => index === lastUserIndex && hasCurrentRequest
+      {history.map(({message, index, summary, folded}) => index === lastUserIndex && hasCurrentRequest
         ? <RequirementSummary key={index} compact objective={task.objective} basis={contextValue?.requirement_basis || panel.requirementBasis} profile={profile}/>
         : message.role === 'user'
           ? <div key={index} className="ww-request-message" aria-label="用户需求"><p data-i18n-skip>{message.content}</p></div>
-          : <article key={index} className="ww-chat-reply" aria-label="CAD-Agent"><p data-i18n-skip={message.result ? undefined : true}>{summary}</p>
-              {message.result && (message.result.workflow_run_id || message.result.error) ? <details><summary>任务详情</summary>
-                {message.result.needs_confirmation ? <span>此前待确认 </span> : message.result.success === false && message.result.task_status !== 'cancelled' ? <span>上次失败 </span> : null}
+          : <article key={index} className="ww-chat-reply" aria-label="CAD-Agent">
+              {!folded && <p data-i18n-skip={message.result ? undefined : true}>{summary}</p>}
+              {message.result && (message.result.workflow_run_id || message.result.error) ? <details className="ww-task-history">
+                <summary>{folded ? summary : "任务详情"}</summary>
+                {message.result.needs_confirmation && <span>此前待确认 </span>}
                 <code>{message.result.workflow_run_id}</code>
-                {message.result.error && message.result.task_status !== "cancelled" && <p data-i18n-skip>{message.result.error.message}</p>}</details> : null}</article>)}
+                {message.result.error && message.result.task_status !== "cancelled" && <p data-i18n-skip>{message.result.error.message}</p>}
+              </details> : null}
+            </article>)}
       {task.objective && !hasCurrentRequest ? <RequirementSummary compact objective={task.objective} basis={contextValue?.requirement_basis || panel.requirementBasis} profile={profile}/> : null}
       {!pendingRequest ? <TaskCard key={task.taskId || 'submitting'} task={task} currentStep={panel.currentStep} stepHistory={panel.stepHistory} links={links}
         cancelPending={cancelPending} pendingText={cancelPending ? "正在取消任务" : streamNotice} onRefresh={onReconnect} onRetry={choosing && !task.quota && !task.configuration ? undefined : onRetry} onRecover={recover} onTakeover={id=>onRecover?.("properties",id)} onCancel={onCancel} composerHasStop={mainThread} onReview={onReview} isAdmin={isAdmin} canModify={canModify} canControlTask={canControlTask}>{modelArtifact}</TaskCard> : modelArtifact}
@@ -302,8 +297,7 @@ export default function AgentPanel({links,conflict,onReadBase,streamNotice,cance
         <button type="button" className="workspace-button" onClick={()=>{setChoice(undefined);composer.current?.focus();}}>返回编辑</button>
       </div>}
       <ChatComposer inputRef={composer} label="询问 Agent" submitLabel={answering?"提交补充":"发送需求"} value={input} onChange={value=>{setChoice(undefined);setDraftFor(question);setInput(value);}} onSubmit={()=>reviewRequest()}
-        acceptance={canModify && !answering && !task.running && !onReviewDraft && !pendingRequest
-          ? {enabled: acceptanceEnabled, onChange: setAcceptanceEnabled} : undefined}
+        acceptance={showAcceptance ? acceptance : undefined}
         placeholder={answering ? "补充当前设计问题…" : pendingRequest ? "请先确认上方的建模条件" : onReviewDraft ? "描述你希望怎样修改这个候选模型…" : "继续描述你的设计…"}
         disabled={answering ? !mayAnswer || confirmationPending : !!pendingRequest || (!canModify && !onReviewDraft)}
         sendDisabled={restoring || staleDraft || choosing || (answering ? !mayAnswer || confirmationPending : task.running || (!onReviewDraft && (!!blockedReason || connection !== "connected")))}

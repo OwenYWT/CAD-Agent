@@ -48,6 +48,7 @@ export default function TaskProgressLine({task,line,links,checkCount,hasRisk,chi
       </svg> : null}
     <span>
       <span role={task.phase === "failed" ? "alert" : "status"} aria-atomic="true">
+        {task.retrying && <span className="type-caption">{translate("重试中")} · </span>}
         {task.running && line.animate ? <Reveal key={text} text={text}/> : text}
       </span>
       {checkCount ? <span className="ww-progress-checks">{translate("检查结果（")}{checkCount}{locale === "en" ? ")" : "）"}</span> : null}

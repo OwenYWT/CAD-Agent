@@ -837,6 +837,7 @@
     "frontend/src/adapters/resultSnapshotAdapter.ts": "P00",
     "frontend/src/adapters/sketchPreview.ts": "P00",
     "frontend/src/adapters/taskProgress.ts": "P00",
+    "frontend/src/adapters/taskRetry.ts": "P00",
     "frontend/src/adapters/taskState.ts": "P00",
     "frontend/src/adapters/workspaceStatus.ts": "P00",
     "frontend/src/auth.ts": "P04",

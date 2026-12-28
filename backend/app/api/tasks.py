@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, field_validator
 from starlette.websockets import WebSocketDisconnect
 
 from app.api.auth import (
@@ -156,6 +156,15 @@ class TaskRetryRequest(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=500)
     question_id: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
     answer: str = Field(default='', max_length=4000)
+    acceptance_enabled: StrictBool | None = None
+
+    @field_validator('acceptance_enabled')
+    @classmethod
+    def require_explicit_choice(cls, value):
+        # An omitted field belongs to an older client. Explicit null is not a choice.
+        if value is None:
+            raise ValueError('验收开关必须是布尔值')
+        return value
 
 
 @router.get("/{workflow_run_id}/diagnostic")
@@ -192,7 +201,7 @@ async def retry_failed_task(
         if body.question_id and not body.answer.strip():
             raise _confirmation_http_error(422, 'answer_required', '请输入本次设计问题的回答')
         submission = await retry_task(principal, workflow_run_id, body.idempotency_key,
-            question_id=body.question_id, answer=body.answer)
+            question_id=body.question_id, answer=body.answer, acceptance_enabled=body.acceptance_enabled)
         current = await get_task_snapshot(principal, submission.workflow_run_id)
         return {"workflow_run_id": str(submission.workflow_run_id),
             "project_id": str(submission.project_id), "branch_id": str(submission.branch_id),

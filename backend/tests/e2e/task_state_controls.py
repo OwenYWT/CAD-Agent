@@ -44,8 +44,16 @@ def main():
                 card(page).get_by_role('button',name='联系管理员',exact=True).click()
                 expect(card(page).get_by_role('button',name='复制故障摘要',exact=True)).to_be_enabled()
                 save(page,'03-real-quota-failure')
+                # This test exercises exact replay, including tasks created
+                # before the chat switch existed and defaulted to inspection.
+                origin = original['request_payload'].get('operation_context') or {}
+                if origin.get('source_channel') == 'session_websocket' and origin.get('acceptance_enabled', True):
+                    switch = page.get_by_role('switch', name='验收', exact=True)
+                    expect(switch).not_to_be_checked()
+                    switch.click()
+                    expect(switch).to_be_checked()
                 with page.expect_response(lambda r:r.url.endswith('/retry') and r.request.method=='POST') as receipt:
-                    card(page).get_by_role('button',name='重试本次任务',exact=True).click()
+                    card(page).get_by_role('button',name='服务恢复后重试',exact=True).click()
                 assert receipt.value.status==202,receipt.value.text()
                 retry=receipt.value.json()['workflow_run_id']
                 (OUT/'retry-receipt.json').write_text(json.dumps(receipt.value.json(),indent=2))

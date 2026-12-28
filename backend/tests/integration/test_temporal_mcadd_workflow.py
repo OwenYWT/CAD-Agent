@@ -6183,6 +6183,11 @@ async def test_retry_reopens_only_the_pending_draft_then_requires_independent_re
 
 
 @pytest.mark.asyncio(loop_scope='module')
+async def test_chat_retry_disables_pending_review_for_native_delivery():
+    await _reviewed_native_delivery(correct_attribution=False, retry_draft=True, design_only=True)
+
+
+@pytest.mark.asyncio(loop_scope='module')
 async def test_corrected_attribution_survives_native_delivery_and_reload():
     await _reviewed_native_delivery(correct_attribution=True)
 
@@ -6350,8 +6355,14 @@ async def _reviewed_native_delivery(*, correct_attribution, operations=None, mod
         context = resolve_browser_submission(
             requested_operation='generate', rule='explicit_ui_intent', panel_id='design',
             base_revision_id=initial.revision_id, inventory=RevisionSourceInventory(),
-            browser_code=None, acceptance_enabled=False).operation_context
-        planner._client = ProviderTurns(design)
+            browser_code=None, acceptance_enabled=retry_draft).operation_context
+        if retry_draft:
+            # Start with a reviewed chat request. After the failed review the
+            # retry must request a design, never resume the pending inspection.
+            planner._client = ProviderTurns([call('submit_inspection', dict(obligations=obligations))],
+                                            design, objection, recheck, objection, design)
+        else:
+            planner._client = ProviderTurns(design)
     else:
         planner._client = ProviderTurns(
             [call('submit_inspection', dict(obligations=obligations))], design, *revisions,
@@ -6375,19 +6386,20 @@ async def _reviewed_native_delivery(*, correct_attribution, operations=None, mod
                       'agent.requirements.draft','agent.source.generated') ORDER BY sequence"""), {'id':run_id})).all()
             assert [row.event_type for row in events] == ['agent.requirements.draft'] * 2
             assert len(planner._client.requests) == 5
-            submission = await retry_task(owner, run_id, 'retry-' + str(project_id))
+            retry_options = {'acceptance_enabled': False} if design_only else {}
+            submission = await retry_task(owner, run_id, 'retry-' + str(project_id), **retry_options)
             run_id, handle = submission.workflow_run_id, submission.handle
             async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
                 draft_id = await conn.scalar(text("""SELECT request_payload->>'review_draft_event_id'
                     FROM workflow_runs WHERE id=:id"""), {'id':run_id})
-            assert draft_id == str(events[-1].id)
+            assert draft_id == (None if design_only else str(events[-1].id))
         result = await asyncio.wait_for(handle.result(), timeout=300)
     assert result['status'] == 'succeeded'
     if design_only:
         from temporalio.worker import Replayer
         from app.workflows.agent_v2 import McadAgentWorkflowV2
         await Replayer(workflows=[McadAgentWorkflowV2]).replay_workflow(await handle.fetch_history())
-        assert len(planner._client.requests) == 1
+        assert len(planner._client.requests) == (6 if retry_draft else 1)
         async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
             summary = await conn.scalar(text('SELECT validation_summary FROM change_sets WHERE source_workflow_run_id=:id'),
                                         {'id': run_id})
