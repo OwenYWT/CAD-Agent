@@ -384,6 +384,7 @@ export interface Annotation3D {
 export interface DurableTaskSubmittedEvent {
   submission_id?: string;
   workflow_run_id: string;
+  retry_of_workflow_run_id?: string;
   project_id: string;
   branch_id: string;
   expected_base_revision_id: string;

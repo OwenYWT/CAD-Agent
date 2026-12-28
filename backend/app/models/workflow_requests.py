@@ -90,13 +90,17 @@ class OperationContextV1(BaseModel):
                 payload.pop(key, None)
         return payload
 
+    @property
+    def can_select_acceptance(self) -> bool:
+        return (
+            self.source_channel == "session_websocket"
+            and self.rule in {"explicit_ui_intent", "legacy_empty_panel", "legacy_editable_base_present"}
+            and self.native_import is None and self.work_order is None
+        )
+
     @model_validator(mode="after")
     def validate_source_and_channel(self) -> "OperationContextV1":
-        if not self.acceptance_enabled and (
-            self.source_channel != "session_websocket"
-            or self.rule not in {"explicit_ui_intent", "legacy_empty_panel", "legacy_editable_base_present"}
-            or self.native_import or self.work_order
-        ):
+        if not self.acceptance_enabled and not self.can_select_acceptance:
             raise ValueError("仅对话提交的自然语言建模任务可以选择关闭验收")
         if self.native_import is not None and self.base_source_kind != 'native_import_artifact':
             raise ValueError('导入来源必须明确绑定到原生导入输入')

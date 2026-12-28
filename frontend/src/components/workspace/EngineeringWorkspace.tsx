@@ -6,6 +6,7 @@ import { taskState } from "../../adapters/taskState";
 import { getDurableChangeSet } from "../../services/clients/changes";
 import { EngineeringApiError } from "../../services/clients/http";
 import { retryDurableTask } from "../../services/clients/tasks";
+import { buildTaskRetry, type RetryAnswer } from "../../adapters/taskRetry";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AuthUser } from "../../auth";
@@ -17,6 +18,7 @@ import {
   resultMatchesSnapshot,
 } from "../../adapters/resultSnapshotAdapter";
 import { useWebSocket } from "../../hooks/useWebSocket";
+import { useMutationReceipt } from "../../hooks/useMutationReceipt";
 import { getModelSnapshot, listModelSnapshots } from "../../services/clients/revisions";
 import { listEngineeringTasks } from "../../services/clients/engineering";
 import { useSessionStore } from "../../stores/sessionStore";
@@ -304,6 +306,12 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
   // Component-local drafts and confirmations must not survive a panel switch.
   // A new explicit suggestion remounts the mobile composer as well as the drawer.
   const agentKey = `${agentContextKey}:${activeSuggestion?.sequence || 0}`;
+  // A choice belongs to this composer and source task only. All retry
+  // entry points read it before submitting, including the checks drawer.
+  const acceptanceKey = JSON.stringify([agentKey, task.taskId]);
+  const [acceptanceFor, setAcceptanceFor] = useState<string | null>(null);
+  const acceptanceEnabled = acceptanceFor === acceptanceKey;
+  if (acceptanceFor !== null && !acceptanceEnabled) setAcceptanceFor(null);
   const parametersOpen = drawer === "properties" && !documentView.document?.fcstd;
   const checksOpen = drawer === "checks";
   const setChecksOpen = (open:boolean) => open ? openDrawer("checks") : closeDrawer();
@@ -371,6 +379,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
 
   const startProject = (prompt: string, profile: ManufacturingProfile | null, basis: RequirementBasis | undefined, acceptanceEnabled: boolean) => {
     if (!sendMessage(prompt, {acceptanceEnabled, manufacturingProfile: profile, requirementBasis: basis})) return false;
+    setAcceptanceFor(null);
     useSessionStore.getState().beginGeneration(undefined,basis);
     useSessionStore.getState().addMessage({ role: "user", content: prompt });
     setView("mechanical"); setAgentCollapsed(false); setExpandedPanel(null);
@@ -488,6 +497,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
 
   const [conflict, setConflict] = useState<{taskId:string; state:"loading"|"ready"|"error"}>();
   const retryConflict = conflict?.taskId === task.taskId ? conflict : undefined;
+  const [unconfirmedRetry, rememberRetry] = useMutationReceipt<{acceptanceEnabled:boolean}>(`task-retry:${task.taskId}`);
   const readRetryBase = async () => {
     const taskId = task.taskId;
     if (!taskId) return;
@@ -501,16 +511,26 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
       setConflict(old => old?.taskId === taskId ? {taskId,state:"error"} : old);
     }
   };
-  const retryTask = async (reply?:{question_id:string;answer:string}) => {
-    if (!task.taskId || !task.canRecover || task.recovery !== "retry" || !canControlTask || retryConflict)
+  const retryTask = async (reply?:RetryAnswer) => {
+    if (!task.taskId || !task.snapshot || !task.canRecover || task.recovery !== "retry" || !canControlTask || retryConflict)
       throw new Error("无法直接重试，请核对任务和文档权限。");
     if (pendingRequest || draftCount) throw new Error("请先核对未提交的操作或草稿。");
     const sourcePanel=panel.id;
     if (retryInFlight.current.has(sourcePanel)) throw new Error("正在提交重试请求");
+    const request = buildTaskRetry(`${ownerId}:${task.taskId}:retry`, task.snapshot, acceptanceEnabled, reply);
+    // Keep the choice until a definite receipt or rejection. A lost response
+    // must not turn a second click after reload into a different submission.
+    if (unconfirmedRetry && request.acceptance_enabled !== unconfirmedRetry.acceptanceEnabled) {
+      throw new Error(unconfirmedRetry.acceptanceEnabled
+        ? "上一次重试已开启验收，尚未收到回执。请开启验收后重试，以核对原任务。"
+        : "上一次重试未开启验收，尚未收到回执。请关闭验收后重试，以核对原任务。");
+    }
+    if (request.acceptance_enabled !== undefined) rememberRetry({acceptanceEnabled:request.acceptance_enabled});
     retryInFlight.current.add(sourcePanel);
     setRetryPanels(new Set(retryInFlight.current));
-    const receipt=await retryDurableTask(task.taskId,`${ownerId}:${task.taskId}:retry`,reply)
+    const receipt=await retryDurableTask(task.taskId, request)
       .catch(async (error:unknown) => {
+        if (error instanceof EngineeringApiError && error.httpStatus && error.httpStatus < 500) rememberRetry(null);
         if (error instanceof EngineeringApiError && error.httpStatus === 409 && error.code === "retry_base_conflict") {
           await readRetryBase();
           throw new Error("原重试已停止，请核对当前版本后再提交。");
@@ -533,6 +553,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
         receipt.expected_base_revision_id !== (task.snapshot?.request_payload.expected_base_revision_id || target.durable.baseRevisionId)) {
       throw new Error("重试回执与当前项目不匹配，请刷新任务状态");
     }
+    rememberRetry(null);
     if(current.activePanelId===sourcePanel) current.beginGeneration("正在恢复原需求并重试");
     current.setDurableWorkflowStarted({...receipt,panel_id:sourcePanel},sourcePanel);
   };
@@ -678,7 +699,7 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
         onRestore={restoreSnapshot}
         onResumeRun={viewIsCommitted ? resumeWithProgress : undefined}
         onRetryPrompt={viewIsCommitted ? () => latestUserPrompt ? startProject(latestUserPrompt, model.result?.manufacturing_profile || null,
-          undefined, task.snapshot?.request_payload.operation_context?.acceptance_enabled !== false) : false : undefined}
+          undefined, acceptanceEnabled) : false : undefined}
         open={checksOpen}
         panelId={panel.id}
         refreshKey={model.result?.snapshot_id}
@@ -701,8 +722,9 @@ export default function EngineeringWorkspace({ user, onLogout, onUserUpdate }: E
     <div className="h-[100dvh] min-w-[320px] overflow-hidden bg-white text-[var(--ink)]">
       <WorkspaceShell
         conversationOnly={conversationOnly}
-        agent={<AgentPanel key={agentKey} links={links} onRetryView={documentView.retry} onReconnect={reconnect} cancelPending={cancelPending} streamNotice={streamNotice ||
-          (reviewIssue && task.changeSetId === reviewIssue && !task.closedChange ? "审阅状态未能同步，正在重新核对" : "")} onNewTask={createProject} mainThread={conversationOnly} onReviewDraft={canDraftReview ? note => openReview(task.changeSetId, note) : undefined} modelArtifact={conversationOnly && hasPreview ? <div ref={attachModel} className="ww-model-slot" /> : null} viewError={conversationOnly && !hasPreview ? documentView.error : undefined} connection={connectionState} context={view} embedded document={cloud.document} isAdmin={user.is_admin} canModify={canEdit} canControlTask={canControlTask} canConfirm={cloud.document?.can_review === undefined ? canEdit : cloud.connected && cloud.document.can_review && !retryPending} onRetry={retryConflict ? undefined : retryTask} conflict={retryConflict?.state} onReadBase={readRetryBase} onRecover={recoverTask} onReview={() => openReview(task.changeSetId)} onCancel={cancelGeneration} onCollapse={() => setAgentCollapsed(true)} onPreview={() => { if (task.phase === "candidate") showCandidate(); else documentView.showCommitted(); openModel(); }} onSend={sendSelectedMessage} suggestedPrompt={agentPrompt} selectionLabel={selectionLabel} selectionExpressions={selectedFeature?.expressions} upstream={continuationSource ? [] : upstreamParameters(cloud.document, cloud.selectionContext)} selectionKey={JSON.stringify(continuationSource || cloud.selectionContext)} onClearSelection={()=>{cloud.clearSelection?.();setContinuation(null);}} blockedReason={agentBlockedReason} />}
+        agent={<AgentPanel key={agentKey} acceptance={{enabled:acceptanceEnabled, onChange:enabled=>setAcceptanceFor(enabled ? acceptanceKey : null)}}
+          links={links} onRetryView={documentView.retry} onReconnect={reconnect} cancelPending={cancelPending} streamNotice={streamNotice ||
+          (reviewIssue && task.changeSetId === reviewIssue && !task.closedChange ? "审阅状态未能同步，正在重新核对" : "")} onNewTask={createProject} mainThread={conversationOnly} onReviewDraft={canDraftReview ? note => openReview(task.changeSetId, note) : undefined} modelArtifact={conversationOnly && hasPreview ? <div ref={attachModel} className="ww-model-slot" /> : null} viewError={conversationOnly && !hasPreview ? documentView.error : undefined} connection={connectionState} context={view} embedded document={cloud.document} isAdmin={user.is_admin} canModify={canEdit} canControlTask={canControlTask} canConfirm={cloud.document?.can_review === undefined ? canEdit : cloud.connected && cloud.document.can_review && !retryPending} onRetry={retryConflict || !task.snapshot ? undefined : retryTask} conflict={retryConflict?.state} onReadBase={readRetryBase} onRecover={recoverTask} onReview={() => openReview(task.changeSetId)} onCancel={cancelGeneration} onCollapse={() => setAgentCollapsed(true)} onPreview={() => { if (task.phase === "candidate") showCandidate(); else documentView.showCommitted(); openModel(); }} onSend={sendSelectedMessage} suggestedPrompt={agentPrompt} selectionLabel={selectionLabel} selectionExpressions={selectedFeature?.expressions} upstream={continuationSource ? [] : upstreamParameters(cloud.document, cloud.selectionContext)} selectionKey={JSON.stringify(continuationSource || cloud.selectionContext)} onClearSelection={()=>{cloud.clearSelection?.();setContinuation(null);}} blockedReason={agentBlockedReason} />}
         agentCollapsed={agentCollapsed && !conversationOnly}
         header={<><WorkspaceHeader onMechanical={() => guardDraft(openModel)} compact={conversationOnly} canPreview={(!conversationOnly && hasPreview) || Boolean(documentView.error) || view !== "mechanical"} activeTool={drawer} documentSynced={cloud.connected} documentSyncStatus={cloud.syncStatus} documentSyncError={cloud.error} viewMode={documentView.identity?.mode} canExport={canExport} connection={connectionState} onBack={() => navigate("overview")} onProperties={openParameters} onVersions={() => openDrawer("versions")} onTools={() => openDrawer("tools")} onChecks={() => setChecksOpen(true)} onExport={() => setExportOpen(true)} onMenu={openSidebar} onPreview={() => modelOpen || view !== "mechanical" ? askAgent() : openModel()} onSettings={() => setSettingsOpen(true)} previewOpen={modelOpen || view !== "mechanical"} project={model.project} />
           {!conversationOnly && (modelOpen || agentCollapsed) && !drawer && ["failed","cancelled","needs_input","candidate"].includes(task.phase) ? <button type="button" className="ww-mobile-task-alert workspace-button"

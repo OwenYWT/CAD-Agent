@@ -19,13 +19,15 @@ from tests.test_versioned_design import provider, proposals
 
 
 async def main():
-    account = json.loads(Path(os.environ['CAD_NATIVE_E2E_PRIVATE']).read_text())['owner']
+    accounts = json.loads(Path(os.environ['CAD_NATIVE_E2E_PRIVATE']).read_text())
+    account = accounts['owner']
     out = Path(os.environ['CAD_BROWSER_REPORT_ROOT']) / 'browser-chat-acceptance'
     out.mkdir(parents=True, exist_ok=False)
     owner = user_principal(account['user']['id'])
     client = await get_temporal_client()
     objective = '制作一块宽40毫米的板'
-    planner = provider(proposals(40, text=objective)[1], ('ask_design_question', {'question': '需要改为多宽？'}))
+    question = ('ask_design_question', {'question': '需要改为多宽？'})
+    planner = provider(proposals(40, text=objective)[1], question, question, question)
     backend = get_execution_backend()
     errors = []
     async with build_workflow_worker(client, backend=backend), build_agent_v2_workflow_worker(
@@ -65,6 +67,7 @@ async def main():
             async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
                 snapshot = await conn.scalar(text('SELECT request_payload FROM workflow_runs WHERE id=:id'), {'id': run})
                 assert snapshot['operation_context']['acceptance_enabled'] is False
+                initial_revision = snapshot['expected_base_revision_id']
                 geometry, = (await conn.execute(text(
                     'SELECT gate,evidence FROM agent_validation_evidence WHERE workflow_run_id=:id'),
                     {'id': run})).all()
@@ -91,13 +94,109 @@ async def main():
                 assert snapshot['operation_context'].get('acceptance_enabled', True) is True
             assert 'submit_inspection' in [tool['function']['name'] for tool in planner._client.requests[1]['tools']]
             await expect(switch).to_have_count(0)
-            response = await page.request.post(
-                f"{os.environ['CAD_NATIVE_E2E_URL']}/api/tasks/{edit}/cancel",
-                headers={'Authorization': 'Bearer ' + account['token']}, data={'reason': 'End clarification test'})
-            assert response.ok, response.status
-            await expect(card).to_have_attribute('data-task-phase', 'cancelled', timeout=30000)
+            api = os.environ['CAD_NATIVE_E2E_URL'] + '/api/tasks'
+            headers = {'Authorization': 'Bearer ' + account['token']}
+
+            async def cancel(task):
+                response = await page.request.post(f"{api}/{task}/cancel", headers=headers,
+                                                   data={'reason': 'End clarification test'})
+                assert response.ok, response.status
+                await expect(card).to_have_attribute('data-task-phase', 'cancelled', timeout=30000)
+                await expect(switch).not_to_be_checked()
+
+            await cancel(edit)
+            # An editable project may be displaying a read-only historical
+            # revision. The original failed task remains independently retryable.
+            await switch.click()
+            await page.locator('button[aria-controls=workspace-actions]').click()
+            await page.locator('#workspace-actions').get_by_role('button', name='版本', exact=True).click()
+            history_row = page.locator(f'[data-revision-id="{initial_revision}"]')
+            await history_row.get_by_role('button', name='查看此版本', exact=True).click()
+            committed = page.get_by_role('button', name='查看已提交版本', exact=True)
+            await expect(committed).to_be_visible(timeout=30000)
+            await page.get_by_role('button', name='返回 Agent', exact=True).click()
+            await expect(card.get_by_role('button', name='重试本次任务', exact=True)).to_be_enabled()
+            await expect(page.get_by_role('textbox', name='询问 Agent', exact=True)).to_be_disabled()
+            await expect(switch).to_be_checked()
+            await expect(switch).to_be_enabled()
+            await switch.click()
+            await page.locator('button[aria-controls=workspace-actions]').click()
+            await page.locator('#workspace-actions').get_by_role('button', name='版本', exact=True).click()
+            await committed.click()
+            await page.get_by_role('button', name='返回 Agent', exact=True).click()
+            await expect(switch).not_to_be_checked()
+            parent = edit
+            retries = []
+            for enabled in (False, True):
+                if enabled:
+                    await switch.click()
+                    await page.get_by_role('textbox', name='询问 Agent', exact=True).fill('另一个尚未发送的需求')
+                    await page.get_by_role('button', name='发送需求', exact=True).click()
+                    button = page.get_by_role('button', name='重试原任务', exact=True)
+                else:
+                    button = card.get_by_role('button', name='重试本次任务', exact=True)
+                path = f'/api/tasks/{parent}/retry'
+                if enabled:
+                    lost = []
+
+                    async def lose_receipt(route):
+                        response = await route.fetch()
+                        assert response.status == 202
+                        lost.append((route.request.post_data_json, (await response.json())['workflow_run_id']))
+                        await route.abort()
+
+                    await page.route('**' + path, lose_receipt, times=1)
+                    await button.click()
+                    await expect(page.get_by_text('暂未收到重试回执', exact=False)).to_be_visible(timeout=30000)
+                    await switch.click()
+                    await button.click()
+                    await expect(page.get_by_text('上一次重试已开启验收', exact=False)).to_be_visible()
+                    # The choice defaults to off after reloading the session,
+                    # while an unconfirmed request still needs its original key.
+                    await page.reload()
+                    await expect(card).to_have_attribute('data-task-id', str(parent), timeout=30000)
+                    await expect(switch).not_to_be_checked()
+                    button = card.get_by_role('button', name='重试本次任务', exact=True)
+                    await button.click()
+                    await expect(page.get_by_text('上一次重试已开启验收', exact=False)).to_be_visible()
+                    await switch.click()
+                async with page.expect_response(lambda r: r.url.endswith(path) and r.request.method == 'POST') as hit:
+                    await button.click()
+                receipt = await hit.value
+                assert receipt.status == 202, await receipt.text()
+                body = receipt.request.post_data_json
+                assert body.get('acceptance_enabled') is enabled, body
+                child = (await receipt.json())['workflow_run_id']
+                if enabled:
+                    assert lost == [(body, child)]
+                await expect(card).to_have_attribute('data-task-id', child)
+                await expect(card).to_have_attribute('data-task-phase', 'needs_input', timeout=90000)
+                async with tenant_transaction(owner.tenant_id, owner.principal_id) as conn:
+                    retried = await conn.scalar(text('SELECT request_payload FROM workflow_runs WHERE id=:id'),
+                                                {'id': UUID(child)})
+                assert retried['objective'] == snapshot['objective']
+                assert retried['expected_base_revision_id'] == snapshot['expected_base_revision_id']
+                assert retried['operation_context'].get('acceptance_enabled', True) is enabled
+                tools = {tool['function']['name'] for tool in planner._client.requests[-1]['tools']}
+                assert ('submit_inspection' in tools) is enabled and ('submit_design' in tools) is not enabled
+                duplicate = await page.request.post(f'{api}/{parent}/retry', headers=headers, data=body)
+                assert duplicate.ok and (await duplicate.json())['workflow_run_id'] == child
+                conflict = await page.request.post(f'{api}/{parent}/retry', headers=headers,
+                                                   data={**body, 'acceptance_enabled': not enabled})
+                assert conflict.status == 409, await conflict.text()
+                invalid = await page.request.post(f'{api}/{parent}/retry', headers=headers,
+                                                  data={**body, 'acceptance_enabled': str(enabled)})
+                assert invalid.status == 422, await invalid.text()
+                denied = await page.request.post(f'{api}/{parent}/retry', data=body,
+                                                 headers={'Authorization': 'Bearer ' + accounts['editor']['token']})
+                assert denied.status in (403, 404), denied.status
+                retries.append({'child':child, 'enabled':enabled})
+                parent = UUID(child)
+                await cancel(parent)
+            assert len(planner._client.requests) == 4
             assert not errors, errors
-            (out / 'report.json').write_text(json.dumps({'design_only': str(run), 'inspected_edit': str(edit)}))
+            (out / 'report.json').write_text(json.dumps({'design_only': str(run), 'inspected_edit': str(edit),
+                                                         'retries': retries}))
         except BaseException:
             await page.screenshot(path=str(out / 'failure.png'))
             raise

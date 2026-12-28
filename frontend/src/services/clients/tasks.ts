@@ -2,6 +2,7 @@ import { authFetch } from "../../auth";
 import type { DurableTaskEvent, DurableTaskSnapshot } from "../../types";
 import { API_BASE } from "./http";
 import { readJson } from "./http";
+import type { TaskRetryRequest } from "../../adapters/taskRetry";
 
 export async function cancelEngineeringTask(taskId: string): Promise<void> {
   await readJson(await authFetch(`${API_BASE}/api/tasks/${taskId}/cancel`, {method:'POST', signal:AbortSignal.timeout(12000), headers:{'Content-Type':'application/json'},
@@ -81,9 +82,9 @@ export async function confirmDurableTask(
   return receipt;
 }
 
-export async function retryDurableTask(workflowRunId:string,idempotencyKey:string, reply?:{question_id:string;answer:string}) {
+export async function retryDurableTask(workflowRunId:string, request: TaskRetryRequest) {
   const response=await authFetch(`${API_BASE}/api/tasks/${encodeURIComponent(workflowRunId)}/retry`,{
-    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({idempotency_key:idempotencyKey,...reply}), signal:AbortSignal.timeout(20000),
+    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(request), signal:AbortSignal.timeout(20000),
   });
   return readJson<{workflow_run_id:string;retry_of_workflow_run_id:string;project_id:string;branch_id:string;expected_base_revision_id:string;status:string}>(response,"重试提交失败");
 }

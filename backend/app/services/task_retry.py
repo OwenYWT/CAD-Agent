@@ -13,7 +13,7 @@ from app.repositories.runs import frozen_operation_version
 from app.models.workflow_requests import (OperationContextV1)
 
 
-def retry_input(snapshot: dict, events=()) -> dict:
+def retry_input(snapshot: dict, events=(), *, acceptance_enabled: bool | None = None) -> dict:
     if snapshot['status'] not in {'failed', 'timed_out', 'cancelled'}:
         raise ValueError('只有已失败、超时或取消的任务可以重试')
     if snapshot['kind'] not in {'mcad.agent.v2.generate', 'mcad.agent.v2.modify'}:
@@ -22,6 +22,12 @@ def retry_input(snapshot: dict, events=()) -> dict:
     if payload.get('structured_modification') or payload.get('revision_restore'):
         raise ValueError('参数和恢复任务需要重新确认租约与版本，请回到属性或版本入口')
     context = OperationContextV1.model_validate(payload['operation_context']) if payload.get('operation_context') else None
+    if acceptance_enabled is not None:
+        if context is None or not context.can_select_acceptance:
+            raise ValueError('只有对话建模任务可以在重试时选择验收')
+        context = OperationContextV1.model_validate({
+            **payload['operation_context'], 'acceptance_enabled': acceptance_enabled,
+        })
     answers = list(payload.get('clarifications') or [])
     answers.extend(confirmed_design_answers(events))
     return dict(
@@ -42,7 +48,8 @@ def retry_input(snapshot: dict, events=()) -> dict:
 
 
 async def retry_task(principal, workflow_run_id: UUID, idempotency_key: str, *,
-                     question_id: str | None = None, answer: str = ''):
+                     question_id: str | None = None, answer: str = '',
+                     acceptance_enabled: bool | None = None):
     await workflow_project_id(principal, workflow_run_id, permission=Permission.MODIFY_DESIGN)
     snapshot = await get_task_snapshot(principal, workflow_run_id)
     async with tenant_transaction(principal.tenant_id, principal.principal_id) as conn:
@@ -52,10 +59,14 @@ async def retry_task(principal, workflow_run_id: UUID, idempotency_key: str, *,
               AND event_type IN ('agent.requirements.question','workflow.confirmed')
             ORDER BY sequence
         """), {'tenant': principal.tenant_id, 'workflow': workflow_run_id})
-        args = retry_input(snapshot, events)
+        args = retry_input(snapshot, events, acceptance_enabled=acceptance_enabled)
         # Only a terminal, unfinished planning step can donate a draft. Never
         # carry it past a new answer, an approved plan or a change of principal.
-        if not snapshot.get('recovery_question'):
+        # A mode change starts fresh planning. Only an inspected request
+        # retried with inspection still enabled can resume its unfinished draft.
+        original = snapshot['request_payload'].get('operation_context') or {}
+        if (not snapshot.get('recovery_question') and original.get('acceptance_enabled', True)
+                and acceptance_enabled is not False):
             draft_id = await conn.scalar(text("""
                 SELECT CASE WHEN e.event_type='agent.requirements.draft' AND e.payload ? 'draft' THEN e.id END
                 FROM task_events e JOIN workflow_runs w ON w.id=e.workflow_run_id

@@ -73,7 +73,8 @@ def test_retry_does_not_reuse_expired_edit_leases_or_restore_approval(field):
     with pytest.raises(ValueError):retry_input(task)
 
 
-def test_retry_preserves_native_selection_and_engineering_basis():
+@pytest.mark.parametrize("enabled", [None, False, True])
+def test_retry_preserves_native_selection_and_engineering_basis(enabled):
     task = original()
     payload = task['request_payload']
     payload.update(operation='modify', modeling_backend='freecad')
@@ -89,10 +90,97 @@ def test_retry_preserves_native_selection_and_engineering_basis():
         'requirement_basis': {'target': '手机壳', 'source_kind': 'reference',
             'source_reference': '用户图纸第 2 页', 'dimensions': '壁厚 2 mm', 'concept_acknowledged': False},
     }
-    args = retry_input(task)
+    args = retry_input(task, acceptance_enabled=enabled)
+    assert args['operation_context'].acceptance_enabled is (enabled is not False)
     assert args['selection_context'].model_dump(mode='json')['feature_ids'] == payload['operation_context']['selection_context']['feature_ids']
     assert args['operation_context'].requirement_basis.dimensions == '壁厚 2 mm'
     assert str(args['selection_context'].revision_id) == payload['expected_base_revision_id']
+
+
+@pytest.mark.parametrize("value", ["false", 0, 1, None, [], {}])
+def test_retry_accepts_only_explicit_booleans_or_omission(value):
+    from app.api.tasks import TaskRetryRequest
+    assert TaskRetryRequest(idempotency_key="key").acceptance_enabled is None
+    with pytest.raises(ValueError):
+        TaskRetryRequest(idempotency_key="key", acceptance_enabled=value)
+
+
+@pytest.mark.parametrize("channel", [None, "rest", "explicit_modify_part"])
+def test_retry_cannot_disable_checks_for_non_chat_sources(channel):
+    task = original()
+    if channel:
+        task['request_payload']['operation_context'] = dict(
+            rule="explicit_rest_operation" if channel == "rest" else channel,
+            source_channel="rest" if channel == "rest" else "session_websocket",
+            panel_id=None if channel == "rest" else "main", resolved_operation="generate",
+            submission_modeling_backend="auto", base_revision_id=task['request_payload']['expected_base_revision_id'],
+            base_source_kind="none")
+    retry_input(task)
+    with pytest.raises(ValueError, match="对话"):
+        retry_input(task, acceptance_enabled=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_answer", [False, True], ids=["retry", "answer"])
+@pytest.mark.parametrize("original_mode,selected", [
+    (True, False), (False, False), (True, True), (False, True), (True, None), (False, None),
+])
+async def test_retry_api_only_resumes_compatible_review_drafts(monkeypatch, original_mode, selected, with_answer):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.api import tasks
+    from app.services import task_retry
+    from tests.test_chat_acceptance import chat
+
+    previous = chat(enabled=original_mode)
+    payload = {**previous.temporal_payload(), 'expected_state_version': 3}
+    original_payload = deepcopy(payload)
+    snapshot = dict(status='failed', kind='mcad.agent.v2.generate',
+                    project_id=previous.project_id, request_payload=payload)
+    principal = SimpleNamespace(tenant_id=uuid4(), principal_id=uuid4())
+    result = SimpleNamespace(workflow_run_id=uuid4(), project_id=previous.project_id,
+                             branch_id=previous.branch_id, expected_base_revision_id=previous.expected_base_revision_id)
+    connection = AsyncMock()
+    connection.execute.return_value = [('agent.requirements.question', {'question':'材料？'}),
+                                       ('workflow.confirmed', {'note':'PLA'})]
+    draft = uuid4()
+    connection.scalar.return_value = draft
+
+    @asynccontextmanager
+    async def transaction(*args):
+        yield connection
+
+    submit = AsyncMock(return_value=result)
+    monkeypatch.setattr(task_retry, 'tenant_transaction', transaction)
+    monkeypatch.setattr(task_retry, 'get_task_snapshot', AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(task_retry, 'workflow_project_id', AsyncMock())
+    monkeypatch.setattr(task_retry, 'submit_durable_workflow', submit)
+    monkeypatch.setattr(tasks, 'get_task_snapshot', AsyncMock(return_value={'status':'pending'}))
+    choice = {} if selected is None else {'acceptance_enabled': selected}
+    parent = uuid4()
+    expected_key = 'retry'
+    answers = [{'question': '材料？', 'answer': 'PLA'}]
+    if with_answer:
+        pending = {'question_id': 'a' * 64, 'question': '厚度？'}
+        snapshot['recovery_question'] = pending
+        choice.update(question_id=pending['question_id'], answer=' 3 mm ')
+        answers.append({**pending, 'answer': '3 mm', 'source_workflow_run_id': str(parent)})
+        expected_key = f"answer:{parent}:{pending['question_id']}"
+    request = tasks.TaskRetryRequest(idempotency_key='retry', **choice)
+    response = await tasks.retry_failed_task(parent, request, principal)
+    assert response['workflow_run_id'] == str(result.workflow_run_id)
+    submitted = submit.await_args.kwargs
+    effective = original_mode if selected is None else selected
+    assert submitted['operation_context'].acceptance_enabled is effective
+    can_resume = original_mode and effective and not with_answer
+    assert submitted.get('review_draft_event_id') == (draft if can_resume else None)
+    assert connection.scalar.await_count == int(can_resume)
+    assert submitted['idempotency_key'] == expected_key
+    assert submitted['clarifications'] == answers
+    assert submitted['objective'] == previous.objective
+    assert submitted['expected_base_revision_id'] == previous.expected_base_revision_id
+    assert payload == original_payload
 
 
 def test_terminal_question_keeps_evidence_separate_from_plan_approval():

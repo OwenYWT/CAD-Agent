@@ -118,6 +118,8 @@ export interface PanelState {
   id: string;
   title: string;
   messages: ChatMessage[];
+  /** Accepted retries keyed by new workflow ID. Keep the original messages for history. */
+  retryParents?: Record<string, string>;
   currentStep: StepUpdate | null;
   result: GenerationResult | null;
   isGenerating: boolean;
@@ -501,7 +503,10 @@ export const useSessionStore = create<SessionState>()(persist((set, get) => ({
           if (sameWorkflow && panel.durable?.snapshot && !panel.submissionPending &&
               ["succeeded","failed","cancelled","timed_out"].includes(panel.durable.snapshot.status)) return {};
           const terminal = ["succeeded", "failed", "cancelled", "timed_out"].includes(task.status);
+          const parent = task.retry_of_workflow_run_id;
           return {
+            retryParents: parent && !sameWorkflow && parent === panel.durable?.workflowRunId
+              ? {...panel.retryParents, [task.workflow_run_id]: parent} : panel.retryParents,
             stepHistory: sameWorkflow ? panel.stepHistory : [],
             isGenerating: isDurableTaskActive(task.status),
             submissionPending: false,
